@@ -30,7 +30,7 @@ grpc-hydrant = { path = "grpc-hydrant" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "test-util"] }
 
 [workspace]
-members = ["grpc-hydrant"]
+members = ["grpc-hydrant", "solana-hydrant"]
 
 [patch.crates-io]
 agave-event-system = { git = "https://github.com/loocapro/agave-sdk", rev = "377d3ccf35cf58c04defae64e6bed711370d60f4" }

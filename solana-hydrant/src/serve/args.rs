@@ -1,0 +1,564 @@
+use {
+    super::{
+        Endpoint, SERVED_JOURNAL_BYTES, ServeConfig, ServeReport,
+        launch::{Origin, Pace, Serving},
+    },
+    crate::{
+        account::SCHEMA,
+        request::{MatchAll, Rejected},
+    },
+    clap::{ArgGroup, CommandFactory, Parser, ValueEnum, error::ErrorKind},
+    grpc_hydrant::quota::Enforcement,
+    hydrant::ring::RingDirs,
+    solana_pubkey::Pubkey,
+    std::{ffi::OsString, io, mem::take, net::SocketAddr, num::NonZeroUsize, path::PathBuf},
+    tonic::metadata::AsciiMetadataValue,
+};
+
+const USAGE: &str = "\
+solana-hydrant --events-dir <dir> [flags]
+       solana-hydrant --capture <file> [--pace realtime|max] [--wait-for <n>] [flags]";
+const KIB_BITS: u32 = 10;
+const CAPTURE_WAIT_FOR: usize = 1;
+
+#[derive(Debug, Parser)]
+#[command(name = "solana-hydrant", override_usage = USAGE)]
+#[command(group = ArgGroup::new("origin").required(true).args(["events_dir", "capture"]))]
+pub struct Args {
+    /// directory of the validator's event ring
+    #[arg(long, value_name = "dir")]
+    events_dir: Option<PathBuf>,
+    /// serve a recorded capture instead of the ring
+    #[arg(long, value_name = "file")]
+    capture: Option<PathBuf>,
+    /// replay the capture as recorded or as fast as possible, default max
+    #[arg(long, value_enum, conflicts_with = "events_dir")]
+    pace: Option<Pace>,
+    /// subscribers to wait for before replaying the capture, default 1
+    #[arg(long, value_name = "n", conflicts_with = "events_dir")]
+    wait_for: Option<usize>,
+    /// serve gRPC on addr, repeatable
+    #[arg(long, value_name = "addr", value_parser = endpoint)]
+    listen: Vec<Endpoint>,
+    /// share the journal with same-box followers (Linux only)
+    #[arg(long, value_name = "dir")]
+    share_dir: Option<PathBuf>,
+    /// journal memory budget in bytes
+    #[arg(long, value_name = "n", default_value_t = SERVED_JOURNAL_BYTES)]
+    journal_bytes: usize,
+    /// serve Prometheus metrics on addr
+    #[arg(long, value_name = "addr")]
+    metrics: Option<SocketAddr>,
+    /// pin the pump thread to a cpu
+    #[arg(long, value_name = "cpu")]
+    pin_pump: Option<usize>,
+    /// refuse requests naming these owners
+    #[arg(long, value_name = "key,..", value_delimiter = ',')]
+    reject_owners: Option<Vec<Pubkey>>,
+    #[command(flatten)]
+    grpc: GrpcOptions,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum Limit {
+    Log,
+    Enforce,
+}
+
+impl From<Limit> for Enforcement {
+    fn from(limit: Limit) -> Self {
+        match limit {
+            Limit::Log => Self::Log,
+            Limit::Enforce => Self::Refuse,
+        }
+    }
+}
+
+#[derive(Debug, clap::Args)]
+struct GrpcOptions {
+    /// pin one shard per cpu, which also sets the shard count
+    #[arg(long, value_name = "cpu,..", value_delimiter = ',')]
+    pin_shards: Option<Vec<usize>>,
+    /// most filters in one request
+    #[arg(long, value_name = "n")]
+    max_filters: Option<usize>,
+    /// most data slices in one request
+    #[arg(long, value_name = "n")]
+    max_data_slices: Option<usize>,
+    /// largest request in KiB
+    #[arg(long, value_name = "n")]
+    max_request_kib: Option<usize>,
+    /// most account keys in one request
+    #[arg(long, value_name = "n")]
+    max_account_keys: Option<usize>,
+    /// most owner keys in one request
+    #[arg(long, value_name = "n")]
+    max_owner_keys: Option<usize>,
+    /// whether a request may match every account
+    #[arg(long, value_enum)]
+    match_all: Option<MatchAll>,
+    /// refuse requests naming these accounts
+    #[arg(long, value_name = "key,..", value_delimiter = ',')]
+    reject_accounts: Option<Vec<Pubkey>>,
+    /// most subscriptions at once, above zero
+    #[arg(long, value_name = "n")]
+    max_subscriptions: Option<NonZeroUsize>,
+    /// log or refuse subscriptions above the maximum
+    #[arg(long, value_enum)]
+    subscription_limit: Option<Limit>,
+    /// most connections from one IP address
+    #[arg(long, value_name = "n")]
+    max_ip_connections: Option<usize>,
+    /// require this x-token from gRPC clients
+    #[arg(long, value_name = "token")]
+    x_token: Option<AsciiMetadataValue>,
+    /// TLS certificate chain, with --tls-key (tls builds)
+    #[arg(long, value_name = "file", requires = "tls_key")]
+    tls_cert: Option<PathBuf>,
+    /// TLS private key, with --tls-cert (tls builds)
+    #[arg(long, value_name = "file", requires = "tls_cert")]
+    tls_key: Option<PathBuf>,
+}
+
+impl GrpcOptions {
+    fn given(&self) -> [(&'static str, bool); 14] {
+        [
+            ("--pin-shards", self.pin_shards.is_some()),
+            ("--max-filters", self.max_filters.is_some()),
+            ("--max-data-slices", self.max_data_slices.is_some()),
+            ("--max-request-kib", self.max_request_kib.is_some()),
+            ("--max-account-keys", self.max_account_keys.is_some()),
+            ("--max-owner-keys", self.max_owner_keys.is_some()),
+            ("--match-all", self.match_all.is_some()),
+            ("--reject-accounts", self.reject_accounts.is_some()),
+            ("--max-subscriptions", self.max_subscriptions.is_some()),
+            ("--subscription-limit", self.subscription_limit.is_some()),
+            ("--max-ip-connections", self.max_ip_connections.is_some()),
+            ("--x-token", self.x_token.is_some()),
+            ("--tls-cert", self.tls_cert.is_some()),
+            ("--tls-key", self.tls_key.is_some()),
+        ]
+    }
+
+    fn first_given(&self) -> Option<&'static str> {
+        self.given()
+            .into_iter()
+            .find_map(|(flag, given)| given.then_some(flag))
+    }
+
+    fn apply(&self, config: &mut ServeConfig) {
+        let limits = &mut config.limits;
+        set(&mut limits.filters, self.max_filters);
+        set(&mut limits.data_slices, self.max_data_slices);
+        set(
+            &mut limits.message_bytes,
+            self.max_request_kib.map(|kib| kib << KIB_BITS),
+        );
+        set(&mut limits.account_keys, self.max_account_keys);
+        set(&mut limits.owner_keys, self.max_owner_keys);
+        set(&mut limits.match_all, self.match_all);
+        set(
+            &mut limits.rejected_accounts,
+            self.reject_accounts.clone().map(Rejected::listing),
+        );
+        let quotas = &mut config.quotas;
+        set(
+            &mut quotas.subscriptions,
+            self.max_subscriptions.map(NonZeroUsize::get),
+        );
+        set(
+            &mut quotas.enforcement,
+            self.subscription_limit.map(Enforcement::from),
+        );
+        set(&mut quotas.connections_per_ip, self.max_ip_connections);
+        set(&mut config.shard_cpus, self.pin_shards.clone());
+        config.x_token = self.x_token.clone();
+        if let (Some(cert), Some(key)) = (&self.tls_cert, &self.tls_key) {
+            let tls = config.tls.get_or_insert_default();
+            tls.cert = cert.clone();
+            tls.key = key.clone();
+        }
+    }
+}
+
+fn set<T>(slot: &mut T, value: Option<T>) {
+    if let Some(value) = value {
+        *slot = value;
+    }
+}
+
+fn endpoint(text: &str) -> Result<Endpoint, &'static str> {
+    text.parse()
+        .map_err(|()| "expected host:port or unix:///path")
+}
+
+pub struct Launch {
+    origin: Origin,
+    config: ServeConfig,
+}
+
+impl Launch {
+    pub fn run(self) -> io::Result<ServeReport> {
+        self.origin.run(self.config)
+    }
+}
+
+impl Args {
+    pub fn from_argv<I>(argv: I) -> Result<Self, clap::Error>
+    where
+        I: IntoIterator,
+        I::Item: Into<OsString> + Clone,
+    {
+        let args = Self::try_parse_from(argv)?;
+        args.refuse_grpc_options_on_a_ring_only_daemon()?;
+        Ok(args)
+    }
+
+    pub fn run(self) -> io::Result<ServeReport> {
+        self.launch().run()
+    }
+
+    fn launch(self) -> Launch {
+        let serving = self.serving();
+        let mut config = self.config();
+        let origin = match (self.events_dir, self.capture) {
+            (Some(dir), _) => Origin::Ring {
+                dirs: RingDirs::from(dir),
+                serving,
+            },
+            (None, Some(path)) => {
+                config.wait_for = self.wait_for.unwrap_or(CAPTURE_WAIT_FOR);
+                Origin::Capture {
+                    path,
+                    pace: self.pace.unwrap_or(Pace::Max),
+                }
+            }
+            (None, None) => unreachable!("clap requires one origin"),
+        };
+        Launch { origin, config }
+    }
+
+    fn config(&self) -> ServeConfig {
+        let mut config = crate::serve::defaults();
+        config.journal.budget = self.journal_bytes;
+        if let Some(dir) = &self.share_dir {
+            config.journal = take(&mut config.journal)
+                .shared_at(dir, SCHEMA)
+                .expect("the account ring is shareable");
+        }
+        config.metrics = self.metrics;
+        config.pump_cpu = self.pin_pump;
+        if !self.listen.is_empty() {
+            config.listen = self.listen.clone();
+        }
+        if let Some(owners) = &self.reject_owners {
+            config.limits.rejected_owners = Rejected::listing(owners.clone());
+        }
+        self.grpc.apply(&mut config);
+        config.fit_shards_to_cpus();
+        config
+    }
+
+    fn serving(&self) -> Serving {
+        match (self.listen.is_empty(), self.share_dir.is_some()) {
+            (true, true) => Serving::RingOnly,
+            _ => Serving::Grpc,
+        }
+    }
+
+    fn refuse_grpc_options_on_a_ring_only_daemon(&self) -> Result<(), clap::Error> {
+        match (
+            self.events_dir.is_some(),
+            self.serving(),
+            self.grpc.first_given(),
+        ) {
+            (true, Serving::RingOnly, Some(flag)) => Err(refusal(format!(
+                "{flag} is a gRPC option but only the shared ring is enabled; add --listen <addr> to serve gRPC as well"
+            ))),
+            _ => Ok(()),
+        }
+    }
+}
+
+fn refusal(message: String) -> clap::Error {
+    Args::command().error(ErrorKind::ArgumentConflict, message)
+}
+
+#[cfg(test)]
+mod tests {
+    use {super::*, hydrant::journal::Share};
+
+    const BIN: &str = "solana-hydrant";
+
+    fn argv<'a>(args: &[&'a str]) -> Vec<&'a str> {
+        [&[BIN], args].concat()
+    }
+
+    fn parsed(args: &[&str]) -> Launch {
+        Args::from_argv(argv(args))
+            .expect("valid arguments")
+            .launch()
+    }
+
+    fn refusal_text(args: &[&str]) -> String {
+        Args::from_argv(argv(args)).unwrap_err().to_string()
+    }
+
+    impl Launch {
+        fn serving(&self) -> Option<Serving> {
+            match self.origin {
+                Origin::Ring { serving, .. } => Some(serving),
+                Origin::Capture { .. } => None,
+            }
+        }
+    }
+
+    #[test]
+    fn the_journal_budget_is_an_argument_and_defaults_to_the_documented_size() {
+        let default = parsed(&["--events-dir", "e"]);
+        let sized = parsed(&["--events-dir", "e", "--journal-bytes", "123456789"]);
+
+        assert_eq!(default.config.journal.budget, 10 << 30);
+        assert_eq!(sized.config.journal.budget, 123_456_789);
+        assert!(Args::from_argv(argv(&["--events-dir", "e", "--journal-bytes", "1GiB"])).is_err());
+    }
+
+    #[test]
+    fn the_share_directory_is_an_argument_and_the_journal_is_private_without_it() {
+        let private = parsed(&["--events-dir", "e"]);
+        let shared = parsed(&["--events-dir", "e", "--share-dir", "/run/hydrant"]);
+
+        assert_eq!(private.config.journal.share, None);
+        assert_eq!(
+            shared.config.journal.share,
+            Some(Share {
+                dir: "/run/hydrant".into(),
+                schema: SCHEMA,
+            })
+        );
+    }
+
+    #[test]
+    fn the_filter_policy_flags_fill_the_limits() {
+        let key = Pubkey::new_from_array([3; 32]);
+        let launch = parsed(&[
+            "--events-dir",
+            "e",
+            "--match-all",
+            "forbid",
+            "--max-account-keys",
+            "5",
+            "--max-owner-keys",
+            "6",
+            "--reject-owners",
+            &key.to_string(),
+        ]);
+
+        assert_eq!(launch.config.limits.match_all, MatchAll::Forbidden);
+        assert_eq!(launch.config.limits.account_keys, 5);
+        assert_eq!(launch.config.limits.owner_keys, 6);
+        assert!(
+            Args::try_parse_from(argv(&["--events-dir", "e", "--reject-accounts", "nope"]))
+                .is_err()
+        );
+        assert!(
+            Args::try_parse_from(argv(&["--events-dir", "e", "--match-all", "maybe"])).is_err()
+        );
+    }
+
+    #[test]
+    fn the_shards_follow_the_pinned_cpus_and_never_fall_below_one() {
+        let pinned = parsed(&["--events-dir", "e", "--pin-shards", "4,5,6"]);
+
+        assert_eq!(pinned.config.shards, 3);
+        assert!(parsed(&["--events-dir", "e"]).config.shards >= 1);
+        assert!(Args::try_parse_from(argv(&["--events-dir", "e", "--shards", "2"])).is_err());
+    }
+
+    #[test]
+    fn a_capture_is_served_with_its_own_pace_and_gate_and_the_ring_without() {
+        let capture = parsed(&["--capture", "c", "--pace", "realtime", "--wait-for", "2"]);
+        let gated = parsed(&["--capture", "c"]);
+
+        assert!(matches!(
+            capture.origin,
+            Origin::Capture {
+                pace: Pace::Realtime,
+                ..
+            }
+        ));
+        assert_eq!(capture.config.wait_for, 2);
+        assert_eq!(gated.config.wait_for, 1);
+        assert_eq!(parsed(&["--events-dir", "e"]).config.wait_for, 0);
+        assert!(Args::try_parse_from(argv(&["--capture", "c", "--events-dir", "e"])).is_err());
+        assert!(Args::try_parse_from(argv(&["--capture", "c", "--pace", "fast"])).is_err());
+        assert!(Args::try_parse_from(argv(&["--events-dir", "e", "--pace", "max"])).is_err());
+        assert!(Args::try_parse_from(argv(&["--events-dir", "e", "--wait-for", "1"])).is_err());
+        assert!(Args::try_parse_from(argv(&[])).is_err());
+    }
+
+    #[test]
+    fn a_refusal_names_the_flag_it_refuses() {
+        assert!(refusal_text(&["--events-dir", "e", "--x", "1"]).contains("--x"));
+        assert!(refusal_text(&["--events-dir", "e", "--metrics", "no"]).contains("--metrics"));
+        assert!(refusal_text(&["--events-dir"]).contains("--events-dir"));
+        assert!(refusal_text(&["--events-dir", "e", "--pace", "max"]).contains("--pace"));
+        assert!(refusal_text(&["--capture", "c", "--events-dir", "e"]).contains("--capture"));
+        assert!(refusal_text(&[]).contains("--events-dir"));
+    }
+
+    #[test]
+    fn listen_may_repeat_and_names_unix_sockets() {
+        let default = parsed(&["--events-dir", "e"]);
+        let several = parsed(&[
+            "--events-dir",
+            "e",
+            "--listen",
+            "127.0.0.1:1",
+            "--listen",
+            "unix:///tmp/h.sock",
+        ]);
+
+        assert_eq!(default.config.listen.len(), 1);
+        assert_eq!(
+            several.config.listen,
+            [
+                Endpoint::Tcp(([127, 0, 0, 1], 1).into()),
+                Endpoint::Unix("/tmp/h.sock".into())
+            ]
+        );
+        assert!(Args::try_parse_from(argv(&["--events-dir", "e", "--listen", "unix://"])).is_err());
+    }
+
+    #[test]
+    fn the_quota_flags_fill_the_quota_config() {
+        let launch = parsed(&[
+            "--events-dir",
+            "e",
+            "--max-subscriptions",
+            "7",
+            "--subscription-limit",
+            "enforce",
+            "--max-ip-connections",
+            "9",
+        ]);
+
+        assert_eq!(launch.config.quotas.subscriptions, 7);
+        assert_eq!(launch.config.quotas.enforcement, Enforcement::Refuse);
+        assert_eq!(launch.config.quotas.connections_per_ip, 9);
+        assert!(
+            Args::try_parse_from(argv(&["--events-dir", "e", "--max-subscriptions", "0"])).is_err()
+        );
+        assert!(
+            Args::try_parse_from(argv(&[
+                "--events-dir",
+                "e",
+                "--subscription-limit",
+                "maybe"
+            ]))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn an_empty_owner_list_selects_the_plain_path() {
+        let launch = parsed(&["--events-dir", "e"]);
+        let listed = parsed(&[
+            "--events-dir",
+            "e",
+            "--reject-owners",
+            "11111111111111111111111111111111",
+        ]);
+
+        assert!(launch.config.limits.rejected_owners.listed().is_none());
+        assert!(listed.config.limits.rejected_owners.listed().is_some());
+    }
+
+    #[test]
+    fn the_tls_flags_name_a_certificate_and_key_pair_and_need_each_other() {
+        let plain = parsed(&["--events-dir", "e"]);
+        let secured = parsed(&[
+            "--events-dir",
+            "e",
+            "--tls-cert",
+            "/etc/hydrant/cert.pem",
+            "--tls-key",
+            "/etc/hydrant/key.pem",
+        ]);
+
+        let mut expected = grpc_hydrant::tls::TlsConfig::default();
+        expected.cert = "/etc/hydrant/cert.pem".into();
+        expected.key = "/etc/hydrant/key.pem".into();
+
+        assert_eq!(plain.config.tls, None);
+        assert_eq!(secured.config.tls, Some(expected));
+        assert!(
+            refusal_text(&["--events-dir", "e", "--tls-cert", "cert.pem"]).contains("--tls-key")
+        );
+        assert!(
+            refusal_text(&["--events-dir", "e", "--tls-key", "key.pem"]).contains("--tls-cert")
+        );
+    }
+
+    #[test]
+    fn neither_option_serves_grpc_on_the_default_address_and_each_option_adds_its_output() {
+        let neither = parsed(&["--events-dir", "e"]);
+        let ring = parsed(&["--events-dir", "e", "--share-dir", "/s"]);
+        let both = parsed(&[
+            "--events-dir",
+            "e",
+            "--listen",
+            "127.0.0.1:1",
+            "--share-dir",
+            "/s",
+        ]);
+
+        assert_eq!(neither.serving(), Some(Serving::Grpc));
+        assert_eq!(
+            neither.config.listen,
+            [Endpoint::Tcp(([127, 0, 0, 1], 10_000).into())]
+        );
+        assert_eq!(ring.serving(), Some(Serving::RingOnly));
+        assert_eq!(both.serving(), Some(Serving::Grpc));
+        assert!(both.config.journal.share.is_some());
+        assert!(Args::from_argv(argv(&["--events-dir", "e", "--max-filters", "3"])).is_ok());
+    }
+
+    #[test]
+    fn a_ring_only_daemon_refuses_every_grpc_only_option_by_name() {
+        let options = [
+            ("--pin-shards", "1"),
+            ("--max-filters", "1"),
+            ("--max-data-slices", "1"),
+            ("--max-request-kib", "1"),
+            ("--match-all", "allow"),
+            ("--max-account-keys", "1"),
+            ("--max-owner-keys", "1"),
+            ("--reject-accounts", "11111111111111111111111111111111"),
+            ("--max-subscriptions", "1"),
+            ("--subscription-limit", "log"),
+            ("--max-ip-connections", "1"),
+            ("--x-token", "secret"),
+        ];
+        let untested = ["--tls-cert", "--tls-key"];
+        let grpc_only = <GrpcOptions as clap::Args>::augment_args(clap::Command::new(BIN));
+        assert_eq!(
+            options.len() + untested.len(),
+            grpc_only.get_arguments().count()
+        );
+        for (flag, value) in options {
+            let refused = refusal_text(&["--events-dir", "e", "--share-dir", "/s", flag, value]);
+
+            assert!(refused.contains(flag) && refused.contains("gRPC"), "{flag}");
+        }
+        let ring_only = parsed(&[
+            "--events-dir",
+            "e",
+            "--share-dir",
+            "/s",
+            "--journal-bytes",
+            "1073741824",
+        ]);
+        assert_eq!(ring_only.serving(), Some(Serving::RingOnly));
+    }
+}

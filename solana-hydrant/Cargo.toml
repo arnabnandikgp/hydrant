@@ -1,0 +1,130 @@
+[package]
+name = "solana-hydrant"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98.1"
+license = "Apache-2.0"
+description = "Daemon that serves a validator's account-update stream to gRPC clients."
+repository = "https://github.com/loocapro/hydrant"
+readme = "README.md"
+keywords = ["solana", "grpc", "geyser", "accounts", "daemon"]
+categories = ["network-programming", "command-line-utilities"]
+publish = false
+
+[dependencies]
+agave-event-system = "=0.3.1"
+base64 = { version = "0.23", optional = true }
+bs58 = { version = "0.5", optional = true }
+bytes = { version = "1", optional = true }
+clap = { version = "4.6.10", features = ["derive"], optional = true }
+grpc-hydrant = { path = "../grpc-hydrant", optional = true }
+hydrant = { path = "..", default-features = false }
+http = { version = "1", optional = true }
+libc = { version = "0.2", optional = true }
+prost = { version = "0.14", optional = true }
+prost-types = { version = "0.14", optional = true }
+solana-pubkey = "4"
+solana-signature = "3"
+tokio = { version = "1", features = ["net", "rt", "sync", "time"], optional = true }
+tokio-stream = { version = "0.1", features = ["sync"], optional = true }
+tonic = { version = "0.14", default-features = false, features = ["codegen", "gzip", "router", "transport", "zstd"], optional = true }
+tonic-prost = { version = "0.14", optional = true }
+yellowstone-grpc-proto = { version = "14.0.1", default-features = false, features = ["tonic"], optional = true }
+
+[dev-dependencies]
+clap = { version = "4.6.10", features = ["derive"] }
+flate2 = "1.1"
+http-body = "1"
+hyper = { version = "1", features = ["server", "http2"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+rustls = { version = "0.23.48", default-features = false, features = ["ring", "std", "tls12"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "test-util"] }
+zstd = "0.14"
+
+[features]
+default = ["server"]
+server = [
+    "dep:base64",
+    "dep:bs58",
+    "dep:bytes",
+    "dep:clap",
+    "dep:grpc-hydrant",
+    "dep:http",
+    "dep:libc",
+    "dep:prost",
+    "dep:prost-types",
+    "dep:tokio",
+    "dep:tokio-stream",
+    "dep:tonic",
+    "dep:tonic-prost",
+    "dep:yellowstone-grpc-proto",
+    "hydrant/tokio",
+]
+
+[[bin]]
+name = "solana-hydrant"
+required-features = ["server"]
+
+[[example]]
+name = "publish"
+
+[[example]]
+name = "grpc"
+required-features = ["server"]
+
+[[bench]]
+name = "append_readers"
+harness = false
+bench = false
+required-features = ["server"]
+
+[[bench]]
+name = "append_timing"
+harness = false
+bench = false
+required-features = ["server"]
+
+[[bench]]
+name = "capture_inspect"
+harness = false
+bench = false
+required-features = ["server"]
+
+[[bench]]
+name = "capture_replay"
+harness = false
+bench = false
+required-features = ["server"]
+
+[[bench]]
+name = "counted_serve"
+harness = false
+bench = false
+required-features = ["server"]
+
+[[bench]]
+name = "grpc_load"
+harness = false
+bench = false
+required-features = ["server"]
+
+[[bench]]
+name = "publish_load"
+harness = false
+bench = false
+required-features = ["server"]
+
+[[bench]]
+name = "large_assembly"
+harness = false
+required-features = ["server"]
+
+[[bench]]
+name = "routes_cost"
+harness = false
+required-features = ["server"]
+
+[[bench]]
+name = "session_memory"
+harness = false
+required-features = ["server"]

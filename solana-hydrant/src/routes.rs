@@ -1,0 +1,192 @@
+mod memcmp;
+
+use {
+    crate::{
+        account::AccountMeta,
+        filter::{
+            AccountFilter, Index, Via,
+            hasher::{KeyMap, Keyed},
+        },
+        subscription::Subscription,
+    },
+    hydrant::{
+        journal::EventRef,
+        shard::{Match, Router, SessionKey},
+    },
+    memcmp::MemcmpIndex,
+    solana_pubkey::Pubkey,
+    std::{borrow::Borrow, hash::Hash, mem, sync::Arc},
+};
+
+struct Route {
+    key: SessionKey,
+    bit: u64,
+    filter: Arc<AccountFilter>,
+}
+
+#[derive(Default)]
+struct Tally {
+    masks: Vec<u64>,
+    touched: Vec<SessionKey>,
+}
+
+impl Tally {
+    fn reserve(&mut self, key: SessionKey) {
+        if self.masks.len() <= key.index() {
+            self.masks.resize(key.index() + 1, 0);
+        }
+    }
+
+    fn offer(&mut self, routes: &[Route], event: &EventRef<'_, AccountMeta>, via: Via) {
+        for route in routes {
+            if !route.filter.matches_via(event, via) {
+                continue;
+            }
+            let mask = &mut self.masks[route.key.index()];
+            if *mask == 0 {
+                self.touched.push(route.key);
+            }
+            *mask |= route.bit;
+        }
+    }
+
+    fn drain_into(&mut self, matches: &mut Vec<Match>) {
+        matches.extend(self.touched.drain(..).map(|key| Match {
+            key,
+            mask: mem::take(&mut self.masks[key.index()]),
+        }));
+    }
+}
+
+pub struct Routes {
+    by_pubkey: KeyMap<Pubkey, Vec<Route>>,
+    by_owner: KeyMap<Pubkey, Vec<Route>>,
+    by_datasize: KeyMap<u32, Vec<Route>>,
+    memcmp: MemcmpIndex,
+    scanning: Vec<Route>,
+    tally: Tally,
+}
+
+impl Default for Routes {
+    fn default() -> Self {
+        Self::keyed(Keyed::default())
+    }
+}
+
+impl Routes {
+    pub fn keyed(keyed: Keyed) -> Self {
+        Self {
+            by_pubkey: KeyMap::with_hasher(keyed),
+            by_owner: KeyMap::with_hasher(keyed),
+            by_datasize: KeyMap::with_hasher(keyed),
+            memcmp: MemcmpIndex::new(keyed),
+            scanning: Vec::new(),
+            tally: Tally::default(),
+        }
+    }
+
+    fn accumulate(&mut self, event: &EventRef<'_, AccountMeta>) {
+        let meta = event.meta;
+        let tally = &mut self.tally;
+        if let Some(routes) = self.by_pubkey.get(&meta.pubkey) {
+            tally.offer(routes, event, Via::Pubkey);
+        }
+        if let Some(routes) = self.by_owner.get(&meta.owner) {
+            tally.offer(routes, event, Via::Owner);
+        }
+        let data = meta.data(event.payload.bytes());
+        for (group, routes) in self.memcmp.candidates(data) {
+            tally.offer(routes, event, Via::Memcmp(group));
+        }
+        if let Some(routes) = u32::try_from(data.len())
+            .ok()
+            .and_then(|len| self.by_datasize.get(&len))
+        {
+            tally.offer(routes, event, Via::Datasize);
+        }
+        tally.offer(&self.scanning, event, Via::Scan);
+    }
+
+    #[cfg(test)]
+    pub fn scanning(&self) -> usize {
+        self.scanning.len()
+    }
+
+    #[cfg(test)]
+    pub fn memcmp_routes(&self) -> usize {
+        self.memcmp.routes()
+    }
+}
+
+impl Router for Routes {
+    type Meta = AccountMeta;
+    type Subscription = Subscription;
+
+    fn insert(&mut self, key: SessionKey, subscription: &Subscription) {
+        self.tally.reserve(key);
+        for (index, filter) in subscription.filters().iter().enumerate() {
+            let route = || Route {
+                key,
+                bit: subscription.bit(index),
+                filter: Arc::clone(filter),
+            };
+            match filter.index() {
+                Index::Pubkeys(keys) => keys
+                    .iter()
+                    .for_each(|pubkey| remember(&mut self.by_pubkey, *pubkey, route())),
+                Index::Owners(keys) => keys
+                    .iter()
+                    .for_each(|owner| remember(&mut self.by_owner, *owner, route())),
+                Index::Memcmp(group, value) => self.memcmp.insert(group, value, route()),
+                Index::Datasize(size) => remember(&mut self.by_datasize, size, route()),
+                Index::Scan => self.scanning.push(route()),
+            }
+        }
+    }
+
+    fn remove(&mut self, key: SessionKey, subscription: &Subscription) {
+        for filter in subscription.filters() {
+            match filter.index() {
+                Index::Pubkeys(keys) => keys
+                    .iter()
+                    .for_each(|pubkey| forget(&mut self.by_pubkey, pubkey, key)),
+                Index::Owners(keys) => keys
+                    .iter()
+                    .for_each(|owner| forget(&mut self.by_owner, owner, key)),
+                Index::Memcmp(group, value) => self.memcmp.remove(group, value, key),
+                Index::Datasize(size) => forget(&mut self.by_datasize, &size, key),
+                Index::Scan => self.scanning.retain(|route| route.key != key),
+            }
+        }
+    }
+
+    fn route(&mut self, event: EventRef<'_, AccountMeta>, matches: &mut Vec<Match>) {
+        self.accumulate(&event);
+        self.tally.drain_into(matches);
+    }
+
+    fn select(subscription: &Subscription, event: EventRef<'_, AccountMeta>) -> u64 {
+        match subscription.precedes(event.position) {
+            true => 0,
+            false => subscription.mask_for(&event),
+        }
+    }
+}
+
+fn remember<K: Hash + Eq>(routes: &mut KeyMap<K, Vec<Route>>, at: K, route: Route) {
+    routes.entry(at).or_default().push(route);
+}
+
+fn forget<K, Q>(routes: &mut KeyMap<K, Vec<Route>>, at: &Q, key: SessionKey)
+where
+    K: Hash + Eq + Borrow<Q>,
+    Q: Hash + Eq + ?Sized,
+{
+    let Some(entries) = routes.get_mut(at) else {
+        return;
+    };
+    entries.retain(|route| route.key != key);
+    if entries.is_empty() {
+        routes.remove(at);
+    }
+}

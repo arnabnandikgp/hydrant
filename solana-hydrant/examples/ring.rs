@@ -1,0 +1,36 @@
+use {
+    clap::Parser,
+    solana_hydrant::{Received, Receiver},
+    std::{error::Error, path::PathBuf},
+};
+
+#[derive(Parser)]
+struct Args {
+    share_dir: PathBuf,
+    slot: Option<u64>,
+}
+
+fn main() -> Result<(), Box<dyn Error>> {
+    let args = Args::parse();
+    let mut receiver = Receiver::attach_when_serving(&args.share_dir)?;
+    if let Some(slot) = args.slot
+        && let Err(incomplete) = receiver.seek(slot)
+    {
+        eprintln!("no replay: {incomplete:?}");
+    }
+    loop {
+        match receiver.next() {
+            Received::Account(account) => println!(
+                "{} {} {} {}",
+                account.pubkey,
+                account.slot,
+                account.write_version,
+                account.data.len()
+            ),
+            Received::Gap { cause, resume } => eprintln!("lost {cause:?}, resume at {resume}"),
+            Received::Lapped { resume } => eprintln!("lapped, resume at {resume}"),
+            Received::Idle => receiver.park(),
+            Received::Ended => return Ok(()),
+        }
+    }
+}
