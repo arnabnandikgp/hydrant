@@ -1,0 +1,66 @@
+# Measurements
+
+## Setup
+
+- Host: AMD Ryzen 9 9950X, Linux kernel 6.8, server and clients on the same machine, one server per row.
+- Load: a mainnet-shaped account stream, about 10,400 updates/s and 59 MB/s, of which about 24 updates/s are about 1.6 MB.
+- Latency: client receive time minus the update's creation stamp, read by one probe client beside the others.
+- Runs: mean of 2 runs of 210 s (1 run for the shared ring with 16 readers), each starting with an empty 10 GiB journal, so the journal's first fill is included.
+- Dates: 2026-12-08, hydrant rows remeasured 2026-12-09.
+- Geyser plugin: the Yellowstone plugin in a host program, not in this repository, that feeds it the same load through its account-update call.
+
+## Results
+
+| | clients | p50 | p99 | p99.9 | CPU of the serving side |
+|---|---|---|---|---|---|
+| geyser plugin | 1 | 17.2 µs | 320 µs | 818 µs | 0.09 cores |
+| hydrant gRPC | 1 | 19.4 µs | 203 µs | 703 µs | 0.12 cores |
+| hydrant shared ring, spinning reader | 1 | 8.1 µs | 121 µs | 548 µs | 0.05 cores, and the reader holds one core |
+| hydrant shared ring, sleeping reader | 1 | 10.4 µs | 182 µs | 1,484 µs | 0.05 cores |
+| geyser plugin | 16 | 41.6 µs | 6,125 µs | 11,508 µs | 1.36 cores |
+| hydrant gRPC | 16 | 27.6 µs | 2,036 µs | 3,157 µs | 0.74 cores |
+| hydrant shared ring, spinning readers | 16 | 12.6 µs | 322 µs | 875 µs | 0.05 cores, and each reader holds one hardware thread |
+| hydrant shared ring, sleeping readers | 16 | 18.2 µs | 327 µs | 898 µs | 0.06 cores |
+
+- At 1 client the plugin has the lower median, by 2.2 µs.
+- hydrant gRPC has the lower p99 and p99.9 at 1 client and is ahead on every column at 16.
+- The plugin's account-update call took 1,040 ns on average in the publishing thread (median 360 ns).
+
+A first measurement was wrong: a test-harness helper ran once a second on any CPU and held sleeping threads' CPUs for one scheduler slice, adding about 2.4 ms to hydrant's p99.9 at one client (2,343 µs for gRPC, 2,487 µs for a sleeping reader). The plugin's harness never had that helper, and the rows above confine the helpers to CPUs no measured thread uses.
+
+## What causes each figure
+
+- **hydrant gRPC median, 2.2 µs above the plugin at 1 client:** a stage in front of the gRPC server (ring, pump, journal), and a pump that sleeps between bursts, about 1,900 times a second against about 2,080 bursts a second. A never-sleeping pump gives 18.6 µs (2 runs of 210 s, 18.5 and 18.7) and uses a whole core, so the wake-up is 0.8 µs and the rest of the stage, not broken down further, is 1.4 µs.
+- **The stage in front of gRPC:** ring, pump and journal take 6 µs at the median for a spinning shared-ring reader.
+- **gRPC p99 at 16 clients:** the 1.6 MB updates, each taking 2.3 ms to reach a client while small updates created meanwhile wait behind it. In a 60 s run, large updates and the ones behind them were 5,139 of the 5,163 slowest (4,415 of 5,163 at 1 client).
+- **Plugin p99 at 16 clients:** the same cause, with a large update taking 4.7 ms to reach a client. In a 60 s run, large updates and the ones behind them were 5,161 of its 5,173 slowest.
+- **The remaining tails at 1 client:** the host, which other programs also use. A run-queue sampler saw the pump, a shard, the probe or a sleeping reader wait 2.4 to 3.6 ms on its own CPU about 30 times a minute, while an ssh login or a metrics exporter ran there.
+- **Spinning reader p99.9 (548 µs) below a sleeping reader's (1,484 µs):** a spinning reader keeps its CPU busy, so the scheduler does not put other work on it.
+- **Shared ring at 16 readers:** the host has 8 free physical cores, so 16 readers share them two per core. With 8 readers, one per core, the p50 is 10.2 µs spinning and 13.5 µs sleeping.
+- **Medians after the journal's first fill:** a spinning reader's p50 is 6.1 µs alone, 6.3 µs among 8 and 6.9 µs among 16. A sleeping reader's is 8.4 µs alone and 12.0 µs among 8, because the pump wakes four sleepers and a helper thread wakes the rest.
+- **hydrant gRPC after the first fill:** 19.1 µs at 1 client and 26.9 µs at 16.
+- **Pump CPU after the first fill:** 0.046 cores with both outputs on, 0.044 with gRPC only and 0.041 with the shared ring only. An attached sleeping reader brings it to 0.048.
+
+## Validator cost
+
+- Load: a local 3-node cluster driven by `bench-tps`, about 800 account updates/s, the validator itself publishing.
+- Runs: same host, 60 s each, 2026-12-09.
+- Cost: the time the validator's publishing threads spend per update.
+- Validator: the branch `loocapro/hydrant-account-publisher` of the Agave fork named in the [README](../README.md).
+
+| | clients | validator cost per update, median (range) | runs |
+|---|---|---|---|
+| geyser plugin | 1 | 826 ns (819 to 854) | 3 |
+| geyser plugin | 16 | 528 ns (515 to 582) | 3 |
+| hydrant gRPC | 1 | 216 ns (212 to 224) | 4 |
+| hydrant shared ring, spinning reader | 1 | 216 and 267 ns | 2 |
+
+An older validator build read 314 to 340 ns for hydrant gRPC, alternating with this build in the same session, and 331 to 445 ns the day before. It predates two publish-path changes, which were not measured separately: the ring crate now wakes a sleeping pump with one system call per sleep instead of one per publish, and hydrant no longer writes a lane note on every publish. At 800 updates/s the pump is asleep for most publishes, so the old build paid a wake-up call on nearly every one.
+
+## What the shared ring does not win
+
+- Every batch wakes every follower process.
+- 16 follower processes sharing 6 cores with the cluster: median 107 µs over all 16 clients, against 85 µs for hydrant gRPC and 76 µs for the plugin, whose test clients multiplex many connections on few threads.
+- 256 sleeping follower processes on small updates, with the same total cores as the gRPC arm: higher median (425 to 436 µs against 346 µs), lower p99 (832 µs against 981 µs).
+- In that test the followers used 0.0035 cores per client against 0.0024, and the shared-ring daemon used 0.04 cores against 0.53.
+- The shared ring is for readers that each have a core, and gRPC is for hundreds of clients on few cores.

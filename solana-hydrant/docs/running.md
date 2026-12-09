@@ -1,0 +1,258 @@
+# Running the daemon
+
+How to start, configure, stop and monitor the `solana-hydrant` daemon.
+
+## Quick start
+
+Live ring (Linux). Start the publisher first. It creates the stream.
+
+```
+EV=/tmp/hydrant-events    # must not exist or be empty
+cargo run --release -p solana-hydrant --example publish -- $EV
+cargo run --release -p solana-hydrant --bin solana-hydrant -- --events-dir $EV --listen 127.0.0.1:10000 --metrics 127.0.0.1:9100
+cargo run --release -p solana-hydrant --example grpc
+```
+
+From a capture (any platform):
+
+```
+cargo run --release -p solana-hydrant --bin solana-hydrant -- --capture solana-hydrant/tests/fixtures/capture-small.bin --pace max --wait-for 1
+cargo run --release -p solana-hydrant --example grpc
+```
+
+## Load tools
+
+To load a daemon, run the `publish_load` and `grpc_load` benches instead of the examples:
+
+```
+cargo bench -p solana-hydrant --bench publish_load -- --events-dir $EV --rate 20000 --size 300 --big-every 1000 --big-size 1048576
+cargo bench -p solana-hydrant --bench grpc_load -- 127.0.0.1:10000 4
+```
+
+`grpc_load <addr> <clients> [owner:<pubkey> | accounts:<pubkey>,...] [gzip | zstd]` opens that many subscriptions and prints messages, uncompressed bytes and throughput per client. With an encoding it accepts compressed responses.
+
+## Commands
+
+| command | does |
+|---|---|
+| `solana-hydrant --events-dir <dir> [flags]` | Serve the live ring. |
+| `solana-hydrant --capture <file> [--pace max\|realtime] [--wait-for N] [flags]` | Serve a capture, for development. Takes every flag except `--events-dir`. |
+| `cargo bench -p solana-hydrant --bench capture_inspect -- <capture>` | Print ordering, burst and lag measurements. |
+| `cargo bench -p solana-hydrant --bench capture_replay -- <capture> [--shards N]` | Run the in-process pipeline at full speed and print its report. |
+
+The two bench programs run in `solana-hydrant/`, so a relative capture path starts there.
+
+## Server flags
+
+| flag | default | meaning |
+|---|---|---|
+| `--events-dir <dir>` | required without `--capture` | Read the live ring in `<dir>/event-streams`. |
+| `--listen <addr\|unix://path>` | `127.0.0.1:10000` | Listening address. Repeat for several. All feed the same shards. |
+| `--tls-cert <pem>`, `--tls-key <pem>` | plain TCP | Serve TLS. See [TLS](#tls). |
+| `--x-token <token>` | none | Require this `x-token` header. |
+| `--metrics <addr>` | off | Serve `GET /metrics`. See [Metrics](#metrics). |
+| `--pin-pump <cpu>`, `--pin-shards <cpu,...>` | none | CPU affinity on Linux, one CPU per shard in order. A warning elsewhere. |
+| `--share-dir DIR` | off | Share the journal locally. See [Sharing the journal](#sharing-the-journal). |
+| `--journal-bytes N` | 10737418240 (10 GiB) | Journal budget. Sets the replay depth. See [Sizing the journal](#sizing-the-journal). |
+| `--max-filters N` | unlimited | Account filters per request (plugin: `accounts.max`). |
+| `--max-data-slices N` | unlimited | Data slices per request. |
+| `--max-request-kib N` | 4096 | Largest request message. |
+| `--match-all allow\|forbid` | `allow` | `forbid` refuses a filter with no `account`, `owner` or `cuckoo_accounts_filter` (plugin: `any: false`). |
+| `--max-account-keys N`, `--max-owner-keys N` | unlimited | Pubkeys per filter (plugin: `account_max`, `owner_max`). |
+| `--reject-accounts k,...`, `--reject-owners k,...` | none | Refuse a filter naming one of these pubkeys. |
+| `--max-subscriptions N` | 1000 | Concurrent `Subscribe` streams per subscriber. |
+| `--subscription-limit log\|enforce` | `log` | Over the limit: `log` prints a line and admits. `enforce` answers `RESOURCE_EXHAUSTED`, "max subscription limit exceeded". |
+| `--max-ip-connections N` | unlimited | Open TCP connections per peer IP. Extra ones are closed at once. |
+
+- The reader lock is `<dir>.hydrant`, outside the events directory, which the validator wipes at start.
+- A `unix://` socket replaces a stale file, gets mode 0660, and is removed when the server stops listening (at once on a stop). It stays plain under TLS.
+- `--x-token` covers `Subscribe`, `SubscribeReplayInfo`, `Ping` and `GetVersion`. A missing or wrong value gets `UNAUTHENTICATED`, "No valid auth token". Without the flag the header is ignored.
+- `--metrics` runs on its own thread. Other paths get 404. Other methods on `/metrics` get 405.
+- Below the minimum `--journal-bytes`, the server refuses to start and prints the minimum.
+- `--reject-owners` with `--events-dir` also drops updates of those owners before the journal, for every subscriber, counted in `rejected_owner_updates`. `--capture` checks only requests. An empty list adds nothing to the update path.
+- A subscriber is keyed by `x-subscription-id`, else the peer IP. A unix socket without the header has no key.
+
+### Sharing the journal
+
+`--share-dir DIR` (Linux only) backs the journal with a sealed memfd, published as the symlink `DIR/journal` to `/proc/<pid>/fd/<n>`. A clean end removes it.
+
+| flags | runs |
+|---|---|
+| neither `--listen` nor `--share-dir` | gRPC on `127.0.0.1:10000` |
+| `--share-dir` | Pump, journal and metrics only. gRPC-only options are refused: `--pin-shards`, limits, quotas, `--x-token`, TLS. |
+| both | Both. |
+
+- Readers must share the daemon's user, machine and pid namespace. `DIR/journal` and `DIR/bell` link into `/proc/<pid>/fd`.
+- A reader never slows the daemon. The daemon never waits for it.
+- A reader a whole journal behind gets `Lapped` and resumes at the oldest retained update.
+- A killed daemon leaves dangling links until the next start replaces them. The `ring` example waits for that start.
+
+## Stopping and restarting
+
+SIGINT or SIGTERM starts a stop. In order, the server:
+
+1. Closes every listener (`--listen`, `--metrics`) and removes `unix://` socket files.
+2. Stops reading the ring, journals every update it already read, and closes the journal.
+3. Releases the reader lock.
+
+Until step 3, a new server on the same `--events-dir` exits with status 1: `another reader of this stream holds the reader lock`. After it, every old address is free.
+
+While it drains, the old server:
+
+- Never touches the ring, lock file or socket paths again. A new server on the same port or path does not affect its connections.
+- Answers no scrape. Both servers hold their journals.
+- Sends each reading client every journaled update matching its filters, then `UNAVAILABLE` with the resume slot of the last update sent. That slot is replayed on resume, so its updates come again.
+- Resets connections still open 5 s after the signal. Those clients get no status.
+
+A second signal exits at once with status 1.
+
+| other end | result |
+|---|---|
+| Capture ends | Every stream closes `OK`. |
+| Ring unreadable (validator re-created it with another schema, or no free subscriber slot) | Prints the error. Streams get queued messages and `UNAVAILABLE` with the resume slot, so clients reconnect. Exits with status 1 for the supervisor. |
+
+### Restart without losing updates
+
+Start the successor when you send the signal, and retry while it is refused:
+
+```
+kill -TERM "$old"; until solana-hydrant --events-dir …; do sleep 0.01; done
+```
+
+- The ring covers only as long as its busiest lane takes to fill (8,192 cells).
+- A non-reading client keeps the old process alive the full 5 s. The retry keeps the ring read meanwhile.
+- A successor started after the exit loses what was published meanwhile, reported as `dropped`.
+
+systemd: run two instances of a template unit with `Restart=on-failure` and `RestartSec=10ms` in `[Service]` and `StartLimitIntervalSec=0` in `[Unit]`. Restart with `systemctl kill --signal=TERM hydrant@a; systemctl start hydrant@b`. Plain `systemctl restart` waits for the exit.
+
+## TLS
+
+Needs Linux. macOS refuses the flags at start.
+
+- Give `--tls-cert` and `--tls-key` together. Key: PKCS#8, PKCS#1 or SEC1.
+- Applies to every TCP listener.
+- TLS 1.3 or 1.2, ALPN `h2`. No client certificates, TLS 1.3 session tickets or 0-RTT.
+- Handshake limit: 10 s, as for the HTTP/2 preface.
+- Shutdown sends `close_notify` before FIN. Evicted or drained-out connections are still reset.
+
+| version | encryption |
+|---|---|
+| 1.3 | Kernel TLS. Served like plain TCP. Never falls back to user space. |
+| 1.2 | rustls in user space, as in the plugin. One encryption copy per byte, about 100 KiB per connection. Kernel TLS 1.2 is not used. |
+
+A 1.2 client that stops reading is no longer written to past that bound, and is evicted like a plain one.
+
+**Suites.** TLS 1.3: the three the kernel accepts. TLS 1.2: the six ECDHE suites (AES-128-GCM, AES-256-GCM, ChaCha20-Poly1305, each with ECDSA and RSA), the plugin's rustls defaults. The server's order wins: ChaCha20-Poly1305, AES-256-GCM, AES-128-GCM. To prefer AES-GCM, reorder `PREFERENCE` in `serve/tls/certified.rs`.
+
+**Kernel.** Load `tls` (`modprobe tls`). Linux 5.1+ for TLS 1.3 with AES-GCM. 5.11+ for ChaCha20-Poly1305. At start the server installs each cipher on a loopback connection and offers only the accepted ones for 1.3. If none work or the module is missing, it refuses to start and says why.
+
+**Reload.** The pair is re-read on the next TLS accept after either file's modification time changes. A pair that fails to load (half written, mismatched) keeps the old one and prints a line.
+
+### Drains instead of key renewal
+
+The server never renews keys. It drains the connection: queued messages and `UNAVAILABLE` with the resume slot on each stream, then GOAWAY, `close_notify`, FIN. The client loses nothing and resumes with `from_slot` on a new connection. Triggers:
+
+- **AES-GCM record limit.** RFC 8446 §5.5 allows 2^24.5 records per key. A 63 MB/s firehose client passes that in under two hours. The drain starts at three quarters of 2^24. A kernel connection that still reaches 2^24 sends `close_notify` and FIN, waits up to 10 s for the client to close, and is dropped. ChaCha20-Poly1305 has no such limit, so only a client offering AES-GCM alone hits it.
+- **Client TLS 1.3 `KeyUpdate`.** Reading stops at that record. Later client frames are never read, so a stream with more queued than the client's flow-control window ends with a transport error and resumes the same way. rustls, Go and tonic clients never send one on their own at subscription volume.
+
+Not supported, unlike the plugin: SNI certificate directory (`cert_dir`), TLS 1.3 key renewal in either direction, post-quantum key exchange (a client offering X25519MLKEM768 and X25519 gets X25519).
+
+## `publish_load` flags
+
+| flag | default | meaning |
+|---|---|---|
+| `--events-dir <dir>` | required | Ring directory. |
+| `--rate <accounts/s>` | 10000 | Synthetic rate. |
+| `--size <bytes>` | 200 | Synthetic update size. |
+| `--big-every <ms>`, `--big-size <bytes>` | none, 1048576 | One big update per interval, and its size. |
+| `--secs <n>` | unbounded | Run time. |
+| `--capture <file> [--pace realtime\|max]` | realtime | Republish a capture instead. |
+
+- Prints published and dropped counts at the end. A full ring drops and counts the update, like the validator hook.
+- In a validator, the accounts-commit hook calls `publish(header, data)` from each committing thread (`solana-hydrant/examples/publish.rs`).
+
+## Sizing the journal
+
+Replay window = usable journal bytes / bytes per second of traffic.
+
+- `segment` = largest power of two ≤ `budget / 256`, at least 256 KiB. `pool = budget / segment`.
+- `usable = (pool - 2 x shards) x segment`. Each shard may pin two evicted segments.
+- Update with `d` data bytes, `d + 256 <= 16 KiB`: costs `d + 384`.
+- Larger: `128 + class(d + 256)`, plus 0 to `class` of shared segment arena. `class` rounds up to an eighth of the power of two below (32, 36, 40 KiB, ...), at most 12.5 % over.
+- All updates under 16 KiB: `window_seconds = usable / (updates_per_second x 384 + data_bytes_per_second)`.
+- All data in updates over 16 KiB: at most `usable / (updates_per_second x 128 + 2 x 1.125 x data_bytes_per_second)`.
+- Slots = seconds / 0.4.
+
+Mainnet example (one 60 s capture, December 2026: 63.4 MB/s account data, 8,300 updates/s, 400 ms slots). Costs: 66.6 MB/s and 143.7 MB/s. 8 shards (1 shard adds under 7 %):
+
+| budget | segment | usable | all under 16 KiB | all over 16 KiB |
+|---|---|---|---|---|
+| 1 GiB | 4 MiB | 960 MiB | 15.1 s, 38 slots | 7.0 s, 18 slots |
+| 2 GiB | 8 MiB | 1,920 MiB | 30.2 s, 76 slots | 14.0 s, 35 slots |
+| 4 GiB | 16 MiB | 3,840 MiB | 60.5 s, 151 slots | 28.0 s, 70 slots |
+| 8 GiB | 32 MiB | 7,680 MiB | 120.9 s, 302 slots | 56.0 s, 140 slots |
+| 10 GiB (default) | 32 MiB | 9,728 MiB | 153.2 s, 383 slots | 71.0 s, 177 slots |
+
+The default keeps at least 150 slots (the geyser plugin's replay depth) for any size mix. Check `hydrant_retained_slots` for the real window. Lower the budget for mostly small updates.
+
+**Memory.** Retained bytes stay within `pool x segment` (≤ budget) while pinned large buffers, one open segment and one draft fit in `usable`. The writer sheds history rather than exceed it. Exceptions:
+
+- A draft built when nothing can be shed: at most `lanes x 11 MiB`, only near the minimum budget.
+- Large buffers a stalled HTTP/2 stream holds after its segment was reaped: at most two per stream (11 MiB each) for at most two ticks, until the stalled-stream reset.
+
+## Metrics
+
+`GET /metrics`, Prometheus text, totals. HTTP/1.1, one exchange per connection, 5 s to send the request. The listener closes when shutdown is signalled (a capture that ends without a signal leaves the port open until exit), so a stopping server's last values are in the [final report](#final-report).
+
+| series | type | meaning |
+|---|---|---|
+| `hydrant_events_total`, `hydrant_event_bytes_total` | counter | Updates and wire bytes appended. |
+| `hydrant_gaps_total{cause}` | counter | Gap records by cause (below). |
+| `hydrant_lost_accounts_total` | counter | Lost accounts, from causes that know a count. |
+| `hydrant_rejected_cells` | gauge | Cells not published because the ring was full, this attachment. |
+| `hydrant_retained_records`, `hydrant_retained_bytes` | gauge | Journal contents, including spare, in-flight and reader-pinned buffers and segments. |
+| `hydrant_oldest_slot` | gauge | Oldest fully replayable slot (`SubscribeReplayInfo.first_available`). 0 before the first update. |
+| `hydrant_retained_slots` | gauge | Newest slot minus oldest, plus one. x 0.4 s for seconds (no wall-clock times are stored). |
+| `hydrant_subscribers_active`, `hydrant_open_connections` | gauge | Open subscriptions, connections. |
+| `hydrant_subscribers_joined_total` | counter | Joined subscriptions. |
+| `hydrant_dropped_connections_total` | counter | Accepted connections dropped before being served. |
+| `hydrant_rejected_owner_updates_total` | counter | Updates dropped by `--reject-owners`. |
+| `hydrant_lagged_closes_total` | counter | Sessions closed because the journal evicted what they needed. |
+| `hydrant_stalled_resets_total` | counter | Connections reset because a stream behind the window was not polled for a tick. |
+| `hydrant_session_closes_total{reason}` | counter | Session closes by reason (below). |
+| `hydrant_authorized_total`, `hydrant_unauthorized_total` | counter | `Subscribe`, `Ping`, `SubscribeReplayInfo`, `GetVersion` requests with or without the right `--x-token`. Zero without the flag. |
+| `hydrant_version{package,version,proto,solana,git,rustc,buildts}` | gauge | Always 1. `GetVersion` values as labels. |
+
+Gap causes:
+
+- `torn`: update read without its head or with a cell missing. One per update.
+- `reconnected`: ring replaced.
+- `dropped`: refused or overwritten by the ring while attached. Counted when the lane next publishes.
+- `missed_before_attach`: published before first attach and no longer in the ring.
+- `publisher_gone`, `abandoned`.
+
+Close reasons: `gap`, `lagged`, `overrun`, `incomplete`, `shutdown`, `source_exhausted`, `client` (left while streaming), `stalled` (evicted, stream reset). Each close also logs `session closed peer <addr> reason <reason>` from its shard thread.
+
+### Per subscriber
+
+`subscriber` = `x-subscription-id`, else peer IP (the `--max-subscriptions` key).
+
+| series | type | meaning |
+|---|---|---|
+| `hydrant_subscriber_messages_total{subscriber}` | counter | Messages framed (plugin: `message_sent_count`). |
+| `hydrant_subscriber_bytes_total{subscriber}` | counter | gRPC bytes sent, 5-byte prefix included, compressed size under gzip/zstd (plugin: `service_outbound_bytes`). |
+| `hydrant_subscriber_streams{subscriber}` | gauge | Open streams. |
+| `hydrant_closed_subscribers_messages_total`, `hydrant_closed_subscribers_bytes_total` | counter | Same counts, summed, for subscribers with no open stream. |
+
+- Streams report at each ping (10 s) and at end, so values lag by up to 10 s. Bytes trail messages by up to one unflushed chunk.
+- Rows exist while the subscriber has an open stream (zero until its first ping). At the next scrape after its last stream ends, they fold into `hydrant_closed_subscribers_*`. Client-chosen ids cannot grow cardinality.
+- A reconnecting subscriber starts from zero. `rate()` handles it.
+- Labels are escaped (backslash, quote, newline) and cut at 128 bytes. Ids equal in the first 128 bytes share a row.
+
+## Final report
+
+On exit: `ServeReport { pump: PumpReport { .. }, shards: [ShardReport { .. }, ..] }`.
+
+- **PumpReport:** `events`, `bytes` appended. `by_cause` gap records, in `hydrant_gaps_total` order (`torn`, `reconnected`, `dropped`, `missed_before_attach`, `publisher_gone`, `abandoned`). `lost` accounts. `rejected_cells`.
+- **ShardReport:** `delivered` records. `overruns` (journal overran the cursor). `gaps` seen. `lagged` closes. `evicted` stalled-stream resets. `replaced` subscriptions (a stream's first subscribing request counts, since it opens with an empty one).
+- A dormant shard reads no record, so its `delivered`, `overruns` and `gaps` stay zero.

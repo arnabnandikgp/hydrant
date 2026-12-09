@@ -1,0 +1,84 @@
+# grpc-hydrant
+
+grpc-hydrant serves a hydrant event stream to gRPC clients. It works with any hydrant event as it is, and with your own wire format once you implement one trait.
+
+## Features
+
+- One call serves an events directory until SIGINT or SIGTERM, then drains and returns.
+- Every client receives every event. A client can replay from any position the journal still holds.
+- A closed stream tells the client the position to resume from.
+- A large payload is sent by reference to the journal, not copied, unless the client asked for compression.
+- gzip and zstd compression, and the standard gRPC health service.
+- A client for the default wire format.
+
+## Usage
+
+Serve the events a `Publisher<Message>` writes to `/tmp/events`:
+
+```rust
+use grpc_hydrant::Server;
+
+Server::<Message>::serve(Path::new("/tmp/events"), "127.0.0.1:9000".parse()?)?;
+```
+
+Receive them:
+
+```rust
+use grpc_hydrant::client::Client;
+
+let mut client = Client::<Message>::connect("http://127.0.0.1:9000").await?;
+let mut updates = client.subscribe(None).await?;
+while let Some(update) = updates.next().await? {
+    println!("{} {}", update.header.id, update.payload.escape_ascii());
+}
+```
+
+Pass `Some(position)` to `subscribe` to replay from that position. Positions start at 1. A replay can start no earlier than the oldest position the journal still holds, and a request for an earlier one is refused with the position to use. [`examples/grpc`](../examples/grpc) runs both.
+
+Clients in other languages use this service:
+
+```proto
+service Events {
+  rpc Subscribe(stream Subscribe) returns (stream Update);
+}
+
+message Subscribe {
+  optional uint64 from = 1;
+}
+
+message Update {
+  bytes header = 1;
+  bytes payload = 2;
+}
+```
+
+`header` is the wincode encoding of the event header. An empty `Update` is a keepalive ping. When the server closes a stream, the `x-hydrant-resume` trailer holds the position to resume from.
+
+## Your own wire format
+
+Implement `Protocol` for a type, then start it with `serve::start`:
+
+```rust
+impl Protocol for MyWire {
+    type Router = MyRouter;
+    type Request = MySubscribeRequest;
+    type Limits = ();
+
+    const SUBSCRIBE: &'static str = "/my.Service/Subscribe";
+    // the other names and status texts
+
+    fn parse(request: MySubscribeRequest, _: &()) -> Result<Asked<Self>, Status> { ... }
+    fn record<F: Framing>(frames: &mut F, subscription: &MySubscription, event: EventRef<'_, MyEvent>, mask: u64) { ... }
+    fn ping<F: Framing>(frames: &mut F) { ... }
+    // nothing, unary
+}
+
+let server = serve::start::<MyWire>(source, shutdown, config)?;
+server.join()?;
+```
+
+`Router` picks which subscriber gets which event, `parse` turns a request into a subscription, and `record` writes one event to the frames. [`src/events.rs`](src/events.rs) is the short example. [`solana-hydrant`](../solana-hydrant) is the full one: it serves Yellowstone gRPC this way.
+
+## License
+
+Apache-2.0
