@@ -1,0 +1,31 @@
+[package]
+name = "grpc-hydrant"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98.1"
+license = "Apache-2.0"
+description = "Protocol-independent gRPC serving machinery for hydrant daemons."
+repository = "https://github.com/loocapro/hydrant"
+readme = "README.md"
+publish = false
+
+[dependencies]
+bytes = "1"
+flate2 = "1.1"
+futures-core = "0.3"
+http = "1"
+http-body = "1"
+hydrant = { path = "..", default-features = false, features = ["tokio"] }
+hyper = { version = "1", features = ["server", "http2"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+libc = "0.2"
+prost = "0.14"
+rustls = { version = "0.23.48", default-features = false, features = ["ring", "std", "tls12"] }
+tokio = { version = "1", features = ["net", "rt", "sync", "time"] }
+tokio-stream = { version = "0.1", features = ["sync"] }
+tonic = { version = "0.14", default-features = false, features = ["codegen", "gzip", "transport", "zstd"] }
+tonic-prost = "0.14"
+zstd = "0.14"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "test-util"] }
