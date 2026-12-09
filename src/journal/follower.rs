@@ -1,0 +1,544 @@
+mod geometry;
+mod same_box;
+mod seek;
+mod transport;
+
+#[cfg(test)]
+mod memory;
+#[cfg(test)]
+mod tests;
+
+use {
+    super::{
+        CLOSED, SEQ_MASK,
+        header::SHUTDOWN,
+        record::{Cause, Ended, Kind, Meta, Payload, Record},
+    },
+    crate::ring::reader::{PARK, SPIN_BEFORE_PARK},
+    geometry::{
+        COMPLETE_FROM_AT, ENDED_AT, Geometry, HEAD_AT, NUMBER_IN_HEAD, SEALED_IN_HEAD, TAIL_AT,
+    },
+    std::{
+        fmt, io,
+        marker::PhantomData,
+        mem::{align_of, offset_of, size_of},
+        ops::Range,
+        path::Path,
+        ptr,
+        sync::atomic::{self, Ordering::Acquire},
+        thread,
+        time::Instant,
+    },
+};
+pub use {
+    same_box::SameBox,
+    transport::{Spare, Transport, Width},
+};
+
+const SLOT_BYTES: usize = 256;
+const WORD: usize = size_of::<u32>();
+const PAYLOAD_TAG_AT: usize = 16;
+const KIND_AT: usize = 40;
+const KIND_BODY: usize = 8;
+const INLINE_TAG: u32 = 0;
+const LARGE_TAG: u32 = 1;
+const EVENT_TAG: u32 = 0;
+const GAP_TAG: u32 = 1;
+
+const _: () = {
+    assert!(offset_of!(Record<[u64; 10]>, payload) == PAYLOAD_TAG_AT);
+    assert!(offset_of!(Record<[u64; 10]>, kind) == KIND_AT);
+};
+
+/// An implementor promises that the type is `#[repr(C)]`, holds no pointer and is valid for every bit pattern, and changes the schema tag with its layout.
+#[allow(clippy::missing_safety_doc)]
+pub unsafe trait Plain: Meta {}
+
+macro_rules! plain {
+    ($($type:ty),*) => {
+        $(
+            // SAFETY: every bit pattern of an integer is a valid value
+            unsafe impl Plain for $type {}
+        )*
+    };
+}
+
+plain!(u8, u16, u32, u64, i8, i16, i32, i64);
+
+// SAFETY: an array is valid when every element is, whatever the bits
+unsafe impl<P: Plain, const N: usize> Plain for [P; N] {}
+
+#[derive(Debug)]
+pub enum AttachError {
+    NotServing,
+    Mismatch(Why),
+    Io(io::Error),
+}
+
+impl fmt::Display for AttachError {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotServing => out.write_str("no journal is being served there"),
+            Self::Mismatch(why) => {
+                write!(out, "the journal is not one this follower can read: {why}")
+            }
+            Self::Io(error) => write!(out, "the journal cannot be attached: {error}"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Why {
+    Magic,
+    Version,
+    Schema,
+    RecordSize,
+    Layout,
+    Link,
+    Unsealed,
+    Bell,
+}
+
+impl fmt::Display for Why {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.write_str(match self {
+            Self::Magic => "it is not a hydrant journal",
+            Self::Version => "its format version differs",
+            Self::Schema => "its schema tag differs from the follower's",
+            Self::RecordSize => "its record size differs from the follower's",
+            Self::Layout => "its header places regions outside the file",
+            Self::Link => "its link does not name a daemon file descriptor",
+            Self::Unsealed => "its file is not sealed against shrinking",
+            Self::Bell => "its bell is of another version",
+        })
+    }
+}
+
+impl std::error::Error for AttachError {}
+
+impl From<io::Error> for AttachError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Copied {
+    Whole,
+    Lapped,
+    Refused,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Parked {
+    Woken,
+    TimedOut,
+    Gone,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Followed<'f, M> {
+    pub seq: u64,
+    pub horizon: u64,
+    pub position: u64,
+    pub meta: &'f M,
+    pub len: usize,
+}
+
+#[derive(Debug)]
+pub enum Next<'f, M> {
+    Event(Followed<'f, M>),
+    Gap { cause: Cause, resume: u64 },
+    Idle,
+    Lapped { resume: u64 },
+    Ended(Ended),
+    Gone,
+}
+
+#[repr(C, align(64))]
+struct Slot([u8; SLOT_BYTES]);
+
+fn restore(out: &mut Vec<u8>, kept: usize, outcome: Copied) -> Copied {
+    // SAFETY: the first `kept` bytes were initialised before the vector was cleared, and a spare only ever receives initialised bytes
+    unsafe { out.set_len(kept) };
+    outcome
+}
+
+fn tag(bytes: &[u8], at: usize) -> u32 {
+    let word = bytes[at..at + WORD].try_into().unwrap_or_default();
+    u32::from_le_bytes(word)
+}
+
+fn well_formed(bytes: &[u8]) -> bool {
+    let payload = matches!(tag(bytes, PAYLOAD_TAG_AT), INLINE_TAG | LARGE_TAG);
+    let kind = match tag(bytes, KIND_AT) {
+        EVENT_TAG => true,
+        GAP_TAG => (tag(bytes, KIND_AT + KIND_BODY) as usize) < Cause::KINDS,
+        _ => false,
+    };
+    payload && kind
+}
+
+#[derive(Clone, Copy)]
+struct Place {
+    number: u64,
+    slot: usize,
+    index: u64,
+}
+
+impl Place {
+    fn seq(&self, shift: u32) -> u64 {
+        (self.number << shift) | self.index
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Held {
+    seq: u64,
+    number: u64,
+    slot: usize,
+    payload: Payload,
+    len: usize,
+}
+
+enum Located {
+    Ready(Place),
+    Skipped,
+    Idle,
+    Ended(Ended),
+    Lapped,
+}
+
+enum Advance {
+    Record(Place),
+    Idle,
+    Ended(Ended),
+    Lapped,
+    Failed,
+}
+
+pub struct Follower<M: Plain, T: Transport = SameBox> {
+    transport: T,
+    geometry: Geometry,
+    cursor: u64,
+    slot: Box<Slot>,
+    held: Option<Held>,
+    gone: bool,
+    checked: Instant,
+    record: PhantomData<fn() -> M>,
+}
+
+impl<M: Plain> Follower<M> {
+    pub fn attach(dir: &Path, schema: u64) -> Result<Self, AttachError> {
+        Self::over(SameBox::open(dir)?, schema)
+    }
+}
+
+impl<M: Plain> Follower<M> {
+    /// It blocks the calling thread until a daemon serves, and returns at once on any error but `NotServing`.
+    pub fn attach_when_serving(dir: &Path, schema: u64) -> Result<Self, AttachError> {
+        loop {
+            match Self::attach(dir, schema) {
+                Err(AttachError::NotServing) => thread::sleep(PARK),
+                attached => return attached,
+            }
+        }
+    }
+}
+
+impl<M: Plain, T: Transport> Follower<M, T> {
+    pub(crate) fn over(transport: T, schema: u64) -> Result<Self, AttachError> {
+        const {
+            assert!(
+                size_of::<Record<M>>() <= SLOT_BYTES
+                    && align_of::<Record<M>>() <= align_of::<Slot>()
+            );
+        };
+        let geometry = Geometry::read(&transport, schema, size_of::<Record<M>>())?;
+        let cursor = transport.load(HEAD_AT, Width::Whole) & SEQ_MASK;
+        Ok(Self {
+            transport,
+            geometry,
+            cursor,
+            slot: Box::new(Slot([0; SLOT_BYTES])),
+            held: None,
+            gone: false,
+            checked: Instant::now(),
+            record: PhantomData,
+        })
+    }
+
+    /// It never sleeps: on `Idle` call it again for the lowest latency, at the cost of a core, or call `park` to give the core up.
+    #[expect(clippy::should_implement_trait, reason = "next borrows the follower")]
+    pub fn next(&mut self) -> Next<'_, M> {
+        self.held = None;
+        match self.advance() {
+            Advance::Record(place) => self.deliver(place),
+            Advance::Idle => self.idle(),
+            Advance::Ended(ended) => Next::Ended(ended),
+            Advance::Lapped => self.lapped(),
+            Advance::Failed => self.fail(),
+        }
+    }
+
+    /// `Refused` means the range is not inside the payload of the event `next` returned last, or `out` is not as long as the range.
+    pub fn copy(&mut self, range: Range<usize>, out: &mut [u8]) -> Copied {
+        let Some((held, at)) = self.reach(&range).filter(|_| out.len() == range.len()) else {
+            return Copied::Refused;
+        };
+        self.fetch(&held, at, &mut Spare::of_initialised(out))
+    }
+
+    /// On `Lapped` or `Refused` the vector keeps its length, though its old bytes may have been overwritten.
+    pub fn copy_into(&mut self, range: Range<usize>, out: &mut Vec<u8>) -> Copied {
+        let Some((held, at)) = self.reach(&range) else {
+            return Copied::Refused;
+        };
+        let (kept, wanted) = (out.len(), range.len());
+        out.clear();
+        if out.try_reserve(wanted).is_err() {
+            return restore(out, kept, Copied::Refused);
+        }
+        let mut spare = Spare::over(&mut out.spare_capacity_mut()[..wanted]);
+        let copied = self.fetch(&held, at, &mut spare);
+        match copied {
+            Copied::Whole => {
+                // SAFETY: a whole fetch filled the spare, so the first `wanted` bytes are initialised
+                unsafe { out.set_len(wanted) };
+                copied
+            }
+            other => restore(out, kept, other),
+        }
+    }
+
+    pub fn held_seq(&self) -> Option<u64> {
+        self.held.map(|held| held.seq)
+    }
+
+    fn reach(&self, range: &Range<usize>) -> Option<(Held, u64)> {
+        let held = self.held?;
+        let inside = range.start <= range.end && range.end <= held.len;
+        let at = inside.then(|| self.payload_at(&held, range)).flatten()?;
+        Some((held, at))
+    }
+
+    fn fetch(&mut self, held: &Held, at: u64, spare: &mut Spare<'_>) -> Copied {
+        if self.transport.copy(at, spare).is_err() || !spare.is_full() {
+            self.gone = true;
+            return Copied::Lapped;
+        }
+        atomic::fence(Acquire);
+        match self.holds(held.slot, held.number) {
+            true => Copied::Whole,
+            false => Copied::Lapped,
+        }
+    }
+
+    /// It sleeps until the daemon publishes, so the next event arrives a wake-up later than for a caller that polls `next`.
+    /// `Gone` is returned only after the daemon exited, and a follower that never parks learns it from `next` at idle.
+    pub fn park(&mut self) -> Parked {
+        if self.gone {
+            return Parked::Gone;
+        }
+        let started = Instant::now();
+        loop {
+            let word = self.word(HEAD_AT);
+            if self.passed(word) {
+                return Parked::Woken;
+            }
+            if started.elapsed() >= SPIN_BEFORE_PARK {
+                return self.sleep(word);
+            }
+            std::hint::spin_loop();
+        }
+    }
+
+    fn sleep(&mut self, word: u64) -> Parked {
+        let parked = self.transport.park(word);
+        self.gone |= parked == Parked::Gone;
+        parked
+    }
+
+    fn passed(&self, word: u64) -> bool {
+        word & SEQ_MASK > self.cursor || word & CLOSED != 0
+    }
+
+    fn word(&self, at: usize) -> u64 {
+        self.transport.load(at, Width::Whole)
+    }
+
+    fn half(&self, at: usize) -> u64 {
+        self.transport.load(at, Width::Half)
+    }
+
+    fn head(&self) -> u64 {
+        self.word(HEAD_AT) & SEQ_MASK
+    }
+
+    fn complete_from(&self) -> Option<u64> {
+        Some(self.word(COMPLETE_FROM_AT)).filter(|floor| *floor != 0)
+    }
+
+    fn slot_of(&self, number: u64) -> Option<usize> {
+        let slot = self.half(self.geometry.table_entry(number)) as usize;
+        (slot < self.geometry.pool && self.holds(slot, number)).then_some(slot)
+    }
+
+    fn holds(&self, slot: usize, number: u64) -> bool {
+        self.word(self.geometry.head_of(slot) + NUMBER_IN_HEAD) == number
+    }
+
+    fn sealed(&self, slot: usize) -> u64 {
+        self.half(self.geometry.head_of(slot) + SEALED_IN_HEAD)
+    }
+
+    fn ended(&self) -> Ended {
+        match self.half(ENDED_AT) as u32 {
+            SHUTDOWN => Ended::Shutdown,
+            _ => Ended::SourceExhausted,
+        }
+    }
+
+    fn advance(&mut self) -> Advance {
+        loop {
+            match self.locate() {
+                Located::Skipped => {}
+                Located::Ready(place) => return self.read(place),
+                Located::Idle => return Advance::Idle,
+                Located::Ended(ended) => return Advance::Ended(ended),
+                Located::Lapped => return Advance::Lapped,
+            }
+        }
+    }
+
+    fn locate(&mut self) -> Located {
+        let word = self.word(HEAD_AT);
+        let head = word & SEQ_MASK;
+        if self.cursor >= head {
+            return match word & CLOSED {
+                0 => Located::Idle,
+                _ => Located::Ended(self.ended()),
+            };
+        }
+        let shift = self.geometry.shift;
+        let number = self.cursor >> shift;
+        let Some(slot) = self.slot_of(number) else {
+            return Located::Lapped;
+        };
+        let index = self.cursor & self.geometry.mask();
+        let crossed = head >> shift > number;
+        if crossed && index >= self.sealed(slot) {
+            return self.skip_sealed(slot, number);
+        }
+        Located::Ready(Place {
+            number,
+            slot,
+            index,
+        })
+    }
+
+    fn skip_sealed(&mut self, slot: usize, number: u64) -> Located {
+        if !self.holds(slot, number) {
+            return Located::Lapped;
+        }
+        self.cursor = (number + 1) << self.geometry.shift;
+        Located::Skipped
+    }
+
+    fn read(&mut self, place: Place) -> Advance {
+        let geometry = &self.geometry;
+        let at = geometry.segment_at(place.slot) + place.index * geometry.record_bytes;
+        let bytes = &mut self.slot.0[..geometry.record_bytes as usize];
+        let mut spare = Spare::of_initialised(bytes);
+        if self.transport.copy(at, &mut spare).is_err() || !spare.is_full() {
+            return Advance::Failed;
+        }
+        atomic::fence(Acquire);
+        match (
+            self.holds(place.slot, place.number),
+            well_formed(&self.slot.0),
+        ) {
+            (false, _) => Advance::Lapped,
+            (true, false) => Advance::Failed,
+            (true, true) => Advance::Record(place),
+        }
+    }
+
+    fn deliver(&mut self, place: Place) -> Next<'_, M> {
+        let seq = place.seq(self.geometry.shift);
+        self.cursor = seq + 1;
+        // SAFETY: `read` re-checked the segment number after the copy and `well_formed` checked every discriminant, and `Plain` makes any bytes of `M` valid, so the aligned slot holds a valid `Record<M>`
+        let record = unsafe { &*ptr::from_ref(&*self.slot).cast::<Record<M>>() };
+        match &record.kind {
+            Kind::Event(meta) => {
+                let len = record.payload.len as usize;
+                self.held = Some(Held {
+                    seq,
+                    number: place.number,
+                    slot: place.slot,
+                    payload: record.payload,
+                    len,
+                });
+                Next::Event(Followed {
+                    seq,
+                    horizon: record.horizon,
+                    position: record.position,
+                    meta,
+                    len,
+                })
+            }
+            Kind::Gap { cause, resume } => Next::Gap {
+                cause: *cause,
+                resume: *resume,
+            },
+        }
+    }
+
+    fn idle(&mut self) -> Next<'_, M> {
+        self.check_daemon();
+        match self.gone {
+            true => Next::Gone,
+            false => Next::Idle,
+        }
+    }
+
+    fn check_daemon(&mut self) {
+        if self.gone || self.checked.elapsed() < PARK {
+            return;
+        }
+        self.checked = Instant::now();
+        self.gone = self.transport.gone();
+    }
+
+    fn lapped(&mut self) -> Next<'_, M> {
+        self.cursor = self.word(TAIL_AT);
+        Next::Lapped {
+            resume: self.word(COMPLETE_FROM_AT),
+        }
+    }
+
+    fn fail(&mut self) -> Next<'_, M> {
+        self.gone = true;
+        Next::Gone
+    }
+
+    fn payload_at(&self, held: &Held, range: &Range<usize>) -> Option<u64> {
+        let geometry = &self.geometry;
+        let start = range.start as u64;
+        let (len, payload) = (u64::from(held.payload.len), &held.payload);
+        match payload.is_large() {
+            false => {
+                let offset = u64::from(payload.offset);
+                (offset.checked_add(len)? <= geometry.segment_bytes)
+                    .then(|| geometry.segment_at(held.slot) + offset + start)
+            }
+            true => {
+                let at = payload.at();
+                let end = at.checked_add(len)?;
+                let large = geometry.large.as_ref()?;
+                let large = (len <= geometry.large_slot).then_some(large)?;
+                (at >= large.start && end <= large.end).then_some(at + start)
+            }
+        }
+    }
+}

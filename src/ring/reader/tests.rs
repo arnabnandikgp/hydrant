@@ -1,0 +1,1029 @@
+use {
+    super::*,
+    crate::ring::toy::{ScratchDir, Toy},
+};
+
+#[test]
+fn an_unpublished_stream_is_reported() {
+    let scratch = ScratchDir::new("unpublished");
+    let error = Reader::<Toy>::connect(&scratch.path);
+    assert!(matches!(error, Err(ConnectError::NotPublished)));
+}
+
+#[test]
+fn an_empty_ring_is_spun_on_for_one_park_and_wake_cycle_then_parked_on() {
+    assert_eq!(IdleStep::after(Duration::ZERO), IdleStep::Spin);
+    assert_eq!(
+        IdleStep::after(SPIN_BEFORE_PARK - Duration::from_nanos(1)),
+        IdleStep::Spin
+    );
+    assert_eq!(IdleStep::after(SPIN_BEFORE_PARK), IdleStep::Park);
+    assert_eq!(IdleStep::after(Duration::from_secs(5)), IdleStep::Park);
+}
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use {
+        super::*,
+        crate::ring::{
+            Lane, Publishable, Stream,
+            attach::{crash_point, published},
+            plan::ONLY_SUBSCRIBER_SLOT,
+            toy::{
+                TOY_CONFIG, ToyHeader, ToyMeta, enabled_system, spawn, toy_stream, with_writer,
+                without_forks,
+            },
+        },
+        agave_event_system::{StreamConfig, event},
+        std::{
+            ffi::OsStr,
+            path::{Path, PathBuf},
+            process::{Child, Command, Stdio},
+            sync::mpsc,
+            thread,
+            time::Duration,
+        },
+    };
+
+    const CHILD_PATIENCE: Duration = Duration::from_secs(20);
+    const CHILD_POLL: Duration = Duration::from_millis(10);
+    const CHILD_EVENTS: &str = "HYDRANT_TEST_CHILD_EVENTS";
+    const CHILD_CELLS: &str = "HYDRANT_TEST_CHILD_CELLS";
+    const CHILD_REPORT: &str = "HYDRANT_TEST_CHILD_REPORT";
+    const CHILD_ATTACH_EVENTS: &str = "HYDRANT_TEST_CHILD_ATTACH_EVENTS";
+    const CHILD_RESTART_EVENTS: &str = "HYDRANT_TEST_CHILD_RESTART_EVENTS";
+    const CHILD_RESTART_FIRST: &str = "HYDRANT_TEST_CHILD_RESTART_FIRST";
+    const ATTEMPTS: u32 = 150;
+    const RESTART_UPDATES: u32 = 20;
+    const SECOND_PUBLISHER_FIRST: u32 = 1000;
+    const REATTACH_BOUND: Duration = Duration::from_secs(1);
+    const STREAMS_DIRECTORY: &str = "event-streams";
+
+    fn poll(reader: &mut Reader<Toy>) -> Step<ToyMeta> {
+        with_writer(|writer| match reader.poll(writer) {
+            Step::Event(sealed) => {
+                let meta = *sealed.meta();
+                writer.commit(sealed);
+                Step::Event(meta)
+            }
+            Step::Gap(cause, lost) => Step::Gap(cause, lost),
+            Step::Partial => Step::Partial,
+            Step::Empty => Step::Empty,
+            Step::End => Step::End,
+        })
+    }
+
+    fn spawn_child(test: &str, envs: &[(&str, &OsStr)]) -> Child {
+        spawn(
+            Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    &format!("ring::reader::tests::linux::{test}"),
+                    "--test-threads=1",
+                ])
+                .envs(envs.iter().copied())
+                .stdout(Stdio::null()),
+        )
+    }
+
+    fn await_file(path: &Path) -> bool {
+        let started = Instant::now();
+        while !path.exists() && started.elapsed() < CHILD_PATIENCE {
+            thread::sleep(CHILD_POLL);
+        }
+        path.exists()
+    }
+
+    #[test]
+    fn a_policy_cycle_is_followed_with_one_reconnect_and_a_new_generation() {
+        const PATIENCE: Duration = Duration::from_secs(5);
+        let scratch = ScratchDir::new("policy-cycle");
+        let (system, _stream) = toy_stream(&scratch.path);
+        let mut reader = Reader::<Toy>::connect(&scratch.path).unwrap();
+        assert_eq!(
+            (reader.state(), reader.generation()),
+            (SourceState::Live, 1)
+        );
+
+        system.set_stream_policy("off".parse().unwrap());
+        system.set_stream_policy("on".parse().unwrap());
+        let started = Instant::now();
+        let mut reconnects = 0;
+        while reconnects == 0 && started.elapsed() < PATIENCE {
+            if let Step::Gap(Cause::Reconnected, _) = poll(&mut reader) {
+                reconnects += 1;
+            }
+        }
+        assert_eq!(reconnects, 1);
+        assert_eq!(
+            (reader.state(), reader.generation()),
+            (SourceState::Live, 2)
+        );
+    }
+
+    #[event(max_serialized_size = 128)]
+    pub struct Foreign {
+        pub word: u64,
+    }
+
+    #[test]
+    fn a_stream_re_created_with_another_schema_ends_the_reader() {
+        const PATIENCE: Duration = Duration::from_secs(5);
+        let scratch = ScratchDir::new("foreign-schema");
+        let toy = toy_stream(&scratch.path);
+        let mut reader = Reader::<Toy>::connect(&scratch.path).unwrap();
+
+        drop(toy);
+        std::fs::remove_dir_all(&scratch.path).unwrap();
+        let system = enabled_system(&scratch.path);
+        let _foreign = system
+            .create_stream::<Foreign>(Toy::STREAM, TOY_CONFIG)
+            .unwrap();
+
+        let started = Instant::now();
+        let mut read = poll(&mut reader);
+        while read != Step::End && started.elapsed() < PATIENCE {
+            read = poll(&mut reader);
+        }
+        assert_eq!(read, Step::End);
+        assert_eq!(poll(&mut reader), Step::End);
+    }
+
+    #[test]
+    fn attempts_made_while_the_stream_was_off_are_covered_by_the_reconnect() {
+        const BEFORE: u32 = 2;
+        const WHILE_OFF: u32 = 3;
+        const AFTER: u32 = 2;
+        let scratch = ScratchDir::new("off-attempts");
+        let system = enabled_system(&scratch.path);
+        let stream = Stream::<Toy>::create(&system, retaining(BEFORE + WHILE_OFF + AFTER)).unwrap();
+        let mut lane = stream.try_lane().unwrap();
+        let mut reader = Reader::<Toy>::connect(&scratch.path).unwrap();
+        let mut publish = |versions: std::ops::Range<u32>| {
+            for version in versions {
+                lane.publish(&ToyHeader { key: 0, version }, b"x").unwrap();
+            }
+        };
+        publish(0..BEFORE);
+        let mut followed = Followed::default();
+        followed.drain(&mut reader);
+
+        system.set_stream_policy("off".parse().unwrap());
+        publish(BEFORE..BEFORE + WHILE_OFF);
+        system.set_stream_policy("on".parse().unwrap());
+        publish(BEFORE + WHILE_OFF..BEFORE + WHILE_OFF + AFTER);
+        followed.until_reconnected(&mut reader);
+        followed.drain(&mut reader);
+
+        assert_eq!(followed.gaps, [Cause::Reconnected]);
+        let delivered: Vec<u32> = (0..BEFORE)
+            .chain(BEFORE + WHILE_OFF..BEFORE + WHILE_OFF + AFTER)
+            .collect();
+        assert_eq!(followed.versions, delivered);
+    }
+
+    const WAKE_ROUNDS: u32 = 20;
+    const PARKED_PAUSE: Duration = Duration::from_millis(30);
+    const WAKE_BOUND: Duration = Duration::from_millis(5);
+    const STRESS_UPDATES: u32 = 2_000;
+    const MAX_STRESS_PAUSE_NANOS: u64 = 200_000;
+    const LCG_MULTIPLIER: u64 = 6_364_136_223_846_793_005;
+    const LCG_INCREMENT: u64 = 1_442_695_040_888_963_407;
+    const CHILD_PARKED: &str = "HYDRANT_TEST_CHILD_PARKED";
+
+    fn publish_from_a_thread(
+        mut lane: Lane<Toy>,
+        pauses: impl Iterator<Item = Duration> + Send + 'static,
+    ) -> mpsc::Receiver<(u32, Instant)> {
+        let (published, delivered) = mpsc::channel();
+        thread::spawn(move || {
+            for (version, pause) in (0..).zip(pauses) {
+                thread::sleep(pause);
+                while lane.publish(&ToyHeader { key: 0, version }, b"x").is_err() {
+                    thread::yield_now();
+                }
+                published.send((version, Instant::now())).unwrap();
+            }
+        });
+        delivered
+    }
+
+    fn deliveries(reader: &mut Reader<Toy>, updates: u32) -> Vec<(u32, Instant)> {
+        let mut delivered = Vec::new();
+        while delivered.len() < updates as usize {
+            match poll(reader) {
+                Step::Event(assembled) => delivered.push((assembled.version, Instant::now())),
+                Step::Gap(cause, lost) => panic!("gap {cause:?} {lost:?}"),
+                Step::End => panic!("the reader ended"),
+                Step::Partial | Step::Empty => {}
+            }
+        }
+        delivered
+    }
+
+    fn slowest_wake(
+        published: mpsc::Receiver<(u32, Instant)>,
+        delivered: Vec<(u32, Instant)>,
+    ) -> Duration {
+        published
+            .iter()
+            .zip(delivered)
+            .map(|((published, at), (delivered, seen))| {
+                assert_eq!(published, delivered);
+                seen.saturating_duration_since(at)
+            })
+            .max()
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn a_reader_parked_on_an_empty_ring_is_woken_by_the_next_publish() {
+        let scratch = ScratchDir::new("parked-wake");
+        let (_system, stream) = toy_stream(&scratch.path);
+        let mut reader = Reader::<Toy>::connect(&scratch.path).unwrap();
+        let pauses = std::iter::repeat_n(PARKED_PAUSE, WAKE_ROUNDS as usize);
+        let published = publish_from_a_thread(stream.try_lane().unwrap(), pauses);
+        let delivered = deliveries(&mut reader, WAKE_ROUNDS);
+        let slowest = slowest_wake(published, delivered);
+        assert!(slowest < WAKE_BOUND, "{slowest:?}");
+    }
+
+    #[test]
+    fn a_parking_reader_loses_no_update_of_a_publisher_that_pauses_at_random() {
+        let scratch = ScratchDir::new("parked-stress");
+        let (_system, stream) = toy_stream(&scratch.path);
+        let mut reader = Reader::<Toy>::connect(&scratch.path).unwrap();
+        let pauses = std::iter::successors(Some(1u64), |seed| {
+            Some(
+                seed.wrapping_mul(LCG_MULTIPLIER)
+                    .wrapping_add(LCG_INCREMENT),
+            )
+        })
+        .map(|seed| Duration::from_nanos((seed >> 33) % MAX_STRESS_PAUSE_NANOS))
+        .take(STRESS_UPDATES as usize);
+        let published = publish_from_a_thread(stream.try_lane().unwrap(), pauses);
+        let delivered = deliveries(&mut reader, STRESS_UPDATES);
+        let slowest = slowest_wake(published, delivered);
+        assert!(slowest < PARK, "{slowest:?}");
+    }
+
+    #[test]
+    fn the_reader_that_the_parked_kill_test_terminates() {
+        let (Some(events), Some(parked)) = (
+            std::env::var_os(CHILD_EVENTS),
+            std::env::var_os(CHILD_PARKED),
+        ) else {
+            return;
+        };
+        let mut reader = Reader::<Toy>::connect(events).unwrap();
+        std::fs::write(parked, b"").unwrap();
+        loop {
+            poll(&mut reader);
+        }
+    }
+
+    #[test]
+    fn a_reader_killed_while_parked_leaves_its_successor_every_update() {
+        const PUBLISHED: u32 = 12;
+        let scratch = ScratchDir::new("kill-parked");
+        let (_system, stream) = toy_stream(&scratch.path);
+        let parked = scratch.path.join("child-parked");
+        let mut child = spawn_child(
+            "the_reader_that_the_parked_kill_test_terminates",
+            &[
+                (CHILD_EVENTS, scratch.path.as_os_str()),
+                (CHILD_PARKED, parked.as_os_str()),
+            ],
+        );
+        assert!(await_file(&parked), "the child did not attach");
+        thread::sleep(PARKED_PAUSE);
+        child.kill().unwrap();
+        child.wait().unwrap();
+
+        let pauses = std::iter::repeat_n(Duration::ZERO, PUBLISHED as usize);
+        let published = publish_from_a_thread(stream.try_lane().unwrap(), pauses);
+        let mut successor = Reader::<Toy>::connect(&scratch.path).unwrap();
+        let delivered = deliveries(&mut successor, PUBLISHED);
+        assert_eq!(published.iter().count(), PUBLISHED as usize);
+        assert_eq!(
+            delivered
+                .iter()
+                .map(|(version, _)| *version)
+                .collect::<Vec<_>>(),
+            (0..PUBLISHED).collect::<Vec<_>>()
+        );
+    }
+
+    struct ChildReader {
+        reader: Reader<Toy>,
+        cells: u64,
+        report: PathBuf,
+    }
+
+    impl ChildReader {
+        fn attach() -> Option<Self> {
+            let events = std::env::var_os(CHILD_EVENTS)?;
+            let cells = std::env::var(CHILD_CELLS).ok()?.parse().unwrap();
+            let report = PathBuf::from(std::env::var_os(CHILD_REPORT)?);
+            let reader = Reader::<Toy>::connect(events).unwrap();
+            std::fs::write(report.with_extension("attached"), b"").unwrap();
+            Some(Self {
+                reader,
+                cells,
+                report,
+            })
+        }
+
+        fn read(&mut self) -> Vec<u32> {
+            let mut versions = Vec::new();
+            while self.reader.stats().cells < self.cells {
+                if let Step::Event(assembled) = poll(&mut self.reader) {
+                    versions.push(assembled.version);
+                }
+            }
+            versions
+        }
+    }
+
+    fn report_versions(report: &Path, versions: &[u32]) {
+        let versions: Vec<String> = versions.iter().map(u32::to_string).collect();
+        let staged = report.with_extension("staged");
+        std::fs::write(&staged, versions.join(",")).unwrap();
+        std::fs::rename(staged, report).unwrap();
+    }
+
+    fn park_forever() -> ! {
+        loop {
+            thread::park();
+        }
+    }
+
+    #[test]
+    fn the_reader_that_the_kill_test_terminates() {
+        let Some(mut child) = ChildReader::attach() else {
+            return;
+        };
+        let versions = child.read();
+        report_versions(&child.report, &versions);
+        park_forever();
+    }
+
+    #[test]
+    fn the_reader_that_stops_and_keeps_running() {
+        let Some(mut child) = ChildReader::attach() else {
+            return;
+        };
+        let mut versions = child.read();
+        versions.extend(finished(&mut child.reader));
+        let ChildReader { reader, report, .. } = child;
+        drop(reader);
+        report_versions(&report, &versions);
+        park_forever();
+    }
+
+    #[test]
+    fn a_stopped_reader_that_keeps_running_leaves_the_lock_and_its_cursors_to_a_successor() {
+        const PUBLISHED: u32 = 12;
+        const CONSUMED: u32 = 5;
+        let scratch = ScratchDir::new("stop-and-linger");
+        let (_system, stream) = toy_stream(&scratch.path);
+        let mut lane = stream.try_lane().unwrap();
+        let mut publish = |versions: std::ops::Range<u32>| {
+            for version in versions {
+                lane.publish(&ToyHeader { key: 0, version }, b"x").unwrap();
+            }
+        };
+        let report = scratch.path.join("child-report");
+        let consumed = CONSUMED.to_string();
+        let mut child = spawn_child(
+            "the_reader_that_stops_and_keeps_running",
+            &[
+                (CHILD_EVENTS, scratch.path.as_os_str()),
+                (CHILD_CELLS, OsStr::new(&consumed)),
+                (CHILD_REPORT, report.as_os_str()),
+            ],
+        );
+        assert!(
+            await_file(&report.with_extension("attached")),
+            "the child did not attach"
+        );
+        publish(0..CONSUMED);
+        assert!(await_file(&report), "the child did not stop");
+        let delivered_by_the_stopped = versions_in(&std::fs::read_to_string(&report).unwrap());
+
+        publish(CONSUMED..PUBLISHED);
+        let mut successor = Reader::<Toy>::connect(&scratch.path).unwrap();
+        let resumed = drain(&mut successor);
+        publish(PUBLISHED..PUBLISHED + 1);
+        let next = drain(&mut successor);
+        let outlived = child.try_wait().unwrap().is_none();
+        child.kill().unwrap();
+        child.wait().unwrap();
+
+        assert!(
+            outlived,
+            "the stopped reader exited before its successor read"
+        );
+        assert_eq!(delivered_by_the_stopped, Vec::from_iter(0..CONSUMED));
+        assert_eq!(resumed.versions, Vec::from_iter(CONSUMED..PUBLISHED));
+        assert_eq!(next.versions, [PUBLISHED]);
+        assert_eq!((resumed.lost, next.lost), (0, 0));
+    }
+
+    fn versions_in(text: &str) -> Vec<u32> {
+        text.split(',')
+            .filter(|version| !version.is_empty())
+            .map(|version| version.parse().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn a_killed_reader_is_recovered_and_its_successor_reads_exactly_what_it_had_not_consumed() {
+        const PUBLISHED: u32 = 12;
+        const CONSUMED: u32 = 5;
+        let scratch = ScratchDir::new("kill-and-recover");
+        let (_system, stream) = toy_stream(&scratch.path);
+        let mut publisher = stream.try_lane().unwrap();
+        let report = scratch.path.join("child-report");
+        let consumed = CONSUMED.to_string();
+        let mut child = spawn_child(
+            "the_reader_that_the_kill_test_terminates",
+            &[
+                (CHILD_EVENTS, scratch.path.as_os_str()),
+                (CHILD_CELLS, OsStr::new(&consumed)),
+                (CHILD_REPORT, report.as_os_str()),
+            ],
+        );
+        assert!(
+            await_file(&report.with_extension("attached")),
+            "the child did not attach"
+        );
+        for version in 0..PUBLISHED {
+            let header = ToyHeader { key: 0, version };
+            publisher.publish(&header, b"x").unwrap();
+        }
+        assert!(await_file(&report), "the child did not report");
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let delivered_by_the_dead = versions_in(&std::fs::read_to_string(&report).unwrap());
+
+        let mut successor = Reader::<Toy>::connect(&scratch.path).unwrap();
+        let mut delivered = Vec::new();
+        let mut gaps = Vec::new();
+        loop {
+            match poll(&mut successor) {
+                Step::Event(assembled) => delivered.push(assembled.version),
+                Step::Gap(cause, _) => gaps.push(cause),
+                Step::Empty | Step::End => break,
+                Step::Partial => {}
+            }
+        }
+        assert!(delivered_by_the_dead.len() <= CONSUMED as usize);
+        assert!(
+            delivered_by_the_dead
+                .iter()
+                .all(|version| *version < CONSUMED)
+        );
+        assert_eq!(delivered, (CONSUMED..PUBLISHED).collect::<Vec<_>>());
+        assert!(gaps.is_empty(), "{gaps:?}");
+    }
+
+    fn stop_and_resume(name: &str, published_while_stopped: u32) -> u64 {
+        const CONSUMED: u32 = 3;
+        let scratch = ScratchDir::new(name);
+        let (_system, stream) = toy_stream(&scratch.path);
+        let kept = published_while_stopped.min(TOY_CONFIG.capacity as u32);
+        let mut lane = stream.try_lane().unwrap();
+        let mut publish = |version| lane.publish(&ToyHeader { key: 0, version }, b"x");
+        let next = CONSUMED + published_while_stopped;
+        let mut first = Followed::default();
+
+        let (resumed, revealed, rejected) = without_forks(|| {
+            let mut reader = Reader::<Toy>::connect(&scratch.path).unwrap();
+            (0..CONSUMED).for_each(|version| publish(version).unwrap());
+            first.until_delivered(&mut reader, CONSUMED);
+            drop(reader);
+            for version in CONSUMED..next {
+                let _ = publish(version);
+            }
+            let mut successor = Reader::<Toy>::connect(&scratch.path).unwrap();
+            let resumed = drain(&mut successor);
+            publish(next).unwrap();
+            let revealed = drain(&mut successor);
+            (resumed, revealed, successor.stats().rejected_cells)
+        });
+
+        assert_eq!(first.versions, Vec::from_iter(0..CONSUMED));
+        assert_eq!(resumed.versions, Vec::from_iter(CONSUMED..CONSUMED + kept));
+        assert_eq!((resumed.lost, revealed.versions), (0, vec![next]));
+        assert_eq!(revealed.lost, u64::from(published_while_stopped - kept));
+        assert_eq!(revealed.lost, rejected);
+        revealed.lost
+    }
+
+    #[test]
+    fn a_stopped_reader_is_recovered_and_its_successor_reads_exactly_what_it_had_not_consumed() {
+        const WITHIN_CAPACITY: u32 = 4;
+        assert_eq!(stop_and_resume("stop-within", WITHIN_CAPACITY), 0);
+    }
+
+    #[test]
+    fn the_successor_of_a_reader_stopped_while_the_ring_overflowed_reports_the_exact_loss_once() {
+        const OVERFLOW: u32 = 2 * TOY_CONFIG.capacity as u32;
+        assert!(stop_and_resume("stop-overflow", OVERFLOW) > 0);
+    }
+
+    fn finished(reader: &mut Reader<Toy>) -> Vec<u32> {
+        with_writer(|writer| {
+            let mut versions = Vec::new();
+            reader.flush(writer, |read, writer| {
+                if let Step::Event(sealed) = read {
+                    versions.push(sealed.meta().version);
+                    writer.commit(sealed);
+                }
+            });
+            versions
+        })
+    }
+
+    #[test]
+    fn a_reader_stopped_inside_an_update_delivers_it_and_its_successor_tears_nothing() {
+        const CHUNKS: usize = 3;
+        let scratch = ScratchDir::new("stop-mid-update");
+        let (_system, stream) = toy_stream(&scratch.path);
+        let mut lane = stream.try_lane().unwrap();
+        let large = vec![7; CHUNKS * Toy::CHUNK_CAPACITY];
+        let header = |version| ToyHeader { key: 0, version };
+
+        let (stopped, resumed) = without_forks(|| {
+            let mut reader = Reader::<Toy>::connect(&scratch.path).unwrap();
+            lane.publish(&header(0), &large).unwrap();
+            lane.publish(&header(1), b"x").unwrap();
+            while reader.stats().cells == 0 {
+                poll(&mut reader);
+            }
+            let stopped = finished(&mut reader);
+            drop(reader);
+            lane.publish(&header(2), b"x").unwrap();
+            let mut successor = Reader::<Toy>::connect(&scratch.path).unwrap();
+            (stopped, drain(&mut successor))
+        });
+
+        assert_eq!(stopped, [0]);
+        assert_eq!((resumed.versions, resumed.lost), (vec![1, 2], 0));
+    }
+
+    fn poll_through_a_park_timeout(reader: &mut Reader<Toy>) {
+        let started = Instant::now();
+        while started.elapsed() < 2 * PARK {
+            assert!(matches!(poll(reader), Step::Empty));
+        }
+    }
+
+    #[test]
+    fn a_reader_whose_last_poll_timed_out_in_a_park_finishes_and_its_successor_tears_nothing() {
+        let scratch = ScratchDir::new("stop-after-park");
+        let (_system, stream) = toy_stream(&scratch.path);
+        let mut lane = stream.try_lane().unwrap();
+        let header = |version| ToyHeader { key: 0, version };
+
+        let (stopped, resumed) = without_forks(|| {
+            let mut reader = Reader::<Toy>::connect(&scratch.path).unwrap();
+            lane.publish(&header(0), b"x").unwrap();
+            Followed::default().until_delivered(&mut reader, 1);
+            poll_through_a_park_timeout(&mut reader);
+            let stopped = finished(&mut reader);
+            drop(reader);
+            lane.publish(&header(1), b"x").unwrap();
+            let mut successor = Reader::<Toy>::connect(&scratch.path).unwrap();
+            (stopped, drain(&mut successor))
+        });
+
+        assert!(stopped.is_empty(), "{stopped:?}");
+        assert_eq!((resumed.versions, resumed.lost), (vec![1], 0));
+    }
+
+    #[test]
+    fn an_update_whose_first_chunk_wakes_a_parked_reader_is_assembled_whole() {
+        const CHUNKS: usize = 3;
+        let scratch = ScratchDir::new("park-mid-update");
+        let (_system, stream) = toy_stream(&scratch.path);
+        let mut lane = stream.try_lane().unwrap();
+        let mut reader = Reader::<Toy>::connect(&scratch.path).unwrap();
+        poll_through_a_park_timeout(&mut reader);
+        let publisher = thread::spawn(move || {
+            thread::sleep(PARKED_PAUSE);
+            let large = vec![7; CHUNKS * Toy::CHUNK_CAPACITY];
+            lane.publish(&ToyHeader { key: 0, version: 0 }, &large)
+                .unwrap();
+        });
+
+        let delivered = deliveries(&mut reader, 1);
+        publisher.join().unwrap();
+        assert_eq!(delivered[0].0, 0);
+    }
+
+    fn retaining(updates: u32) -> StreamConfig {
+        StreamConfig {
+            capacity: (Toy::MAX_CHUNKS as usize + updates as usize).next_power_of_two(),
+            publisher_slots: 2,
+            subscriber_slots: 1,
+        }
+    }
+
+    #[test]
+    fn a_reader_attaching_after_the_publisher_has_published_receives_every_update_of_an_unwrapped_lane()
+     {
+        const UPDATES: u32 = 40;
+        let scratch = ScratchDir::new("retained");
+        let system = enabled_system(&scratch.path);
+        let stream = Stream::<Toy>::create(&system, retaining(UPDATES)).unwrap();
+        let mut publisher = stream.try_lane().unwrap();
+        for version in 0..UPDATES {
+            let header = ToyHeader { key: 0, version };
+            publisher.publish(&header, b"x").unwrap();
+        }
+        let mut reader = Reader::<Toy>::connect(&scratch.path).unwrap();
+        let mut versions = Vec::new();
+        let mut gaps = Vec::new();
+        loop {
+            match poll(&mut reader) {
+                Step::Event(assembled) => versions.push(assembled.version),
+                Step::Gap(cause, _) => gaps.push(cause),
+                Step::Empty | Step::End => break,
+                Step::Partial => {}
+            }
+        }
+        assert_eq!(versions, (0..UPDATES).collect::<Vec<_>>());
+        assert!(gaps.is_empty(), "{gaps:?}");
+    }
+
+    #[test]
+    fn an_update_is_released_by_the_drained_state_of_the_ring_while_another_lane_has_a_backlog() {
+        const BACKLOG: u32 = 40;
+        const SINGLE_KEY: u8 = 1;
+        const BACKLOG_KEY: u8 = 7;
+        let scratch = ScratchDir::new("backlog");
+        let (_system, stream) = toy_stream(&scratch.path);
+        let mut backlog = stream.try_lane().unwrap();
+        let mut single = stream.try_lane().unwrap();
+        let mut reader = Reader::<Toy>::connect(&scratch.path).unwrap();
+        let header = |key, version| ToyHeader { key, version };
+        single.publish(&header(SINGLE_KEY, 1), b"x").unwrap();
+        for version in 1..=BACKLOG {
+            backlog
+                .publish(&header(BACKLOG_KEY, version), b"x")
+                .unwrap();
+        }
+        let mut cells_at_release = None;
+        while cells_at_release.is_none() {
+            match poll(&mut reader) {
+                Step::Event(assembled) if assembled.key == SINGLE_KEY => {
+                    cells_at_release = Some(reader.stats().cells);
+                }
+                Step::Empty => break,
+                _ => {}
+            }
+        }
+        let cells = cells_at_release.expect("the update was only released at the end of the data");
+        assert!(cells < u64::from(BACKLOG), "released after {cells} cells");
+    }
+
+    fn stopped_after(polls: usize) -> (u64, usize, usize) {
+        const BACKLOG: u32 = 40;
+        const SINGLE_KEY: u8 = 1;
+        const BACKLOG_KEY: u8 = 7;
+        let scratch = ScratchDir::new(&format!("finish-after-{polls}"));
+        let (_system, stream) = toy_stream(&scratch.path);
+        let mut backlog = stream.try_lane().unwrap();
+        let mut single = stream.try_lane().unwrap();
+        let mut reader = Reader::<Toy>::connect(&scratch.path).unwrap();
+        let header = |key, version| ToyHeader { key, version };
+        single.publish(&header(SINGLE_KEY, 1), b"x").unwrap();
+        for version in 1..=BACKLOG {
+            backlog
+                .publish(&header(BACKLOG_KEY, version), b"x")
+                .unwrap();
+        }
+        let delivered = (0..polls)
+            .filter(|_| matches!(poll(&mut reader), Step::Event(_)))
+            .count();
+        let finished = with_writer(|writer| {
+            let mut events = 0;
+            reader.flush(writer, |read, writer| {
+                if let Step::Event(sealed) = read {
+                    writer.commit(sealed);
+                    events += 1;
+                }
+            });
+            events
+        });
+        (reader.stats().cells, delivered, finished)
+    }
+
+    #[test]
+    fn finishing_hands_out_every_update_read_from_the_ring_whatever_the_lanes_hold() {
+        let mut held_at_some_stop = false;
+        without_forks(|| {
+            for polls in 1..=40 {
+                let (cells, delivered, finished) = stopped_after(polls);
+                assert_eq!(cells, (delivered + finished) as u64, "{polls} polls");
+                held_at_some_stop |= finished > 0;
+            }
+        });
+        assert!(held_at_some_stop);
+    }
+
+    #[test]
+    fn a_second_reader_of_a_stream_is_refused_while_the_first_lives() {
+        let scratch = ScratchDir::new("second-reader");
+        let _stream = toy_stream(&scratch.path);
+        without_forks(|| {
+            let first = Reader::<Toy>::connect(&scratch.path).unwrap();
+            let second = Reader::<Toy>::connect(&scratch.path);
+            assert!(matches!(second, Err(ConnectError::ReaderRunning)));
+            drop(first);
+            assert!(Reader::<Toy>::connect(&scratch.path).is_ok());
+        });
+    }
+
+    #[test]
+    fn a_second_reader_is_refused_after_the_publisher_wiped_the_events_directory() {
+        let scratch = ScratchDir::new("second-after-wipe");
+        let stream = toy_stream(&scratch.path);
+        let _first = Reader::<Toy>::connect(&scratch.path).unwrap();
+
+        drop(stream);
+        std::fs::remove_dir_all(&scratch.path).unwrap();
+        let _successor = toy_stream(&scratch.path);
+
+        let second = Reader::<Toy>::connect(&scratch.path);
+        assert!(matches!(second, Err(ConnectError::ReaderRunning)));
+    }
+
+    #[test]
+    fn the_record_of_a_killed_reader_survives_the_wipe_of_the_events_directory() {
+        let scratch = ScratchDir::new("record-after-wipe");
+        let stream = toy_stream(&scratch.path);
+        kill_a_child_attached_to_the_stream(&scratch.path);
+        let (recorded, stage) = (lock_record(&scratch.path), lock_stage(&scratch.path));
+
+        drop(stream);
+        std::fs::remove_dir_all(&scratch.path).unwrap();
+        let _successor = toy_stream(&scratch.path);
+
+        assert_eq!(stage, ONLY_SUBSCRIBER_SLOT as u64);
+        assert_eq!(lock_record(&scratch.path), recorded);
+    }
+
+    fn kill_a_child_attached_to_the_stream(events: &Path) {
+        let report = events.join("child-report");
+        let mut child = spawn_child(
+            "the_reader_that_the_kill_test_terminates",
+            &[
+                (CHILD_EVENTS, events.as_os_str()),
+                (CHILD_CELLS, OsStr::new("0")),
+                (CHILD_REPORT, report.as_os_str()),
+            ],
+        );
+        assert!(await_file(&report), "the child did not attach");
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+
+    #[test]
+    fn the_reader_that_the_attach_test_kills() {
+        let Some(events) = std::env::var_os(CHILD_ATTACH_EVENTS) else {
+            return;
+        };
+        let _reader = Reader::<Toy>::connect(events);
+    }
+
+    const LOCK_STAGE: std::ops::Range<usize> = 8..16;
+    const ATTACHING_STAGE: u64 = u64::MAX;
+
+    fn lock_path(events: &Path) -> PathBuf {
+        let name = format!("reader-{}.lock", Toy::STREAM.as_str());
+        RingDirs::from(events).state().join(name)
+    }
+
+    fn lock_record(events: &Path) -> Vec<u8> {
+        std::fs::read(lock_path(events)).unwrap()
+    }
+
+    fn lock_stage(events: &Path) -> u64 {
+        u64::from_le_bytes(lock_record(events)[LOCK_STAGE].try_into().unwrap())
+    }
+
+    fn kill_a_child_attached_up_to_the_connect(events: &Path) {
+        let marker = events.join("child-connected");
+        let mut child = spawn_child(
+            "the_reader_that_the_attach_test_kills",
+            &[
+                (CHILD_ATTACH_EVENTS, events.as_os_str()),
+                (crash_point::STOP_MARKER, marker.as_os_str()),
+            ],
+        );
+        assert!(await_file(&marker), "the child did not connect");
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+
+    #[test]
+    fn a_hydrant_killed_between_connect_and_the_slot_record_does_not_leak_the_slot() {
+        let scratch = ScratchDir::new("kill-mid-attach");
+        let _stream = toy_stream(&scratch.path);
+
+        kill_a_child_attached_up_to_the_connect(&scratch.path);
+
+        assert!(lock_stage(&scratch.path) == ATTACHING_STAGE);
+        let successor = Reader::<Toy>::connect(&scratch.path).unwrap();
+        assert_eq!(successor.subscriber.slot_index(), ONLY_SUBSCRIBER_SLOT);
+        assert!(lock_stage(&scratch.path) == ONLY_SUBSCRIBER_SLOT as u64);
+    }
+
+    #[test]
+    fn a_full_ring_without_an_interrupted_attach_is_still_a_configuration_error() {
+        let scratch = ScratchDir::new("foreign-subscriber");
+        let _stream = toy_stream(&scratch.path);
+        let foreign = published::<Toy>(&scratch.path)
+            .unwrap()
+            .try_connect_typed::<Toy>()
+            .unwrap();
+
+        let refused = Reader::<Toy>::connect(&scratch.path);
+
+        assert!(matches!(
+            refused,
+            Err(ConnectError::SubscriberSlotsExhausted)
+        ));
+        drop(foreign);
+    }
+
+    #[test]
+    fn an_attach_that_failed_cleanly_leaves_its_intent_for_the_next_start() {
+        let scratch = ScratchDir::new("failed-attach");
+        let _stream = toy_stream(&scratch.path);
+        let foreign = published::<Toy>(&scratch.path)
+            .unwrap()
+            .try_connect_typed::<Toy>()
+            .unwrap();
+        let refused = Reader::<Toy>::connect(&scratch.path);
+        assert!(refused.is_err());
+        drop(foreign);
+
+        assert!(lock_stage(&scratch.path) == ATTACHING_STAGE);
+    }
+
+    struct Received {
+        versions: Vec<u32>,
+        lost: u64,
+    }
+
+    fn drain(reader: &mut Reader<Toy>) -> Received {
+        let mut received = Received {
+            versions: Vec::new(),
+            lost: 0,
+        };
+        loop {
+            match poll(reader) {
+                Step::Event(assembled) => received.versions.push(assembled.version),
+                Step::Gap(Cause::Dropped { events, .. }, _) => received.lost += events,
+                Step::Gap(cause, lost) => panic!("unexpected gap {cause:?} {lost:?}"),
+                Step::Empty | Step::End => return received,
+                Step::Partial => {}
+            }
+        }
+    }
+
+    fn attempt_all(lane: &mut Lane<Toy>) {
+        for version in 0..ATTEMPTS {
+            let _ = lane.publish(&ToyHeader { key: 0, version }, b"x");
+        }
+    }
+
+    #[test]
+    fn a_lane_whose_last_attempts_were_rejected_reports_them_with_its_next_update() {
+        let scratch = ScratchDir::new("quiet-tail");
+        let (_system, stream) = toy_stream(&scratch.path);
+        let mut lane = stream.try_lane().unwrap();
+        let mut reader = Reader::<Toy>::connect(&scratch.path).unwrap();
+        attempt_all(&mut lane);
+
+        let quiet = drain(&mut reader);
+        let next = ToyHeader {
+            key: 0,
+            version: ATTEMPTS,
+        };
+        lane.publish(&next, b"x").unwrap();
+        let revealed = drain(&mut reader);
+
+        let rejected = reader.stats().rejected_cells;
+        assert!(rejected > 0, "the ring never filled up");
+        assert_eq!(quiet.lost, 0);
+        assert_eq!(revealed.lost, rejected);
+        assert_eq!(revealed.versions, [ATTEMPTS]);
+        assert_eq!(quiet.versions.len() as u64 + rejected, ATTEMPTS.into());
+    }
+
+    #[test]
+    fn the_publisher_that_the_restart_test_kills() {
+        let (Some(events), Some(first)) = (
+            std::env::var_os(CHILD_RESTART_EVENTS),
+            std::env::var(CHILD_RESTART_FIRST).ok(),
+        ) else {
+            return;
+        };
+        let events = PathBuf::from(events);
+        let first: u32 = first.parse().unwrap();
+        let system = enabled_system(&events);
+        let stream = Stream::<Toy>::create(&system, retaining(RESTART_UPDATES)).unwrap();
+        let mut lane = stream.try_lane().unwrap();
+        for version in first..first + RESTART_UPDATES {
+            lane.publish(&ToyHeader { key: 0, version }, b"x").unwrap();
+        }
+        std::fs::write(events.join(format!("published-{first}")), b"").unwrap();
+        loop {
+            thread::park();
+        }
+    }
+
+    fn publish_in_a_child(events: &Path, first: u32) -> Child {
+        let first_text = first.to_string();
+        let child = spawn_child(
+            "the_publisher_that_the_restart_test_kills",
+            &[
+                (CHILD_RESTART_EVENTS, events.as_os_str()),
+                (CHILD_RESTART_FIRST, OsStr::new(&first_text)),
+            ],
+        );
+        assert!(
+            await_file(&events.join(format!("published-{first}"))),
+            "the publisher did not publish"
+        );
+        child
+    }
+
+    #[derive(Default)]
+    struct Followed {
+        versions: Vec<u32>,
+        gaps: Vec<Cause>,
+    }
+
+    impl Followed {
+        fn poll(&mut self, reader: &mut Reader<Toy>) -> Step<ToyMeta> {
+            let read = poll(reader);
+            match &read {
+                Step::Event(assembled) => self.versions.push(assembled.version),
+                Step::Gap(cause, _) => self.gaps.push(*cause),
+                Step::Partial | Step::Empty | Step::End => {}
+            }
+            read
+        }
+
+        fn drain(&mut self, reader: &mut Reader<Toy>) {
+            while self.poll(reader) != Step::Empty {}
+        }
+
+        fn until_delivered(&mut self, reader: &mut Reader<Toy>, updates: u32) {
+            while self.versions.len() < updates as usize {
+                self.poll(reader);
+            }
+        }
+
+        fn until_reconnected(&mut self, reader: &mut Reader<Toy>) -> Duration {
+            let started = Instant::now();
+            while !self.gaps.contains(&Cause::Reconnected) && started.elapsed() < REATTACH_BOUND {
+                self.poll(reader);
+            }
+            started.elapsed()
+        }
+    }
+
+    #[test]
+    fn a_reader_reattaches_to_the_publisher_that_replaces_a_killed_one_in_a_wiped_directory() {
+        let scratch = ScratchDir::new("restart");
+        let mut first = publish_in_a_child(&scratch.path, 0);
+        let mut reader = Reader::<Toy>::connect(&scratch.path).unwrap();
+        let mut followed = Followed::default();
+        followed.drain(&mut reader);
+
+        first.kill().unwrap();
+        first.wait().unwrap();
+        std::fs::remove_dir_all(scratch.path.join(STREAMS_DIRECTORY)).unwrap();
+        followed.drain(&mut reader);
+        std::fs::remove_dir_all(&scratch.path).unwrap();
+        let mut second = publish_in_a_child(&scratch.path, SECOND_PUBLISHER_FIRST);
+        let reattached_in = followed.until_reconnected(&mut reader);
+        followed.drain(&mut reader);
+        second.kill().unwrap();
+        second.wait().unwrap();
+
+        assert!(reattached_in < REATTACH_BOUND, "{reattached_in:?}");
+        assert_eq!(followed.gaps, [Cause::Reconnected]);
+        let published: Vec<u32> = (0..RESTART_UPDATES)
+            .chain(SECOND_PUBLISHER_FIRST..SECOND_PUBLISHER_FIRST + RESTART_UPDATES)
+            .collect();
+        assert_eq!(followed.versions, published);
+    }
+}

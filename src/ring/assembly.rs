@@ -1,0 +1,158 @@
+use {
+    super::{
+        cell::{Cell, Origin},
+        publishable::Assembled,
+    },
+    crate::journal::{Draft, Writer},
+    std::mem,
+};
+
+pub(super) enum Assembly<E: Assembled> {
+    Idle,
+    Assembling(InFlight<E>),
+    Discarding(Origin),
+}
+
+pub(super) struct InFlight<E: Assembled> {
+    header: E::Header,
+    stamp: u64,
+    expected: Expected,
+    draft: Draft,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Expected {
+    origin: Origin,
+    next: u32,
+    count: u32,
+}
+
+pub(super) enum Progress<E: Assembled> {
+    Partial,
+    Complete(E::Header, Draft),
+}
+
+pub(super) struct Torn;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Aborted {
+    Nothing,
+    InFlight,
+}
+
+impl Expected {
+    fn following<E: Assembled>(head: &Cell<'_, E>) -> Option<Self> {
+        (head.count() > 1).then_some(Self {
+            origin: head.origin(),
+            next: 1,
+            count: head.count(),
+        })
+    }
+
+    fn admits<E: Assembled>(&self, cell: &Cell<'_, E>) -> bool {
+        cell.index() == self.next && cell.count() == self.count && cell.origin() == self.origin
+    }
+
+    fn advanced(self) -> Option<Self> {
+        (self.next + 1 < self.count).then_some(Self {
+            next: self.next + 1,
+            ..self
+        })
+    }
+}
+
+impl<E: Assembled> InFlight<E> {
+    fn admits(&self, cell: &Cell<'_, E>) -> bool {
+        self.expected.admits(cell) && cell.stamp() == self.stamp && *cell.header() == self.header
+    }
+}
+
+impl<E: Assembled> Assembly<E> {
+    pub(super) fn abort(&mut self, writer: &mut Writer<E::Meta>) -> Aborted {
+        match mem::replace(self, Self::Idle) {
+            Self::Idle | Self::Discarding(_) => Aborted::Nothing,
+            Self::Assembling(in_flight) => {
+                writer.discard(in_flight.draft);
+                Aborted::InFlight
+            }
+        }
+    }
+
+    pub(super) fn begin(
+        &mut self,
+        head: &Cell<'_, E>,
+        writer: &mut Writer<E::Meta>,
+    ) -> Result<Progress<E>, Torn> {
+        *self = Self::Idle;
+        if head.count() > E::MAX_CHUNKS {
+            return Err(Torn);
+        }
+        let expected = Expected::following(head);
+        let data = match expected {
+            None => head.data().len(),
+            Some(_) => head.count() as usize * E::CHUNK_CAPACITY,
+        };
+        let mut draft = writer.draft(E::room(data));
+        writer.write(&mut draft, head.data());
+        let Some(expected) = expected else {
+            return Ok(Progress::Complete(*head.header(), draft));
+        };
+        *self = Self::Assembling(InFlight {
+            header: *head.header(),
+            stamp: head.stamp(),
+            expected,
+            draft,
+        });
+        Ok(Progress::Partial)
+    }
+
+    pub(super) fn extend(
+        &mut self,
+        cell: &Cell<'_, E>,
+        writer: &mut Writer<E::Meta>,
+    ) -> Result<Progress<E>, Torn> {
+        match mem::replace(self, Self::Idle) {
+            Self::Discarding(origin) if origin == cell.origin() => {
+                *self = Self::Discarding(origin);
+                Ok(Progress::Partial)
+            }
+            Self::Idle | Self::Discarding(_) => self.discard(cell),
+            Self::Assembling(in_flight) => self.extend_assembly(in_flight, cell, writer),
+        }
+    }
+
+    fn discard(&mut self, cell: &Cell<'_, E>) -> Result<Progress<E>, Torn> {
+        *self = Self::Discarding(cell.origin());
+        Err(Torn)
+    }
+
+    fn extend_assembly(
+        &mut self,
+        mut in_flight: InFlight<E>,
+        cell: &Cell<'_, E>,
+        writer: &mut Writer<E::Meta>,
+    ) -> Result<Progress<E>, Torn> {
+        if !in_flight.admits(cell) {
+            writer.discard(in_flight.draft);
+            return self.discard(cell);
+        }
+        writer.write(&mut in_flight.draft, cell.data());
+        match in_flight.expected.advanced() {
+            Some(expected) => {
+                *self = Self::Assembling(InFlight {
+                    expected,
+                    ..in_flight
+                });
+                Ok(Progress::Partial)
+            }
+            None => Ok(Progress::Complete(in_flight.header, in_flight.draft)),
+        }
+    }
+
+    pub(super) fn in_flight(&self) -> Option<&E::Header> {
+        match self {
+            Self::Idle | Self::Discarding(_) => None,
+            Self::Assembling(in_flight) => Some(&in_flight.header),
+        }
+    }
+}

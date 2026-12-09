@@ -1,0 +1,523 @@
+use {
+    super::{
+        CLOSED, Journal, PIN_SLOTS, PORTS_PER_WORD, SEQ_MASK,
+        header::Control,
+        layout::table_slot,
+        record::{Ended, Meta, Record, RecordRef},
+        region::SegmentHead,
+        segment::Segment,
+    },
+    std::{
+        cell::Cell,
+        marker::PhantomData,
+        ptr::NonNull,
+        sync::{
+            Arc,
+            atomic::{
+                self, AtomicU64,
+                Ordering::{Acquire, Relaxed, SeqCst},
+            },
+        },
+        task::Context,
+    },
+};
+
+#[cfg(feature = "tokio")]
+use super::stats::PortStats;
+
+const UNLIMITED: u64 = u64::MAX;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cursor {
+    next: u64,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Incomplete {
+    pub complete_from: Option<u64>,
+}
+
+pub enum Read<'p, M> {
+    Record(RecordRef<'p, M>),
+    Idle,
+    Lapped { resume: u64 },
+    Ended(Ended),
+}
+
+pub enum Lookup<'p, M> {
+    Found(RecordRef<'p, M>),
+    Lapped { resume: u64 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Watched {
+    Parked,
+    Ready,
+}
+
+#[derive(Clone, Copy)]
+struct Pin {
+    number: u64,
+    segment: NonNull<Segment>,
+    head: NonNull<SegmentHead>,
+}
+
+// SAFETY: a pin only points into the journal's pool and heads, which are `Sync` and outlive the port that owns the pin
+unsafe impl Send for Pin {}
+
+impl Pin {
+    fn new(number: u64, segment: &Segment, head: &SegmentHead) -> Self {
+        Self {
+            number,
+            segment: NonNull::from(segment),
+            head: NonNull::from(head),
+        }
+    }
+
+    fn sealed(&self) -> u32 {
+        // SAFETY: the heads are allocated once in the journal's region, which outlives the port holding this pin
+        unsafe { self.head.as_ref() }.sealed()
+    }
+
+    fn records(&self) -> NonNull<u8> {
+        // SAFETY: the pool is allocated once with the journal and outlives the port holding this pin
+        unsafe { self.segment.as_ref() }.records()
+    }
+
+    fn release(&self) {
+        // SAFETY: the pool is allocated once with the journal and outlives the port holding this pin
+        unsafe { self.segment.as_ref() }.unpin();
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Run {
+    start: u64,
+    end: u64,
+    records: NonNull<u8>,
+    segment: NonNull<Segment>,
+}
+
+// SAFETY: a run only points into the journal's pool and records, which are `Sync` and outlive the port that owns the run
+unsafe impl Send for Run {}
+
+impl Run {
+    const NONE: Self = Self {
+        start: 0,
+        end: 0,
+        records: NonNull::dangling(),
+        segment: NonNull::dangling(),
+    };
+
+    fn over(pin: Pin, start: u64, end: u64) -> Self {
+        Self {
+            start,
+            end,
+            records: pin.records(),
+            segment: pin.segment,
+        }
+    }
+
+    #[inline]
+    fn holds(&self, seq: u64, limit: u64) -> bool {
+        seq >= self.start && seq < self.end.min(limit)
+    }
+}
+
+enum Located {
+    Record { seq: u64, pin: Pin, index: usize },
+    Idle,
+    Lapped { resume: u64 },
+    Ended(Ended),
+}
+
+pub struct Port<M> {
+    journal: Arc<Journal<M>>,
+    control: Control,
+    index: usize,
+    pins: [Option<Pin>; PIN_SLOTS],
+    recent: usize,
+    run: Run,
+    known_head: u64,
+    table_mask: u64,
+    closed: bool,
+    thread_bound: PhantomData<Cell<()>>,
+}
+
+impl Cursor {
+    pub fn position(&self) -> u64 {
+        self.next
+    }
+}
+
+impl<M> std::fmt::Debug for Read<'_, M> {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Record(record) => record.fmt(out),
+            Self::Idle => out.write_str("Idle"),
+            Self::Lapped { resume } => write!(out, "Lapped {{ resume: {resume} }}"),
+            Self::Ended(ended) => write!(out, "Ended({ended:?})"),
+        }
+    }
+}
+
+impl<M: Meta> Port<M> {
+    pub(super) fn new(journal: Arc<Journal<M>>, index: usize) -> Self {
+        Self {
+            control: journal.control,
+            table_mask: journal.layout.table_mask,
+            journal,
+            index,
+            pins: [None; PIN_SLOTS],
+            recent: 0,
+            run: Run::NONE,
+            known_head: 0,
+            closed: false,
+            thread_bound: PhantomData,
+        }
+    }
+
+    pub fn start(&self) -> Cursor {
+        Cursor { next: 0 }
+    }
+
+    #[inline]
+    pub fn read(&mut self, cursor: &mut Cursor) -> Read<'_, M> {
+        self.read_within(cursor, UNLIMITED)
+    }
+
+    pub fn lookup(&mut self, seq: u64) -> Lookup<'_, M> {
+        let number = seq >> self.journal.layout.shift;
+        match self.pin(number) {
+            Some(pin) => Lookup::Found(self.record_at(pin, seq)),
+            None => Lookup::Lapped {
+                resume: self.control.complete_from.load(Acquire),
+            },
+        }
+    }
+
+    pub fn cursor_from(&mut self, position: u64) -> Result<Cursor, Incomplete> {
+        let unestablished = self.control.complete_from().is_none();
+        if unestablished || self.control.head.load(Acquire) & SEQ_MASK == 0 {
+            return Err(Incomplete {
+                complete_from: None,
+            });
+        }
+        let next = loop {
+            if let Some(next) = self.first_reaching(position) {
+                break next;
+            }
+        };
+        match self.control.complete_from() {
+            Some(complete_from) if position < complete_from => Err(Incomplete {
+                complete_from: Some(complete_from),
+            }),
+            _ => Ok(Cursor { next }),
+        }
+    }
+
+    pub fn complete_from(&self) -> Option<u64> {
+        self.control.complete_from()
+    }
+
+    pub fn tail(&self) -> u64 {
+        self.control.tail.load(Acquire)
+    }
+
+    pub fn watch(&mut self, cx: &Context<'_>, cursor: Cursor) -> Watched {
+        let slot = &self.journal.slots[self.index];
+        slot.waker.register(cx.waker());
+        self.parked_word().fetch_or(self.bit(), Relaxed);
+        atomic::fence(SeqCst);
+        self.journal.relay(self.index);
+        self.refresh_head();
+        if self.closed || self.known_head > cursor.next {
+            Watched::Ready
+        } else {
+            Watched::Parked
+        }
+    }
+
+    pub fn head(&mut self) -> Cursor {
+        self.refresh_head();
+        Cursor {
+            next: self.known_head,
+        }
+    }
+
+    pub fn relay(&self) {
+        self.journal.relay(self.index);
+    }
+
+    fn refresh_head(&mut self) {
+        let word = self.control.head.load(Acquire);
+        self.known_head = word & SEQ_MASK;
+        self.closed = word & CLOSED != 0;
+    }
+
+    #[inline(always)]
+    fn read_within(&mut self, cursor: &mut Cursor, limit: u64) -> Read<'_, M> {
+        let seq = cursor.next;
+        if self.run.holds(seq, limit) {
+            cursor.next = seq + 1;
+            return Read::Record(self.run_record(seq));
+        }
+        let located = self.locate(cursor, limit);
+        self.resolve(located)
+    }
+
+    #[inline(never)]
+    fn locate(&mut self, cursor: &mut Cursor, limit: u64) -> Located {
+        loop {
+            if cursor.next >= limit {
+                return Located::Idle;
+            }
+            if cursor.next >= self.known_head {
+                self.refresh_head();
+                if cursor.next >= self.known_head {
+                    return self.at_head();
+                }
+            }
+            let layout = &self.journal.layout;
+            let number = cursor.next >> layout.shift;
+            let index = (cursor.next & layout.mask()) as u32;
+            let Some(pin) = self.pin(number) else {
+                return self.evicted(cursor);
+            };
+            let shift = self.journal.layout.shift;
+            let crossed = self.known_head >> shift > number;
+            if crossed && index >= pin.sealed() {
+                cursor.next = (number + 1) << shift;
+                continue;
+            }
+            let seq = cursor.next;
+            cursor.next += 1;
+            let start = number << shift;
+            let end = match crossed {
+                true => start + u64::from(pin.sealed()),
+                false => self.known_head,
+            };
+            self.run = Run::over(pin, start, end);
+            return Located::Record {
+                seq,
+                pin,
+                index: index as usize,
+            };
+        }
+    }
+
+    fn at_head(&self) -> Located {
+        if self.closed {
+            Located::Ended(self.control.ended())
+        } else {
+            Located::Idle
+        }
+    }
+
+    fn evicted(&self, cursor: &mut Cursor) -> Located {
+        cursor.next = self.control.tail.load(Acquire);
+        Located::Lapped {
+            resume: self.control.complete_from.load(Acquire),
+        }
+    }
+
+    fn resolve(&self, located: Located) -> Read<'_, M> {
+        match located {
+            Located::Record { seq, pin, index } => Read::Record(self.record_in(pin, seq, index)),
+            Located::Idle => Read::Idle,
+            Located::Lapped { resume } => Read::Lapped { resume },
+            Located::Ended(ended) => Read::Ended(ended),
+        }
+    }
+
+    fn record_at(&self, pin: Pin, seq: u64) -> RecordRef<'_, M> {
+        self.record_in(pin, seq, (seq & self.journal.layout.mask()) as usize)
+    }
+
+    fn record_in(&self, pin: Pin, seq: u64, index: usize) -> RecordRef<'_, M> {
+        // SAFETY: the pool is allocated once with the journal, which the port keeps alive for as long as this borrow
+        let segment = unsafe { pin.segment.as_ref() };
+        // SAFETY: this port holds a validated pin on the segment and `seq` lies below an Acquire-loaded head
+        let record = unsafe { segment.record::<M>(index) };
+        RecordRef {
+            seq,
+            record,
+            segment,
+        }
+    }
+
+    #[inline(always)]
+    fn run_record(&self, seq: u64) -> RecordRef<'_, M> {
+        let at = (seq - self.run.start) as usize * size_of::<Record<M>>();
+        // SAFETY: the run is cleared whenever its pin is released, so the pin is held, and `seq` lies in `start..end`, below the sealed or Acquire-loaded head of that segment
+        let record = unsafe { &*self.run.records.as_ptr().add(at).cast::<Record<M>>() };
+        // SAFETY: the pool is allocated once with the journal, which the port keeps alive for as long as this borrow
+        let segment = unsafe { self.run.segment.as_ref() };
+        RecordRef {
+            seq,
+            record,
+            segment,
+        }
+    }
+
+    #[inline]
+    fn pin(&mut self, number: u64) -> Option<Pin> {
+        match self
+            .pins
+            .iter()
+            .position(|pin| pin.is_some_and(|pin| pin.number == number))
+        {
+            Some(hit) => {
+                self.recent = hit;
+                self.pins[hit]
+            }
+            None => self.repin(number),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn repin(&mut self, number: u64) -> Option<Pin> {
+        let victim = self.victim();
+        self.unpin(victim);
+        let layout = &self.journal.layout;
+        let slot = layout.table[table_slot(self.table_mask, number)].load(Acquire) as usize;
+        let (segment, head) = (&layout.pool[slot], &layout.heads[slot]);
+        segment.pin(head, number).then(|| {
+            let pin = Pin::new(number, segment, head);
+            self.pins[victim] = Some(pin);
+            self.recent = victim;
+            pin
+        })
+    }
+
+    fn victim(&self) -> usize {
+        self.pins
+            .iter()
+            .position(Option::is_none)
+            .unwrap_or((self.recent + 1) % PIN_SLOTS)
+    }
+
+    fn unpin(&mut self, victim: usize) {
+        if let Some(pin) = self.pins[victim].take() {
+            if self.run.segment == pin.segment {
+                self.run = Run::NONE;
+            }
+            pin.release();
+        }
+    }
+
+    fn first_reaching(&mut self, position: u64) -> Option<u64> {
+        let head = self.control.head.load(Acquire) & SEQ_MASK;
+        let tail = self.control.tail.load(Acquire);
+        let layout = &self.journal.layout;
+        let (tail_number, last_number) = (tail >> layout.shift, (head - 1) >> layout.shift);
+        let number = self.last_starting_below(position, tail_number, last_number);
+        let pin = self.pin(number)?;
+        let layout = &self.journal.layout;
+        let count = if number == last_number {
+            (((head - 1) & layout.mask()) + 1) as usize
+        } else {
+            pin.sealed() as usize
+        };
+        let index = self.first_horizon_reaching(pin, count, position);
+        if index == 0 && count > 0 && number != tail_number && self.horizon_at(pin, 0) >= position {
+            return None;
+        }
+        Some(match index {
+            index if index < count => (number << layout.shift) | index as u64,
+            _ if number < last_number => (number + 1) << layout.shift,
+            _ => head,
+        })
+    }
+
+    fn last_starting_below(&self, position: u64, tail_number: u64, last_number: u64) -> u64 {
+        let first_horizon = &self.journal.layout.first_horizon;
+        let (mut low, mut high) = (tail_number, last_number);
+        while low < high {
+            let mid = low + (high - low).div_ceil(2);
+            if first_horizon[table_slot(self.table_mask, mid)].load(Acquire) < position {
+                low = mid;
+            } else {
+                high = mid - 1;
+            }
+        }
+        low
+    }
+
+    fn first_horizon_reaching(&self, pin: Pin, count: usize, position: u64) -> usize {
+        let (mut low, mut high) = (0, count);
+        while low < high {
+            let mid = low + (high - low) / 2;
+            if self.horizon_at(pin, mid) >= position {
+                high = mid;
+            } else {
+                low = mid + 1;
+            }
+        }
+        low
+    }
+
+    fn horizon_at(&self, pin: Pin, index: usize) -> u64 {
+        self.record_in(pin, 0, index).horizon()
+    }
+}
+
+#[cfg(feature = "tokio")]
+impl<M: Meta> Port<M> {
+    #[inline]
+    pub(crate) fn read_below(&mut self, cursor: &mut Cursor, limit: Cursor) -> Read<'_, M> {
+        self.read_within(cursor, limit.next)
+    }
+
+    pub(crate) fn rouse(&self) {
+        self.journal.slots[self.index].waker.wake();
+    }
+
+    pub(crate) fn publish(&self, stats: PortStats) {
+        self.journal.slots[self.index].stats.store(stats);
+    }
+}
+
+#[cfg(any(feature = "tokio", test))]
+impl<M: Meta> Port<M> {
+    pub(crate) fn doze(&mut self, cx: &Context<'_>) -> Watched {
+        self.release();
+        self.journal.slots[self.index].waker.register(cx.waker());
+        atomic::fence(SeqCst);
+        self.refresh_head();
+        match self.closed {
+            true => Watched::Ready,
+            false => Watched::Parked,
+        }
+    }
+
+    fn release(&mut self) {
+        (0..PIN_SLOTS).for_each(|held| self.unpin(held));
+    }
+}
+
+impl<M> Port<M> {
+    fn parked_word(&self) -> &AtomicU64 {
+        &self.journal.parked[self.index / PORTS_PER_WORD]
+    }
+
+    fn bit(&self) -> u64 {
+        1 << (self.index % PORTS_PER_WORD)
+    }
+}
+
+impl<M> Drop for Port<M> {
+    fn drop(&mut self) {
+        self.parked_word().fetch_and(!self.bit(), Relaxed);
+        self.journal.retire(self.index);
+        self.journal.slots[self.index].waker.take();
+        self.pins
+            .iter_mut()
+            .filter_map(Option::take)
+            .for_each(|pin| pin.release());
+    }
+}
+
+#[cfg(test)]
+mod tests;

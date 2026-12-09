@@ -1,0 +1,147 @@
+use crate::journal::{Cause, Ended};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Close {
+    pub reason: Reason,
+    pub resume: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reason {
+    Gap(Cause),
+    Lagged,
+    Overrun,
+    Incomplete,
+    Shutdown,
+    SourceExhausted,
+}
+
+impl Reason {
+    pub const NAMES: [&'static str; 6] = [
+        "gap",
+        "lagged",
+        "overrun",
+        "incomplete",
+        "shutdown",
+        "source_exhausted",
+    ];
+
+    pub fn index(self) -> usize {
+        match self {
+            Self::Gap(_) => 0,
+            Self::Lagged => 1,
+            Self::Overrun => 2,
+            Self::Incomplete => 3,
+            Self::Shutdown => 4,
+            Self::SourceExhausted => 5,
+        }
+    }
+
+    fn resumes_from_delivered(self) -> bool {
+        matches!(self, Self::Shutdown)
+    }
+}
+
+impl Close {
+    pub(crate) fn gap(cause: Cause, resume: u64) -> Self {
+        Self::resuming(Reason::Gap(cause), resume)
+    }
+
+    pub(crate) fn lagged(resume: u64) -> Self {
+        Self::resuming(Reason::Lagged, resume)
+    }
+
+    pub(crate) fn overrun(resume: u64) -> Self {
+        Self::resuming(Reason::Overrun, resume)
+    }
+
+    pub(crate) fn incomplete(complete_from: Option<u64>) -> Self {
+        Self {
+            reason: Reason::Incomplete,
+            resume: complete_from,
+        }
+    }
+
+    pub(crate) fn ended(ended: Ended) -> Self {
+        let reason = match ended {
+            Ended::SourceExhausted => Reason::SourceExhausted,
+            Ended::Shutdown => Reason::Shutdown,
+        };
+        Self {
+            reason,
+            resume: None,
+        }
+    }
+
+    pub(crate) fn resolved(
+        self,
+        delivered_horizon: Option<u64>,
+        complete_from: Option<u64>,
+    ) -> Self {
+        let named = match self.reason.resumes_from_delivered() {
+            true => self.resume.or(delivered_horizon).or(complete_from),
+            false => self.resume,
+        };
+        Self {
+            resume: named.map(|slot| slot.max(complete_from.unwrap_or_default())),
+            ..self
+        }
+    }
+
+    fn resuming(reason: Reason, resume: u64) -> Self {
+        Self {
+            reason,
+            resume: Some(resume),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_shutdown_resumes_from_the_last_delivered_horizon_or_else_the_complete_floor() {
+        let shutdown = Close::ended(Ended::Shutdown);
+
+        assert_eq!(shutdown.resolved(Some(7), Some(3)).resume, Some(7));
+        assert_eq!(shutdown.resolved(None, Some(3)).resume, Some(3));
+    }
+
+    #[test]
+    fn a_shutdown_after_only_slots_below_the_complete_floor_resumes_from_the_floor() {
+        let shutdown = Close::ended(Ended::Shutdown);
+
+        assert_eq!(shutdown.resolved(Some(2), Some(3)).resume, Some(3));
+        assert_eq!(shutdown.resolved(Some(3), Some(3)).resume, Some(3));
+        assert_eq!(shutdown.resolved(None, None).resume, None);
+    }
+
+    #[test]
+    fn a_lagged_overrun_or_incomplete_close_named_before_the_floor_rose_resumes_from_the_floor() {
+        for close in [
+            Close::lagged(4),
+            Close::overrun(4),
+            Close::incomplete(Some(4)),
+        ] {
+            assert_eq!(close.resolved(Some(9), Some(6)).resume, Some(6));
+            assert_eq!(close.resolved(Some(9), Some(2)).resume, Some(4));
+        }
+        assert_eq!(Close::incomplete(None).resolved(None, None).resume, None);
+    }
+
+    #[test]
+    fn an_exhausted_source_has_no_resume_slot() {
+        let exhausted = Close::ended(Ended::SourceExhausted);
+
+        assert_eq!(exhausted.resolved(Some(7), Some(3)).resume, None);
+    }
+
+    #[test]
+    fn a_gap_resumes_from_its_slot_or_the_complete_floor_whichever_is_later() {
+        let gap = Close::gap(Cause::Reconnected, 12);
+
+        assert_eq!(gap.resolved(Some(7), Some(3)).resume, Some(12));
+        assert_eq!(gap.resolved(Some(7), Some(15)).resume, Some(15));
+    }
+}

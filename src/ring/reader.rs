@@ -1,0 +1,250 @@
+use {
+    super::{
+        attach::{Attacher, ConnectError},
+        cell::Cell,
+        dirs::RingDirs,
+        lanes::{Delivery, Drained, Lanes},
+        publishable::Assembled,
+        watcher::RESCAN_PERIOD,
+    },
+    crate::{
+        journal::{Cause, Lost, Meta, Sealed, Writer},
+        pump::{Polled, SourceState, SourceStats},
+    },
+    agave_event_system::subscriber::{StreamMessage, Subscriber, Typed},
+    std::{
+        mem::ManuallyDrop,
+        time::{Duration, Instant},
+    },
+};
+
+pub(crate) const SPIN_BEFORE_PARK: Duration = Duration::from_micros(12);
+pub(crate) const PARK: Duration = RESCAN_PERIOD;
+
+pub struct Reader<E: Assembled> {
+    subscriber: ManuallyDrop<Subscriber<Typed<E>>>,
+    lanes: Lanes<E>,
+    idle_since: Option<Instant>,
+    attacher: Attacher,
+    refused: Option<ConnectError>,
+}
+
+impl<E: Assembled> Reader<E> {
+    pub fn connect(dirs: impl Into<RingDirs>) -> Result<Self, ConnectError> {
+        let mut attacher = Attacher::open(dirs.into(), E::STREAM.as_str())?;
+        let (subscriber, joined) = attacher.attach::<E>()?;
+        Ok(Self {
+            lanes: Lanes::joined(lane_count(&subscriber), joined),
+            subscriber: ManuallyDrop::new(subscriber),
+            idle_since: None,
+            attacher,
+            refused: None,
+        })
+    }
+
+    pub fn state(&self) -> SourceState {
+        self.attacher.watch().state
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.attacher.watch().generation
+    }
+
+    pub fn poll(&mut self, writer: &mut Writer<E::Meta>) -> Step<Sealed<E::Meta>> {
+        let read = match self.try_receive(writer) {
+            Step::Empty => self.idle(writer),
+            read => read,
+        };
+        if !matches!(read, Step::Empty) {
+            self.idle_since = None;
+        }
+        read
+    }
+
+    pub fn flush<T>(
+        &mut self,
+        writer: &mut Writer<E::Meta>,
+        mut commit: impl FnMut(Step<Sealed<E::Meta>>, &mut Writer<E::Meta>) -> T,
+    ) {
+        let subscriber = &mut *self.subscriber;
+        self.lanes
+            .complete_in_flight(finish_bound(subscriber), |lanes| {
+                receive(subscriber, lanes, writer)
+            });
+        self.lanes.flush(writer, |delivery, writer| {
+            commit(Step::from(delivery), writer)
+        });
+    }
+
+    pub fn stats(&self) -> SourceStats {
+        SourceStats {
+            cells: self.lanes.cells(),
+            rejected_cells: rejected_cells(&self.subscriber),
+        }
+    }
+
+    fn try_receive(&mut self, writer: &mut Writer<E::Meta>) -> Step<Sealed<E::Meta>> {
+        if self.refused.is_some() {
+            return Step::End;
+        }
+        if let Some(delivery) = self.lanes.pop() {
+            return delivery.into();
+        }
+        if self.accept_next(writer).is_none() {
+            self.lanes.idle();
+            return self.lanes.pop().map_or(Step::Empty, Step::from);
+        }
+        self.settled()
+    }
+
+    fn settled(&mut self) -> Step<Sealed<E::Meta>> {
+        self.lanes.settle(&*self.subscriber);
+        self.lanes.pop().map_or(Step::Partial, Step::from)
+    }
+
+    fn accept_next(&mut self, writer: &mut Writer<E::Meta>) -> Option<()> {
+        receive(&mut self.subscriber, &mut self.lanes, writer)
+    }
+
+    fn idle(&mut self, writer: &mut Writer<E::Meta>) -> Step<Sealed<E::Meta>> {
+        let now = Instant::now();
+        let idle_for = now.saturating_duration_since(*self.idle_since.get_or_insert(now));
+        let read = match IdleStep::after(idle_for) {
+            IdleStep::Spin => {
+                std::hint::spin_loop();
+                Step::Empty
+            }
+            IdleStep::Park => self.park(writer),
+        };
+        self.follow_publisher(writer);
+        read
+    }
+
+    fn park(&mut self, writer: &mut Writer<E::Meta>) -> Step<Sealed<E::Meta>> {
+        match self.accept_parked(writer) {
+            Some(()) => self.settled(),
+            None => Step::Empty,
+        }
+    }
+
+    fn accept_parked(&mut self, writer: &mut Writer<E::Meta>) -> Option<()> {
+        let message = self.subscriber.recv_timeout(PARK).ok()?;
+        accept(&mut self.lanes, &message, writer);
+        Some(())
+    }
+
+    fn follow_publisher(&mut self, writer: &mut Writer<E::Meta>) {
+        if self.attacher.has_unattached_queue(Instant::now()) {
+            self.reconnect(writer);
+        }
+    }
+
+    fn reconnect(&mut self, writer: &mut Writer<E::Meta>) {
+        match self.attacher.attach::<E>() {
+            Ok((subscriber, _)) => {
+                self.lanes.close_with(Cause::Reconnected, writer);
+                self.lanes.rescan(lane_count(&subscriber));
+                *self.subscriber = subscriber;
+            }
+            Err(ConnectError::NotPublished) => {}
+            Err(error) => {
+                eprintln!("error: the stream was re-created and cannot be joined: {error}");
+                self.refused = Some(error);
+            }
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Step<O> {
+    Event(O),
+    Gap(Cause, Lost),
+    Partial,
+    Empty,
+    End,
+}
+
+impl<O> From<Delivery<O>> for Step<O> {
+    fn from(delivery: Delivery<O>) -> Self {
+        match delivery {
+            Delivery::Update { output, .. } => Self::Event(output),
+            Delivery::Gap(cause, lost) => Self::Gap(cause, lost),
+        }
+    }
+}
+
+impl<M: Meta> Step<Sealed<M>> {
+    pub fn commit(self, writer: &mut Writer<M>) -> Polled {
+        match self {
+            Self::Event(output) => writer.commit(output),
+            Self::Gap(cause, lost) => writer.gap(cause, lost),
+            Self::Empty => return Polled::Empty,
+            Self::End => return Polled::End,
+            Self::Partial => {}
+        }
+        Polled::Progress
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IdleStep {
+    Spin,
+    Park,
+}
+
+impl IdleStep {
+    fn after(idle_for: Duration) -> Self {
+        if idle_for < SPIN_BEFORE_PARK {
+            Self::Spin
+        } else {
+            Self::Park
+        }
+    }
+}
+
+impl<Mode> Drained for Subscriber<Mode> {
+    fn is_lane_drained(&self, lane: usize) -> Option<bool> {
+        Subscriber::is_lane_drained(self, lane)
+    }
+}
+
+fn receive<E: Assembled>(
+    subscriber: &mut Subscriber<Typed<E>>,
+    lanes: &mut Lanes<E>,
+    writer: &mut Writer<E::Meta>,
+) -> Option<()> {
+    let message = subscriber.try_recv().ok()?;
+    accept(lanes, &message, writer);
+    Some(())
+}
+
+fn finish_bound<E: Assembled>(subscriber: &Subscriber<Typed<E>>) -> usize {
+    lane_count(subscriber).saturating_mul(E::MAX_CHUNKS as usize)
+}
+
+fn accept<E: Assembled>(
+    lanes: &mut Lanes<E>,
+    message: &StreamMessage<'_, Typed<E>>,
+    writer: &mut Writer<E::Meta>,
+) {
+    lanes.accept(
+        message.lane_metadata().lane(),
+        Cell::from_message(message),
+        writer,
+    );
+}
+
+fn lane_count<E: Assembled>(subscriber: &Subscriber<Typed<E>>) -> usize {
+    subscriber.lanes_metadata().iter().count()
+}
+
+fn rejected_cells<E: Assembled>(subscriber: &Subscriber<Typed<E>>) -> u64 {
+    subscriber
+        .lanes_metadata()
+        .iter()
+        .map(|lane| lane.rejected_items())
+        .fold(0, u64::saturating_add)
+}
+
+#[cfg(test)]
+mod tests;

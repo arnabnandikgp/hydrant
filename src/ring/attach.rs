@@ -1,0 +1,252 @@
+use {
+    super::{
+        dirs::RingDirs,
+        plan::{ONLY_SUBSCRIBER_SLOT, SUBSCRIBER_SLOTS},
+        publishable::Assembled,
+        reader_lock::{Inheritance, LockError, ReaderLock},
+        watcher::{StreamWatcher, Watch},
+    },
+    crate::pump::SourceState,
+    agave_event_system::subscriber::{
+        AvailableStream, StreamExplorer, Subscriber, TryConnectError, TryConnectTypedError,
+        TryRecoverTypedError, Typed,
+    },
+    std::{
+        ffi::{OsStr, OsString},
+        fmt, io,
+        path::{Path, PathBuf},
+        time::Instant,
+    },
+};
+
+const ATTACH_ATTEMPTS: usize = 3;
+
+#[derive(Debug)]
+pub enum ConnectError {
+    NotPublished,
+    SubscriberSlotsExhausted,
+    SchemaMismatch,
+    ReaderRunning,
+    Lock(io::Error),
+}
+
+impl fmt::Display for ConnectError {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotPublished => out.write_str("the stream is not published"),
+            Self::SubscriberSlotsExhausted => out.write_str(
+                "all subscriber slots of the stream are taken while this reader holds the reader \
+                 lock: another kind of subscriber is attached, which is a configuration error",
+            ),
+            Self::SchemaMismatch => {
+                out.write_str("the stream has a different schema than this reader")
+            }
+            Self::ReaderRunning => {
+                out.write_str("another reader of this stream holds the reader lock")
+            }
+            Self::Lock(error) => write!(out, "the reader lock cannot be taken: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for ConnectError {}
+
+impl From<LockError> for ConnectError {
+    fn from(error: LockError) -> Self {
+        match error {
+            LockError::Held => Self::ReaderRunning,
+            LockError::Io(error) => Self::Lock(error),
+        }
+    }
+}
+
+impl From<TryRecoverTypedError> for ConnectError {
+    fn from(error: TryRecoverTypedError) -> Self {
+        match error {
+            TryRecoverTypedError::Recovery(_) => Self::SubscriberSlotsExhausted,
+            TryRecoverTypedError::SchemaMismatch(_) => Self::SchemaMismatch,
+        }
+    }
+}
+
+impl From<TryConnectTypedError> for ConnectError {
+    fn from(error: TryConnectTypedError) -> Self {
+        match error {
+            TryConnectTypedError::Connection(TryConnectError::SubscriberSlotsExhausted) => {
+                Self::SubscriberSlotsExhausted
+            }
+            TryConnectTypedError::SchemaMismatch(_) => Self::SchemaMismatch,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Queues {
+    attached: Option<OsString>,
+}
+
+impl Queues {
+    fn is_unattached(&self, watch: Watch, queue: Option<&OsStr>) -> bool {
+        watch.state == SourceState::Live
+            && queue.is_some_and(|queue| self.attached.as_deref() != Some(queue))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Joined {
+    Fresh,
+    Recovered,
+}
+
+pub(super) struct Attacher {
+    events_dir: PathBuf,
+    watcher: StreamWatcher,
+    lock: ReaderLock,
+    queues: Queues,
+}
+
+impl Attacher {
+    pub(super) fn open(dirs: RingDirs, stream: &str) -> Result<Self, ConnectError> {
+        let watcher = StreamWatcher::new(dirs.events(), stream);
+        if watcher.watch().state == SourceState::Absent {
+            return Err(ConnectError::NotPublished);
+        }
+        let lock = ReaderLock::acquire(dirs.state(), stream)?;
+        Ok(Self {
+            events_dir: dirs.events().to_path_buf(),
+            watcher,
+            lock,
+            queues: Queues::default(),
+        })
+    }
+
+    pub(super) fn watch(&self) -> Watch {
+        self.watcher.watch()
+    }
+
+    pub(super) fn has_unattached_queue(&mut self, now: Instant) -> bool {
+        let watch = self.watcher.observe(now);
+        self.queues.is_unattached(watch, self.watcher.queue_name())
+    }
+
+    pub(super) fn attach<E: Assembled>(
+        &mut self,
+    ) -> Result<(Subscriber<Typed<E>>, Joined), ConnectError> {
+        let mut attempt = 0;
+        loop {
+            attempt += 1;
+            let before = self.watcher.refresh();
+            let queue = self
+                .watcher
+                .queue_name()
+                .ok_or(ConnectError::NotPublished)?
+                .to_owned();
+            let (subscriber, joined) = connect::<E>(&self.events_dir, &mut self.lock, &queue)?;
+            #[cfg(test)]
+            crash_point::stop_after_connect();
+            let after = self.watcher.refresh();
+            if before.generation == after.generation || attempt == ATTACH_ATTEMPTS {
+                self.lock
+                    .record_attached(&queue)
+                    .map_err(ConnectError::Lock)?;
+                self.queues.attached = Some(queue);
+                return Ok((subscriber, joined));
+            }
+        }
+    }
+}
+
+impl Inheritance {
+    fn holds_the_only_slot(self) -> bool {
+        matches!(self, Self::Attached | Self::Interrupted)
+    }
+
+    fn recovered(self) -> Joined {
+        match self {
+            Self::Attached => Joined::Recovered,
+            Self::Nothing | Self::Interrupted => Joined::Fresh,
+        }
+    }
+}
+
+fn connect<E: Assembled>(
+    events_dir: &Path,
+    lock: &mut ReaderLock,
+    queue: &OsStr,
+) -> Result<(Subscriber<Typed<E>>, Joined), ConnectError> {
+    const { assert!(SUBSCRIBER_SLOTS == 1 && ONLY_SUBSCRIBER_SLOT < SUBSCRIBER_SLOTS) };
+    let inheritance = lock.begin_attach(queue).map_err(ConnectError::Lock)?;
+    match join::<E>(published::<E>(events_dir)?) {
+        Err(ConnectError::SubscriberSlotsExhausted) if inheritance.holds_the_only_slot() => {
+            let subscriber = recover::<E>(published::<E>(events_dir)?)?;
+            Ok((subscriber, inheritance.recovered()))
+        }
+        joined => joined.map(|subscriber| (subscriber, Joined::Fresh)),
+    }
+}
+
+pub(super) fn published<E: Assembled>(events_dir: &Path) -> Result<AvailableStream, ConnectError> {
+    StreamExplorer::new(events_dir.to_path_buf())
+        .available_streams()
+        .find(|stream| *stream.stream_name() == E::STREAM)
+        .ok_or(ConnectError::NotPublished)
+}
+
+fn recover<E: Assembled>(stream: AvailableStream) -> Result<Subscriber<Typed<E>>, ConnectError> {
+    // SAFETY: the held reader lock proves every earlier reader has exited or forgotten its subscriber without releasing it, and hydrant is the stream's only kind of subscriber, so the only slot, which a join found taken, belongs to no live handle
+    Ok(unsafe { stream.try_recover_typed::<E>(ONLY_SUBSCRIBER_SLOT) }?)
+}
+
+fn join<E: Assembled>(stream: AvailableStream) -> Result<Subscriber<Typed<E>>, ConnectError> {
+    // SAFETY: every publisher of the stream is a `Lane`, whose `publish` sends one update as one batch of at most `MAX_CHUNKS` cells and rejects a larger update before sending
+    unsafe { stream.try_connect_typed_retained::<E>(E::MAX_PUBLISH_BATCH) }
+        .map_err(ConnectError::from)
+}
+
+#[cfg(test)]
+pub(super) mod crash_point {
+    use std::{fs, thread};
+
+    pub(in crate::ring) const STOP_MARKER: &str = "HYDRANT_TEST_STOP_AFTER_CONNECT";
+
+    pub(super) fn stop_after_connect() {
+        if let Some(marker) = std::env::var_os(STOP_MARKER) {
+            fs::write(marker, b"connected").unwrap();
+            loop {
+                thread::park();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const QUEUE: &str = "queue-1";
+    const NEXT: &str = "queue-2";
+
+    fn watch(state: SourceState) -> Watch {
+        Watch {
+            state,
+            generation: 1,
+        }
+    }
+
+    fn unattached(queues: &Queues, state: SourceState, queue: &str) -> bool {
+        queues.is_unattached(watch(state), Some(OsStr::new(queue)))
+    }
+
+    #[test]
+    fn a_live_queue_is_wanted_until_it_is_attached_and_a_dead_or_absent_one_never_is() {
+        let mut queues = Queues::default();
+        assert!(unattached(&queues, SourceState::Live, QUEUE));
+        assert!(!unattached(&queues, SourceState::PublisherDead, QUEUE));
+        assert!(!queues.is_unattached(watch(SourceState::Absent), None));
+
+        queues.attached = Some(QUEUE.into());
+
+        assert!(!unattached(&queues, SourceState::Live, QUEUE));
+        assert!(unattached(&queues, SourceState::Live, NEXT));
+    }
+}

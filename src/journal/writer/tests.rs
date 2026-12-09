@@ -1,0 +1,742 @@
+use {
+    super::*,
+    crate::journal::{
+        DRAFT_SLACK, KindRef, Observer, Opened, PIN_SLOTS, Port, Read, Watched, area::Octaves,
+        large::Returns, open_tiny, open_tiny_slotted, record::NO_LARGE,
+    },
+    bytes::Bytes,
+    std::{
+        sync::atomic::{AtomicU64, AtomicUsize, Ordering::Acquire},
+        task::{Context, Wake, Waker},
+    },
+};
+
+const SEGMENT: usize = 4096;
+const BIG: usize = 2_000;
+const SMALL: usize = 50;
+
+#[derive(Clone, Copy)]
+struct Id(u8);
+
+#[test]
+fn discarded_drafts_do_not_use_up_the_segment() {
+    let Opened { mut writer, .. } = open_tiny::<Id>(SEGMENT, 4, 1);
+    put_filled(&mut writer, 1, SMALL);
+    let sealed_before = writer.older.len();
+
+    for byte in 0..u8::MAX {
+        let draft = drafted(&mut writer, byte);
+        writer.discard(draft);
+    }
+
+    assert_eq!(writer.older.len(), sealed_before);
+    assert_eq!(writer.retained(), SEGMENT);
+}
+
+fn put_filled(writer: &mut Writer<Id>, byte: u8, len: usize) {
+    writer.put(&vec![byte; len], Id(byte), u64::from(byte));
+}
+
+fn drafted(writer: &mut Writer<Id>, byte: u8) -> Draft {
+    let mut draft = writer.draft(Room {
+        prefix: 0,
+        data: SMALL,
+        suffix: 0,
+    });
+    writer.write(&mut draft, &[byte; SMALL]);
+    draft
+}
+
+fn payloads(port: &mut Port<Id>) -> Vec<(u8, Vec<u8>)> {
+    let mut cursor = port.start();
+    let mut found = Vec::new();
+    loop {
+        match port.read(&mut cursor) {
+            Read::Record(record) => {
+                if let KindRef::Event(event) = record.kind() {
+                    found.push((event.meta.0, event.payload.bytes().to_vec()));
+                }
+            }
+            Read::Lapped { .. } => {}
+            Read::Idle | Read::Ended(_) => return found,
+        }
+    }
+}
+
+fn accounted(writer: &Writer<Id>) -> usize {
+    writer.older.len() + writer.open.iter().len() + writer.draining.len() + writer.free.len()
+}
+
+const LARGE_SEGMENT: usize = 1 << 20;
+const LARGE_POOL: usize = 8 + PIN_SLOTS;
+const LARGE_DATA: usize = 200 * 1024;
+const LARGE_CLASS: usize = 208 * 1024;
+const SPARE_DATA: usize = 300 * 1024;
+const SPARE_CLASS: usize = 320 * 1024;
+const RECYCLED_PUTS: u8 = if cfg!(miri) { 48 } else { u8::MAX };
+const LARGE_ROOM: usize = (LARGE_POOL - PIN_SLOTS - 1) * LARGE_SEGMENT;
+
+fn spare_of_another_class(writer: &mut Writer<Id>) {
+    let draft = writer.draft(Room {
+        prefix: 0,
+        data: SPARE_DATA,
+        suffix: 0,
+    });
+    writer.discard(draft);
+}
+
+fn put_large(writer: &mut Writer<Id>, byte: u8) {
+    put_filled(writer, byte, LARGE_DATA);
+    writer.end_sweep(SweepStats::default());
+}
+
+#[test]
+fn a_spare_buffer_is_part_of_what_the_journal_retains() {
+    let Opened {
+        mut writer,
+        observer,
+        ..
+    } = open_tiny::<Id>(LARGE_SEGMENT, LARGE_POOL, 1);
+    let base = writer.retained();
+
+    spare_of_another_class(&mut writer);
+    writer.end_sweep(SweepStats::default());
+
+    assert_eq!(writer.retained(), base + SPARE_CLASS);
+    assert_eq!(observer.retained_bytes(), base + SPARE_CLASS);
+}
+
+#[test]
+fn a_draft_in_flight_is_part_of_what_the_journal_retains() {
+    let Opened { mut writer, .. } = open_tiny::<Id>(LARGE_SEGMENT, LARGE_POOL, 1);
+    let base = writer.retained();
+
+    let draft = writer.draft(Room {
+        prefix: 0,
+        data: LARGE_DATA,
+        suffix: 0,
+    });
+    assert_eq!(writer.retained(), base + LARGE_CLASS);
+    writer.discard(draft);
+
+    assert_eq!(writer.retained(), base + LARGE_CLASS);
+}
+
+fn puts_before_the_first_eviction(writer: &mut Writer<Id>, observer: &Observer<Id>) -> usize {
+    (0..u8::MAX)
+        .find(|byte| {
+            put_large(writer, *byte);
+            observer.tail() > 0
+        })
+        .map_or(usize::MAX, usize::from)
+}
+
+#[test]
+fn spares_are_released_before_any_segment_is_evicted() {
+    let Opened {
+        mut writer,
+        observer,
+        ..
+    } = open_tiny::<Id>(LARGE_SEGMENT, LARGE_POOL, 1);
+    let without_spare = puts_before_the_first_eviction(&mut writer, &observer);
+    let Opened {
+        mut writer,
+        observer,
+        ..
+    } = open_tiny::<Id>(LARGE_SEGMENT, LARGE_POOL, 1);
+    spare_of_another_class(&mut writer);
+
+    let with_spare = puts_before_the_first_eviction(&mut writer, &observer);
+
+    assert_eq!(with_spare, without_spare);
+    assert!(without_spare < usize::from(u8::MAX));
+    assert!(!writer.large.has_spare(SPARE_DATA));
+}
+
+#[test]
+fn the_budget_bounds_retained_bytes_while_large_buffers_are_recycled() {
+    let Opened { mut writer, .. } = open_tiny::<Id>(LARGE_SEGMENT, LARGE_POOL, 1);
+    for byte in 0..RECYCLED_PUTS {
+        put_large(&mut writer, byte);
+        assert!(writer.retained() <= LARGE_ROOM + LARGE_SEGMENT);
+    }
+}
+
+#[test]
+fn a_large_record_is_retained_as_its_segment_and_its_class_and_nothing_else() {
+    let Opened { mut writer, .. } = open_tiny::<Id>(LARGE_SEGMENT, LARGE_POOL, 1);
+
+    put_filled(&mut writer, 1, LARGE_DATA);
+    put_filled(&mut writer, 2, LARGE_DATA);
+
+    assert_eq!(writer.retained(), LARGE_SEGMENT + 2 * LARGE_CLASS);
+    assert_eq!(writer.held(), writer.retained());
+    let room = writer.journal.layout.live_bytes_limit() - writer.held();
+    assert!(!writer.over_budget(room));
+    assert!(writer.over_budget(room + 1));
+}
+
+const PINNING_PORTS: usize = 3;
+const PINNING_LIVE: usize = 24;
+const PINNING_PUTS: u8 = 90;
+const PINNING_POOL: usize = PINNING_LIVE + PIN_SLOTS * PINNING_PORTS;
+
+fn pin_two_segments_per_port(ports: &mut [Port<Id>], shift: u32) {
+    for (index, port) in ports.iter_mut().enumerate() {
+        for number in [2 * index, 2 * index + 1] {
+            let _ = port.lookup((number as u64) << shift);
+        }
+    }
+}
+
+#[test]
+fn large_buffers_of_evicted_segments_that_ports_still_pin_stay_within_the_budget() {
+    let Opened {
+        mut writer,
+        mut ports,
+        ..
+    } = open_tiny::<Id>(LARGE_SEGMENT, PINNING_POOL, PINNING_PORTS);
+    let shift = writer.journal.layout.shift;
+    let bound = PINNING_POOL * LARGE_SEGMENT;
+    let mut peak = 0;
+    for byte in 0..PINNING_PUTS {
+        put_large(&mut writer, byte);
+        if byte == 30 {
+            pin_two_segments_per_port(&mut ports, shift);
+        }
+        peak = peak.max(writer.retained());
+        assert!(
+            writer.retained() <= bound,
+            "{} > {bound}",
+            writer.retained()
+        );
+    }
+    assert!(writer.large_draining > 0, "the pins held large buffers");
+    assert!(peak > bound - 2 * LARGE_SEGMENT);
+}
+
+#[test]
+fn drafts_in_flight_are_the_only_bytes_beyond_the_pool_when_nothing_can_be_shed() {
+    const DRAFTS: usize = 5;
+    let Opened { mut writer, .. } = open_tiny::<Id>(LARGE_SEGMENT, LARGE_POOL, 1);
+    let bound = LARGE_POOL * LARGE_SEGMENT;
+    let mut held = Vec::new();
+    for byte in 0..DRAFTS {
+        held.push(writer.draft(Room {
+            prefix: 0,
+            data: 2 * LARGE_SEGMENT,
+            suffix: 0,
+        }));
+        put_large(&mut writer, byte as u8);
+        let in_flight = held.len() * 2 * LARGE_SEGMENT;
+        assert!(writer.retained() <= bound + in_flight);
+    }
+    assert!(writer.retained() > bound);
+}
+
+#[test]
+fn a_returned_buffer_serves_every_reservation_of_its_class() {
+    let Opened { mut writer, .. } = open_tiny::<Id>(LARGE_SEGMENT, LARGE_POOL, 1);
+    let draft = writer.draft(Room {
+        prefix: 0,
+        data: LARGE_DATA,
+        suffix: 0,
+    });
+    writer.discard(draft);
+
+    assert!(writer.large.has_spare(LARGE_DATA - 1024));
+    assert!(writer.large.has_spare(LARGE_CLASS));
+    assert!(!writer.large.has_spare(LARGE_CLASS + 1));
+}
+
+#[test]
+fn a_sealed_segment_with_open_drafts_is_not_recycled() {
+    const WRAPS: u8 = 40;
+    let Opened {
+        mut writer,
+        mut ports,
+        ..
+    } = open_tiny::<Id>(SEGMENT, 6 + PIN_SLOTS, 1);
+    let held = drafted(&mut writer, 0xEE);
+    let Home::Arena {
+        slot: held_slot, ..
+    } = held.home
+    else {
+        panic!("a small draft lives in the arena");
+    };
+    for byte in 0..WRAPS {
+        put_filled(&mut writer, byte, BIG);
+        writer.end_sweep(SweepStats::default());
+        assert_eq!(accounted(&writer), writer.journal.layout.pool.len());
+        assert_eq!(writer.drafts[held_slot as usize].open, 1);
+        assert!(!writer.free.contains(&(held_slot as usize)));
+    }
+    assert!(
+        writer
+            .draining
+            .iter()
+            .any(|draining| draining.slot == held_slot)
+    );
+    let mut held = held;
+    writer.write(&mut held, &[0xEF; 0]);
+    let sealed = Sealed::new(held, Id(0xEE), 0xEE);
+    assert_eq!(writer.wire(&sealed), &[0xEE; SMALL][..]);
+    writer.commit(sealed);
+    writer.end_sweep(SweepStats::default());
+    assert_eq!(writer.relocations, 1);
+    assert_eq!(writer.drafts[held_slot as usize].open, 0);
+    put_filled(&mut writer, 0xFF, BIG);
+    writer.end_sweep(SweepStats::default());
+    assert!(
+        writer
+            .draining
+            .iter()
+            .all(|draining| draining.slot != held_slot)
+    );
+    let found = payloads(&mut ports[0]);
+    assert!(found.contains(&(0xEE, vec![0xEE; SMALL])));
+}
+
+const AREA_MEMORY: u64 = 4 << 20;
+const AREA_LARGEST: usize = 256 << 10;
+const AREA_DRAFTS: usize = 2;
+const MARK: u8 = 0xA7;
+const MANY_PUTS: u8 = 60;
+
+fn area_octaves() -> Octaves {
+    Octaves::sized(AREA_MEMORY, AREA_LARGEST + DRAFT_SLACK, AREA_DRAFTS).unwrap()
+}
+
+fn slotted() -> Opened<Id> {
+    open_tiny_slotted::<Id>(LARGE_SEGMENT, LARGE_POOL, 1, area_octaves())
+}
+
+fn large_record(port: &mut Port<Id>) -> (Bytes, Payload) {
+    let mut cursor = port.start();
+    let Read::Record(record) = port.read(&mut cursor) else {
+        panic!("a record was appended");
+    };
+    let payload = record.record.payload;
+    assert!(
+        payload.is_large(),
+        "a payload above the by-copy cutoff is out of line"
+    );
+    let KindRef::Event(event) = record.kind() else {
+        panic!("an event was appended");
+    };
+    let crate::journal::PayloadRef::Large(large) = event.payload else {
+        panic!("a large payload is a handle");
+    };
+    (large.share(), payload)
+}
+
+fn held_large(port: &mut Port<Id>) -> (Bytes, u64) {
+    let (held, payload) = large_record(port);
+    (held, payload.at())
+}
+
+fn slot_of(writer: &Writer<Id>, at: u64) -> (usize, u32) {
+    let area = writer.journal.layout.area.as_ref().unwrap();
+    let octave = Octaves::octave_of(LARGE_CLASS);
+    let slot = (at as usize - area.octave_at(octave)) / Octaves::bound(octave);
+    (octave, slot as u32)
+}
+
+#[test]
+fn a_large_update_in_the_slot_area_records_the_absolute_offset_of_its_wire() {
+    let Opened {
+        mut writer,
+        mut ports,
+        ..
+    } = slotted();
+    put_filled(&mut writer, MARK, LARGE_DATA);
+    writer.end_sweep(SweepStats::default());
+
+    let (held, at) = held_large(&mut ports[0]);
+
+    let area = writer.journal.layout.area.as_ref().unwrap();
+    let wire = area.region.bytes(at as usize, held.len());
+    assert_eq!(wire, &[MARK; LARGE_DATA][..]);
+    assert!(at as usize >= area.plan.large_at && (at as usize) < area.plan.file_len);
+}
+
+#[test]
+fn a_heap_update_records_the_address_of_the_owner_that_holds_its_whole_buffer() {
+    let Opened {
+        mut writer,
+        mut ports,
+        ..
+    } = open_tiny::<Id>(LARGE_SEGMENT, LARGE_POOL, 1);
+    put_filled(&mut writer, MARK, LARGE_DATA);
+    writer.end_sweep(SweepStats::default());
+
+    let (held, payload) = large_record(&mut ports[0]);
+
+    // SAFETY: a journal without a large area writes the owner into the word, and the journal still holds it
+    let master = unsafe { LargeBuf::master(payload.word.owner) };
+    assert_eq!(master.len(), size_of::<*mut u8>() + LARGE_CLASS);
+    assert!(payload.offset as usize >= size_of::<*mut u8>());
+    assert!(std::ptr::eq(
+        master[payload.offset as usize..].as_ptr(),
+        held.as_ptr()
+    ));
+    assert_eq!(held.len(), payload.len as usize);
+}
+
+const INTERLEAVED: u8 = 3;
+
+fn first_slot_pinned_and_draining(writer: &mut Writer<Id>, port: &mut Port<Id>) -> usize {
+    for byte in 0..INTERLEAVED {
+        put_filled(writer, byte, LARGE_DATA);
+        put_filled(writer, byte, SMALL);
+    }
+    writer.end_sweep(SweepStats::default());
+    let first = writer.open.as_ref().unwrap().slot();
+    let mut cursor = port.start();
+    assert!(matches!(port.read(&mut cursor), Read::Record(_)));
+    for byte in 0..MANY_PUTS {
+        put_large(writer, byte);
+    }
+    assert!(
+        writer
+            .draining
+            .iter()
+            .any(|held| held.slot as usize == first)
+    );
+    first
+}
+
+#[test]
+fn a_pin_delays_the_release_of_a_segment_and_reaping_releases_each_large_record_between_inline_ones()
+ {
+    let Opened {
+        mut writer,
+        mut ports,
+        ..
+    } = open_tiny::<Id>(LARGE_SEGMENT, LARGE_POOL, 1);
+    let first = first_slot_pinned_and_draining(&mut writer, &mut ports[0]);
+    let outstanding = writer.large.outstanding();
+    let in_first = large_records_draining_in(&writer, first);
+    assert!(in_first >= usize::from(INTERLEAVED));
+
+    ports.clear();
+    writer.reap();
+    writer.end_sweep(SweepStats::default());
+
+    assert_eq!(large_records_draining_in(&writer, first), 0);
+    assert_eq!(writer.large.outstanding(), outstanding - in_first);
+}
+
+fn drafted_large(writer: &mut Writer<Id>) -> Draft {
+    writer.draft(Room {
+        prefix: 0,
+        data: LARGE_DATA,
+        suffix: 0,
+    })
+}
+
+struct ReturnsAtWake {
+    returns: Arc<Returns>,
+    waiting: AtomicUsize,
+    head: AtomicU64,
+    observer: Observer<Id>,
+}
+
+impl Wake for ReturnsAtWake {
+    fn wake(self: Arc<Self>) {
+        self.waiting.store(self.returns.waiting(), Release);
+        self.head.store(self.observer.head(), Release);
+    }
+}
+
+#[test]
+fn a_record_of_a_sweep_is_published_before_the_buffers_returned_in_that_sweep_are_collected() {
+    let Opened {
+        mut writer,
+        mut ports,
+        observer,
+    } = open_tiny::<Id>(LARGE_SEGMENT, LARGE_POOL, 1);
+    let seen = Arc::new(ReturnsAtWake {
+        returns: Arc::clone(&writer.journal.layout.returns),
+        waiting: AtomicUsize::new(usize::MAX),
+        head: AtomicU64::new(0),
+        observer,
+    });
+    let waker = Waker::from(Arc::clone(&seen));
+    put_filled(&mut writer, 1, SMALL);
+    let cursor = ports[0].start();
+    assert_eq!(
+        ports[0].watch(&Context::from_waker(&waker), cursor),
+        Watched::Parked
+    );
+    drop(drafted_large(&mut writer));
+    assert_eq!(seen.returns.waiting(), 1);
+
+    writer.end_sweep(SweepStats::default());
+
+    assert_eq!(seen.head.load(Acquire), 1);
+    assert_eq!(seen.waiting.load(Acquire), 1);
+    assert_eq!(seen.returns.waiting(), 0);
+}
+
+fn large_records_draining_in(writer: &Writer<Id>, slot: usize) -> usize {
+    let draining = writer.draining.iter();
+    let large: usize = draining
+        .filter(|held| held.slot as usize == slot)
+        .map(|held| held.large)
+        .sum();
+    large / LARGE_CLASS
+}
+
+#[test]
+fn dropping_the_journal_releases_the_buffers_of_its_open_and_draining_segments() {
+    let Opened {
+        mut writer,
+        mut ports,
+        observer,
+    } = open_tiny::<Id>(LARGE_SEGMENT, LARGE_POOL, 1);
+    first_slot_pinned_and_draining(&mut writer, &mut ports[0]);
+    let returns = Arc::clone(&writer.journal.layout.returns);
+    let held = writer.large.outstanding();
+    assert!(writer.open.as_ref().unwrap().last_large != NO_LARGE);
+    assert_eq!(returns.waiting(), 0);
+
+    drop((writer, ports, observer));
+
+    assert_eq!(returns.waiting(), held);
+}
+
+fn a_held_clone_returns_its_buffer_only_when_it_drops(opened: Opened<Id>) {
+    let Opened {
+        mut writer,
+        mut ports,
+        observer,
+    } = opened;
+    put_filled(&mut writer, MARK, LARGE_DATA);
+    writer.end_sweep(SweepStats::default());
+    let (held, _) = large_record(&mut ports[0]);
+    ports.clear();
+    for byte in 0..MANY_PUTS {
+        put_large(&mut writer, byte);
+    }
+    assert!(observer.tail() > 0, "the first segment was evicted");
+    let outstanding = writer.large.outstanding();
+    assert!(held.iter().all(|byte| *byte == MARK));
+
+    drop(held);
+    writer.end_sweep(SweepStats::default());
+
+    assert_eq!(writer.large.outstanding(), outstanding - 1);
+}
+
+#[test]
+fn a_clone_held_past_eviction_keeps_a_heap_buffer_out_of_the_pool_until_it_drops() {
+    a_held_clone_returns_its_buffer_only_when_it_drops(open_tiny::<Id>(
+        LARGE_SEGMENT,
+        LARGE_POOL,
+        1,
+    ));
+}
+
+#[test]
+fn a_clone_held_past_eviction_keeps_a_slot_buffer_out_of_the_pool_until_it_drops() {
+    a_held_clone_returns_its_buffer_only_when_it_drops(slotted());
+}
+
+#[test]
+fn a_record_in_the_slot_area_holds_a_file_offset_and_its_owner_sits_in_a_seat_until_release() {
+    let Opened {
+        mut writer,
+        mut ports,
+        observer,
+    } = slotted();
+    put_filled(&mut writer, MARK, LARGE_DATA);
+    writer.end_sweep(SweepStats::default());
+    let (held, payload) = large_record(&mut ports[0]);
+    ports.clear();
+    let area = writer.journal.layout.area.clone().unwrap();
+    let slot_at = (payload.at() - u64::from(payload.offset)) as usize;
+    let seats = area.owners.seats();
+    let seat = seats.of(slot_at);
+    assert!((area.plan.large_at..area.plan.file_len).contains(&slot_at));
+    assert!(!seat.load(Acquire).is_null());
+
+    for byte in 0..MANY_PUTS {
+        put_large(&mut writer, byte);
+    }
+
+    assert!(observer.tail() > 0, "the first segment was evicted");
+    assert!(seat.load(Acquire).is_null());
+    assert!(held.iter().all(|byte| *byte == MARK));
+}
+
+#[test]
+fn every_large_commit_asks_its_owner_for_its_bytes_exactly_once() {
+    const PUTS: u8 = 7;
+    let Opened { mut writer, .. } = open_tiny::<Id>(LARGE_SEGMENT, LARGE_POOL, 1);
+
+    for byte in 0..PUTS {
+        put_large(&mut writer, byte);
+    }
+
+    assert_eq!(writer.journal.layout.returns.asked(), usize::from(PUTS));
+}
+
+#[test]
+fn a_session_holding_a_large_buffer_after_eviction_keeps_its_slot_out_of_the_pool() {
+    let Opened {
+        mut writer,
+        mut ports,
+        observer,
+    } = slotted();
+    put_filled(&mut writer, MARK, LARGE_DATA);
+    writer.end_sweep(SweepStats::default());
+    let (held, at) = held_large(&mut ports[0]);
+    ports.clear();
+
+    for byte in 0..MANY_PUTS {
+        put_large(&mut writer, byte);
+        let (octave, slot) = slot_of(&writer, at);
+        assert!(!writer.large.free_slots(octave).contains(&slot));
+    }
+
+    assert!(observer.tail() > 0, "the first segment was evicted");
+    assert!(held.iter().all(|byte| *byte == MARK));
+}
+
+#[test]
+fn the_region_is_unmapped_only_after_the_last_handle_to_a_large_buffer_drops() {
+    let Opened {
+        mut writer,
+        mut ports,
+        observer,
+    } = slotted();
+    put_filled(&mut writer, MARK, LARGE_DATA);
+    writer.end_sweep(SweepStats::default());
+    let (held, _) = held_large(&mut ports[0]);
+    let region = Arc::downgrade(&writer.journal.layout.area.as_ref().unwrap().region);
+
+    drop((writer, ports, observer));
+
+    assert!(region.upgrade().is_some());
+    assert!(held.iter().all(|byte| *byte == MARK));
+    drop(held);
+    assert!(region.upgrade().is_none());
+}
+
+#[test]
+fn releasing_a_spare_clears_its_slot_and_frees_it_for_its_octave() {
+    let Opened { mut writer, .. } = slotted();
+    let mut draft = writer.draft(Room {
+        prefix: 0,
+        data: LARGE_DATA,
+        suffix: 0,
+    });
+    writer.write(&mut draft, &[MARK; LARGE_DATA]);
+    writer.discard(draft);
+    let area = writer.journal.layout.area.clone().unwrap();
+    let octave = Octaves::octave_of(LARGE_CLASS);
+    let at = area.octave_at(octave);
+    assert_eq!(area.region.bytes(at, LARGE_DATA), &[MARK; LARGE_DATA][..]);
+
+    assert!(writer.large.release_largest());
+
+    assert!(
+        area.region
+            .bytes(at, LARGE_CLASS)
+            .iter()
+            .all(|byte| *byte == 0)
+    );
+    assert_eq!(writer.large.free_slots(octave), [0]);
+}
+
+#[test]
+#[should_panic(expected = "no larger than the largest update")]
+fn a_draft_beyond_the_largest_update_the_journal_was_opened_for_is_refused() {
+    let Opened { mut writer, .. } = slotted();
+
+    let _ = writer.draft(Room {
+        prefix: 0,
+        data: 64 << 20,
+        suffix: 0,
+    });
+}
+
+#[test]
+fn the_pool_is_conserved_and_evicted_segments_held_by_ports_stay_within_the_pin_slots() {
+    const PORTS: usize = 2;
+    let Opened {
+        mut writer, ports, ..
+    } = open_tiny::<Id>(SEGMENT, 6 + PIN_SLOTS * PORTS, PORTS);
+    let mut ports: Vec<Port<Id>> = ports;
+    let mut cursors: Vec<_> = ports.iter().map(|port| port.start()).collect();
+    for byte in 0..=u8::MAX {
+        put_filled(&mut writer, byte, BIG);
+        writer.end_sweep(SweepStats::default());
+        for (port, cursor) in ports.iter_mut().zip(&mut cursors) {
+            if byte % 7 == 0 {
+                let _ = port.read(cursor);
+            }
+        }
+        assert_eq!(accounted(&writer), writer.journal.layout.pool.len());
+        assert!(writer.draining.len() <= PIN_SLOTS * PORTS);
+        assert!(writer.older.len() < writer.journal.layout.live);
+    }
+}
+
+#[test]
+fn a_draft_that_outlives_its_segment_while_the_pool_starves_is_abandoned_and_reported() {
+    let Opened {
+        mut writer,
+        mut ports,
+        ..
+    } = open_tiny::<Id>(SEGMENT, 2 + PIN_SLOTS, 1);
+    let mut drafts: Vec<Draft> = Vec::new();
+    for byte in 0..4u8 {
+        drafts.push(drafted(&mut writer, byte));
+        put_filled(&mut writer, byte, BIG);
+        put_filled(&mut writer, byte, BIG);
+    }
+    for byte in 4..12u8 {
+        put_filled(&mut writer, byte, BIG);
+        put_filled(&mut writer, byte, BIG);
+    }
+    writer.end_sweep(SweepStats::default());
+    for (byte, draft) in drafts.into_iter().enumerate() {
+        writer.commit(Sealed::new(draft, Id(byte as u8 + 100), 1));
+    }
+    writer.end_sweep(SweepStats::default());
+    let port = &mut ports[0];
+    let mut cursor = port.start();
+    let mut gaps = 0;
+    loop {
+        match port.read(&mut cursor) {
+            Read::Record(record) => {
+                gaps += usize::from(matches!(
+                    record.kind(),
+                    KindRef::Gap {
+                        cause: Cause::Abandoned,
+                        ..
+                    }
+                ));
+            }
+            Read::Lapped { .. } => {}
+            Read::Idle | Read::Ended(_) => break,
+        }
+    }
+    assert!(gaps >= 1, "an abandoned draft must be reported as a gap");
+}
+
+#[test]
+fn a_publisher_claiming_the_largest_loss_and_horizon_cannot_overflow_the_counters() {
+    let Opened { mut writer, .. } = open_tiny::<Id>(SEGMENT, 8, 1);
+    let cause = Cause::Dropped {
+        lane: 0,
+        events: u64::MAX,
+    };
+
+    writer.gap(cause, Lost::AtMost(u64::MAX));
+    writer.gap(cause, Lost::AtMost(u64::MAX));
+
+    assert_eq!(writer.stats().lost_events, u64::MAX);
+}

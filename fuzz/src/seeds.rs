@@ -1,0 +1,135 @@
+use {
+    agave_event_system::wincode::serialize,
+    hydrant::ring::{
+        Origin, Publishable, encode_chunks,
+        toy::{Toy, ToyHeader},
+    },
+    std::{env, fs, path::Path},
+};
+
+fn write(root: &Path, target: &str, name: &str, bytes: &[u8]) {
+    let directory = root.join(target);
+    fs::create_dir_all(&directory).unwrap();
+    fs::write(directory.join(name), bytes).unwrap();
+}
+
+fn cells(key: u8, version: u32, chunks: usize, nonce: u32) -> Vec<Vec<u8>> {
+    let data: Vec<u8> = (0..chunks * Toy::CHUNK_CAPACITY)
+        .map(|index| index as u8)
+        .collect();
+    let origin = Origin {
+        nonce,
+        seq: 0,
+        horizon: 0,
+    };
+    encode_chunks::<Toy>(&ToyHeader { key, version }, &data, origin, 0)
+}
+
+fn capture(records: &[(u64, u32, &[u8])]) -> Vec<u8> {
+    let mut bytes = b"AUSCAP5\0".to_vec();
+    bytes.extend(4096u32.to_le_bytes());
+    bytes.extend([0; 4]);
+    for (received_at, lane, encoded) in records {
+        bytes.extend(received_at.to_le_bytes());
+        bytes.extend(lane.to_le_bytes());
+        bytes.extend((encoded.len() as u32).to_le_bytes());
+        bytes.extend(*encoded);
+    }
+    bytes
+}
+
+fn lock(queue: u64, stage: u64, padding: usize) -> Vec<u8> {
+    let mut bytes = [queue.to_le_bytes(), stage.to_le_bytes()].concat();
+    bytes.resize(16 + padding, 0);
+    bytes
+}
+
+fn main() {
+    let root = env::args().nth(1).expect("a corpus directory");
+    let root = Path::new(&root);
+
+    for (index, cell) in cells(1, 1, 1, 1)
+        .into_iter()
+        .chain(cells(2, 5, 3, 2))
+        .enumerate()
+    {
+        write(root, "cell_decode", &format!("cell-{index}"), &cell);
+    }
+    let torn = serialize(&(1u8, 7u32, 9u32, 0u64, 0u64, 0u64, 3u32, 2u32, vec![0u8; 4])).unwrap();
+    write(root, "cell_decode", "index-outside-count", &torn);
+
+    let lane_ops: [(&str, &[u8]); 6] = [
+        ("single", &[1, 0, 1, 1, 1, 0, 0, 0, 0, 0, 0, 5]),
+        ("multi-chunk", &[1, 1, 2, 5, 2, 0, 0, 0, 0, 2, 0, 0, 5]),
+        ("skipped-chunk", &[1, 0, 1, 3, 3, 0, 0, 0, 0, 2, 1, 1, 4, 5]),
+        (
+            "head-over-the-bound",
+            &[0, 0, 1, 7, 1, 0, 0, 0, 0, 0, 0, 255, 4, 4, 5],
+        ),
+        (
+            "two-lanes-one-key",
+            &[
+                1, 0, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 2, 2, 0, 0, 0, 0, 0, 0, 0, 5,
+            ],
+        ),
+        ("reconnect", &[1, 0, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 6, 1, 5]),
+    ];
+    for (name, ops) in lane_ops {
+        write(root, "lane_assembly", name, ops);
+    }
+
+    let one = &cells(1, 1, 1, 1)[0];
+    write(
+        root,
+        "capture_reader",
+        "one-record",
+        &capture(&[(1, 0, one)]),
+    );
+    write(
+        root,
+        "capture_reader",
+        "two-records",
+        &capture(&[(1, 0, one), (2, 1, one)]),
+    );
+    write(root, "capture_reader", "empty", &capture(&[]));
+    write(
+        root,
+        "capture_reader",
+        "oversized",
+        &capture(&[(1, 0, &[0; 5000])]),
+    );
+
+    for (name, queue, file) in [
+        ("attached", 1, lock(1, 0, 0)),
+        ("attaching", 1, lock(1, u64::MAX, 0)),
+        ("other-queue", 2, lock(1, 0, 0)),
+        ("unknown-stage", 1, lock(1, 3, 0)),
+        ("padded", 1, lock(1, 0, 40)),
+        ("short", 1, vec![1, 0, 0]),
+    ] {
+        let mut input = u64::to_le_bytes(queue).to_vec();
+        input.extend(file);
+        write(root, "reader_lock", name, &input);
+    }
+
+    let empty = [8, 8, 8];
+    let requests: [(&str, Vec<u8>); 4] = [
+        ("empty-request", vec![]),
+        ("ping", vec![0x2a, 0x02, 0x08, 0x07]),
+        (
+            "one-account-filter",
+            vec![
+                0x0a, 0x0c, 0x0a, 0x01, b'a', 0x12, 0x07, 0x0a, 0x05, b'x', b'y', b'z', b'w', b'v',
+            ],
+        ),
+        ("data-slice", vec![0x22, 0x04, 0x08, 0x00, 0x10, 0x10]),
+    ];
+    for (name, request) in requests {
+        write(
+            root,
+            "subscribe_request",
+            name,
+            &[&empty[..], &request].concat(),
+        );
+    }
+}

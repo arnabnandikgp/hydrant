@@ -1,0 +1,72 @@
+[package]
+name = "hydrant-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+agave-event-system = "=0.3.1"
+base64 = "0.23"
+bs58 = "0.5"
+bytes = "1"
+hydrant = { path = "..", features = ["fuzzing"] }
+prost = "0.14"
+prost-types = "0.14"
+solana-pubkey = "4"
+solana-signature = "3"
+tonic = { version = "0.14", default-features = false }
+yellowstone-grpc-proto = { version = "14.0.1", default-features = false, features = ["tonic"] }
+
+[features]
+default = ["server"]
+server = []
+
+[workspace]
+
+[patch.crates-io]
+agave-event-system = { git = "https://github.com/loocapro/agave-sdk", rev = "0e110cb32eb4d011913fe3bc8a245757e9f0db2f" }
+h2 = { git = "https://github.com/loocapro/h2", rev = "9007b2c58ac9014dc5f3a841fac862990ed21074" }
+shaq = { git = "https://github.com/loocapro/shaq", rev = "3cc6409db1cc64dda4c3afe085b4f665df32d868" }
+
+[[bin]]
+name = "cell_decode"
+path = "fuzz_targets/cell_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "lane_assembly"
+path = "fuzz_targets/lane_assembly.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "capture_reader"
+path = "fuzz_targets/capture_reader.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "reader_lock"
+path = "fuzz_targets/reader_lock.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "subscribe_request"
+path = "fuzz_targets/subscribe_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "seeds"
+path = "src/seeds.rs"

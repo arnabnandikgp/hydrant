@@ -1,0 +1,313 @@
+#[cfg(target_os = "linux")]
+pub use linux::SameBox;
+#[cfg(not(target_os = "linux"))]
+pub use stub::SameBox;
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use {
+        super::super::{
+            AttachError, Parked, Why,
+            geometry::{HEAD_AT, LARGE_AT_AT, OCTAVES_AT},
+            transport::{Spare, Transport, Width},
+        },
+        crate::{
+            journal::{
+                bell::{
+                    BELL_BYTES, BELL_LINK, BELL_MAGIC, BELL_VERSION, MAGIC_AT, VERSION_AT, sleep_on,
+                },
+                futex::{Kernel, Waited},
+                region::CONTROL_BYTES,
+                share::LINK,
+            },
+            ring::watcher::pidfd,
+        },
+        std::{
+            fs::{self, File, OpenOptions},
+            io,
+            mem::{align_of, size_of},
+            os::{
+                fd::{AsRawFd, OwnedFd},
+                unix::fs::MetadataExt,
+            },
+            path::Path,
+            ptr::{self, NonNull},
+            sync::atomic::{AtomicU32, AtomicU64, Ordering::SeqCst},
+        },
+    };
+
+    const ATTACH_ATTEMPTS: usize = 3;
+    const PROC: &str = "/proc";
+    const FD: &str = "fd";
+
+    #[derive(Clone, Copy)]
+    enum Access {
+        Read,
+        ReadWrite,
+    }
+
+    struct Mapping {
+        base: NonNull<u8>,
+        len: usize,
+    }
+
+    // SAFETY: a mapping is memory of this process that is only read, or written through atomics, and `munmap` is called once by its owner
+    unsafe impl Send for Mapping {}
+
+    impl Mapping {
+        fn of(file: &File, len: usize, access: Access) -> io::Result<Self> {
+            let protection = match access {
+                Access::Read => libc::PROT_READ,
+                Access::ReadWrite => libc::PROT_READ | libc::PROT_WRITE,
+            };
+            // SAFETY: a shared mapping of an open descriptor whose length the caller checked to cover `len`
+            let mapped = unsafe {
+                libc::mmap(
+                    ptr::null_mut(),
+                    len,
+                    protection,
+                    libc::MAP_SHARED,
+                    file.as_raw_fd(),
+                    0,
+                )
+            };
+            if mapped == libc::MAP_FAILED {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(Self {
+                base: NonNull::new(mapped.cast()).expect("mmap returned null"),
+                len,
+            })
+        }
+
+        fn covers(&self, at: u64, len: usize) -> bool {
+            at.checked_add(len as u64)
+                .is_some_and(|end| end <= self.len as u64)
+        }
+
+        fn copy(&self, at: u64, out: &mut Spare<'_>) {
+            let len = out.remaining();
+            assert!(self.covers(at, len));
+            // SAFETY: the range lies inside the mapping, the destination holds `len` writable bytes, and the caller validates what a concurrent writer may have torn
+            unsafe {
+                ptr::copy_nonoverlapping(self.base.as_ptr().add(at as usize), out.next_write(), len)
+            };
+            // SAFETY: the copy initialised the `len` bytes that remained
+            unsafe { out.advance(len) };
+        }
+
+        fn atomic<A>(&self, at: usize) -> &A {
+            assert!(at.is_multiple_of(align_of::<A>()) && at + size_of::<A>() <= self.len);
+            // SAFETY: the word lies inside the mapping, is aligned for `A`, and stays mapped as long as `self`; the callers use atomic types only
+            unsafe { &*self.base.as_ptr().add(at).cast::<A>() }
+        }
+    }
+
+    impl Drop for Mapping {
+        fn drop(&mut self) {
+            // SAFETY: `base` and `len` describe the mapping made in `of`, and no reference into it outlives `self`
+            unsafe { libc::munmap(self.base.as_ptr().cast(), self.len) };
+        }
+    }
+
+    pub struct SameBox {
+        journal: File,
+        mapped: Mapping,
+        punched_from: u64,
+        bell: Mapping,
+        daemon: OwnedFd,
+    }
+
+    fn absent(error: io::Error) -> AttachError {
+        match error.raw_os_error() {
+            Some(libc::ENOENT | libc::ESRCH) => AttachError::NotServing,
+            _ => AttachError::Io(error),
+        }
+    }
+
+    fn pid_of(target: &Path) -> Option<u32> {
+        let rest = target.strip_prefix(PROC).ok()?;
+        let mut parts = rest.iter().map(|part| part.to_str());
+        let pid = parts.next()??.parse().ok()?;
+        (parts.next()? == Some(FD)).then_some(pid)
+    }
+
+    fn same_file(left: &File, right: &File) -> io::Result<bool> {
+        let (left, right) = (left.metadata()?, right.metadata()?);
+        Ok(left.dev() == right.dev() && left.ino() == right.ino())
+    }
+
+    impl SameBox {
+        pub(in crate::journal) fn open(dir: &Path) -> Result<Self, AttachError> {
+            for _ in 0..ATTACH_ATTEMPTS {
+                if let Some(attached) = Self::try_open(dir)? {
+                    return Ok(attached);
+                }
+            }
+            Err(AttachError::NotServing)
+        }
+
+        fn try_open(dir: &Path) -> Result<Option<Self>, AttachError> {
+            let link = dir.join(LINK);
+            let journal = File::open(&link).map_err(absent)?;
+            let target = fs::read_link(&link).map_err(absent)?;
+            let pid = pid_of(&target).ok_or(AttachError::Mismatch(Why::Link))?;
+            let daemon = pidfd::open(pid).map_err(absent)?;
+            let reopened = File::open(&target).map_err(absent)?;
+            if !same_file(&journal, &reopened)? {
+                return Ok(None);
+            }
+            let len = usize::try_from(journal.metadata()?.len()).unwrap_or(0);
+            if len < CONTROL_BYTES {
+                return Err(AttachError::Mismatch(Why::Layout));
+            }
+            if !Self::never_shrinks(&journal) {
+                return Err(AttachError::Mismatch(Why::Unsealed));
+            }
+            let bell = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(dir.join(BELL_LINK))
+                .map_err(absent)?;
+            if bell.metadata()?.len() < BELL_BYTES as u64 {
+                return Err(AttachError::Mismatch(Why::Bell));
+            }
+            let bell = Mapping::of(&bell, BELL_BYTES, Access::ReadWrite)?;
+            if !Self::rings_as_this_follower_parks(&bell) {
+                return Err(AttachError::Mismatch(Why::Bell));
+            }
+            let mapped = Mapping::of(&journal, len, Access::Read)?;
+            Ok(Some(Self {
+                punched_from: Self::punched_from(&mapped),
+                mapped,
+                bell,
+                journal,
+                daemon,
+            }))
+        }
+
+        fn never_shrinks(journal: &File) -> bool {
+            // SAFETY: the descriptor is open, and the call only reads its seals
+            let seals = unsafe { libc::fcntl(journal.as_raw_fd(), libc::F_GET_SEALS) };
+            seals >= 0 && seals & libc::F_SEAL_SHRINK != 0
+        }
+
+        fn punched_from(mapped: &Mapping) -> u64 {
+            let large_at = mapped.atomic::<AtomicU64>(LARGE_AT_AT).load(SeqCst);
+            match mapped.atomic::<AtomicU32>(OCTAVES_AT).load(SeqCst) {
+                0 => mapped.len as u64,
+                _ => large_at.min(mapped.len as u64),
+            }
+        }
+
+        fn rings_as_this_follower_parks(bell: &Mapping) -> bool {
+            bell.atomic::<AtomicU64>(MAGIC_AT).load(SeqCst) == BELL_MAGIC
+                && bell.atomic::<AtomicU32>(VERSION_AT).load(SeqCst) == BELL_VERSION
+        }
+
+        #[cfg(test)]
+        pub(in crate::journal) fn control_base(&self) -> (*mut libc::c_void, usize) {
+            (self.mapped.base.as_ptr().cast(), CONTROL_BYTES)
+        }
+    }
+
+    impl SameBox {
+        fn pread(&self, out: &mut Spare<'_>, at: u64) -> io::Result<usize> {
+            let offset = libc::off_t::try_from(at).map_err(io::Error::other)?;
+            let (to, room) = (out.next_write().cast(), out.remaining());
+            // SAFETY: `to` addresses `room` writable bytes of the caller's buffer, and the descriptor is open for the life of `self`
+            let read = unsafe { libc::pread(self.journal.as_raw_fd(), to, room, offset) };
+            usize::try_from(read).map_err(|_| io::Error::last_os_error())
+        }
+
+        fn never_punched(&self, at: u64, len: usize) -> bool {
+            at.checked_add(len as u64)
+                .is_some_and(|end| end <= self.punched_from)
+        }
+
+        fn read(&self, at: u64, out: &mut Spare<'_>) -> io::Result<()> {
+            while out.remaining() > 0 {
+                let from = at + out.filled() as u64;
+                match self.pread(out, from) {
+                    Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+                    Ok(read) => {
+                        // SAFETY: `pread` initialised the first `read` bytes at the next write position
+                        unsafe { out.advance(read) }
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            Ok(())
+        }
+    }
+
+    impl Transport for SameBox {
+        fn load(&self, at: usize, width: Width) -> u64 {
+            match width {
+                Width::Half => u64::from(self.mapped.atomic::<AtomicU32>(at).load(SeqCst)),
+                Width::Whole => self.mapped.atomic::<AtomicU64>(at).load(SeqCst),
+            }
+        }
+
+        fn copy(&self, at: u64, out: &mut Spare<'_>) -> io::Result<()> {
+            match self.never_punched(at, out.remaining()) {
+                true => self.mapped.copy(at, out),
+                false => self.read(at, out)?,
+            }
+            Ok(())
+        }
+
+        fn gone(&self) -> bool {
+            pidfd::exited(&self.daemon)
+        }
+
+        fn park(&self, seen: u64) -> Parked {
+            let waiting = self.bell.atomic::<AtomicU32>(0);
+            let head = self.mapped.atomic::<AtomicU64>(HEAD_AT);
+            match sleep_on(&Kernel, waiting, head, seen) {
+                Waited::TimedOut if pidfd::exited(&self.daemon) => Parked::Gone,
+                Waited::TimedOut => Parked::TimedOut,
+                Waited::Woken | Waited::Changed | Waited::Interrupted => Parked::Woken,
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+mod stub {
+    use {
+        super::super::{
+            AttachError, Parked,
+            transport::{Spare, Transport, Width},
+        },
+        std::{io, path::Path},
+    };
+
+    enum Absent {}
+
+    pub struct SameBox(Absent);
+
+    impl SameBox {
+        pub(in crate::journal) fn open(_dir: &Path) -> Result<Self, AttachError> {
+            Err(AttachError::Io(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "the same-box ring is Linux only",
+            )))
+        }
+    }
+
+    impl Transport for SameBox {
+        fn load(&self, _at: usize, _width: Width) -> u64 {
+            match self.0 {}
+        }
+
+        fn copy(&self, _at: u64, _out: &mut Spare<'_>) -> io::Result<()> {
+            match self.0 {}
+        }
+
+        fn park(&self, _seen: u64) -> Parked {
+            match self.0 {}
+        }
+    }
+}

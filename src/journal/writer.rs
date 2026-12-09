@@ -1,0 +1,486 @@
+mod budget;
+mod place;
+
+use {
+    super::{
+        CLOSED, Journal,
+        draft::{Draft, FrameMut, Home, Marks, Room, Sealed},
+        header::Control,
+        large::{LargeBuf, LargePool},
+        record::{Cause, Ended, Kind, Lost, Meta, Payload},
+        segment::Segment,
+        share::Shared,
+        stats::PumpStats,
+    },
+    std::{
+        collections::VecDeque,
+        io,
+        path::Path,
+        ptr::NonNull,
+        sync::{
+            Arc,
+            atomic::{
+                self,
+                Ordering::{Release, SeqCst},
+            },
+        },
+    },
+};
+
+#[derive(Debug, Default, Clone, Copy)]
+pub struct SweepStats {
+    pub cells: u64,
+    pub rejected_cells: u64,
+}
+
+struct LiveSegment {
+    number: u64,
+    slot: u32,
+    records: u32,
+    last_large: u32,
+    reserved: u32,
+    back: usize,
+    large: usize,
+    last_horizon: u64,
+}
+
+impl LiveSegment {
+    #[inline(always)]
+    fn slot(&self) -> usize {
+        self.slot as usize
+    }
+
+    #[inline(always)]
+    fn stage(&mut self, segment: &Segment, body: Body) -> (Payload, usize) {
+        match body {
+            Body::Inline(payload) => (payload, 0),
+            Body::Large(held) => {
+                let word = segment.name(held.owner, held.at, held.start);
+                let payload = Payload::large(self.last_large, held.start, held.len, word);
+                self.last_large = self.records + 1;
+                (payload, held.class)
+            }
+        }
+    }
+}
+
+const LIVE_SEGMENT_BYTES: usize = 48;
+const DRAINING_BYTES: usize = 16;
+
+const _: () = assert!(size_of::<LiveSegment>() == LIVE_SEGMENT_BYTES);
+const _: () = assert!(size_of::<Draining>() == DRAINING_BYTES);
+
+struct Draining {
+    slot: u32,
+    last_large: u32,
+    large: usize,
+}
+
+#[derive(Clone, Copy, Default)]
+struct SlotDrafts {
+    open: u32,
+    epoch: u32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Slot {
+    Reserved,
+    Unreserved,
+}
+
+struct Held {
+    owner: NonNull<LargeBuf>,
+    start: u32,
+    len: u32,
+    class: usize,
+    at: Option<u64>,
+}
+
+enum Body {
+    Inline(Payload),
+    Large(Held),
+}
+
+struct Placed {
+    body: Body,
+    wire_len: usize,
+    slot: Slot,
+}
+
+struct Geometry {
+    record_bytes: usize,
+    capacity: u64,
+    segment_bytes: usize,
+}
+
+pub struct Writer<M: Meta> {
+    journal: Arc<Journal<M>>,
+    control: Control,
+    geometry: Geometry,
+    older: VecDeque<LiveSegment>,
+    open: Option<LiveSegment>,
+    draining: Vec<Draining>,
+    free: Vec<usize>,
+    drafts: Vec<SlotDrafts>,
+    pub(super) large: LargePool,
+    scratch: Vec<u8>,
+    next_number: u64,
+    large_live: usize,
+    large_draining: usize,
+    unpublished: usize,
+    horizon: u64,
+    complete_from: u64,
+    floor_pending: bool,
+    stats: PumpStats,
+    closed: bool,
+    published: Option<Shared>,
+    #[cfg(test)]
+    relocations: u64,
+}
+
+impl<M: Meta> Writer<M> {
+    pub(super) fn new(journal: Arc<Journal<M>>) -> Self {
+        let pool = journal.layout.pool.len();
+        let geometry = Geometry {
+            record_bytes: journal.layout.record_bytes,
+            capacity: journal.layout.capacity(),
+            segment_bytes: journal.layout.segment_bytes,
+        };
+        let layout = &journal.layout;
+        let large = LargePool::new(Arc::clone(&layout.returns), layout.area.clone());
+        Self {
+            control: journal.control,
+            journal,
+            geometry,
+            older: VecDeque::new(),
+            open: None,
+            draining: Vec::new(),
+            free: (0..pool).rev().collect(),
+            drafts: vec![SlotDrafts::default(); pool],
+            large,
+            scratch: Vec::new(),
+            next_number: 0,
+            large_live: 0,
+            large_draining: 0,
+            unpublished: 0,
+            horizon: 0,
+            complete_from: 0,
+            floor_pending: true,
+            stats: PumpStats::default(),
+            closed: false,
+            published: None,
+            #[cfg(test)]
+            relocations: 0,
+        }
+    }
+
+    #[inline]
+    pub fn draft(&mut self, room: Room) -> Draft {
+        let bound = room.total();
+        let home = if room.is_large() {
+            Home::Large(self.draft_large(bound))
+        } else {
+            self.reserve(bound)
+        };
+        Draft {
+            home,
+            prefix_room: room.prefix as u32,
+            bound: bound as u32,
+            filled: 0,
+            marks: Marks::default(),
+        }
+    }
+
+    fn draft_large(&mut self, bound: usize) -> LargeBuf {
+        self.large.collect();
+        if !self.large.has_spare(bound) {
+            self.make_room(LargePool::class_of(bound));
+        }
+        self.large.take(bound)
+    }
+
+    #[inline]
+    pub fn write(&mut self, draft: &mut Draft, bytes: &[u8]) {
+        let start = (draft.prefix_room + draft.filled) as usize;
+        let end = start + bytes.len();
+        assert!(end <= draft.bound as usize, "a chunk exceeds its draft");
+        match &mut draft.home {
+            Home::Large(buf) => buf.bytes_mut()[start..end].copy_from_slice(bytes),
+            Home::Arena {
+                slot,
+                epoch,
+                start: at,
+            } if self.is_current(*slot, *epoch) => {
+                // SAFETY: the draft is open and current, so its range is unreferenced by any record and its segment cannot be recycled
+                let region = unsafe {
+                    self.segment(*slot)
+                        .arena_mut(*at as usize + start, bytes.len())
+                };
+                region.copy_from_slice(bytes);
+            }
+            Home::Arena { .. } => {}
+        }
+        draft.filled += bytes.len() as u32;
+    }
+
+    #[inline]
+    pub fn frame<'a>(&'a mut self, draft: &'a mut Draft) -> FrameMut<'a> {
+        let Draft {
+            home,
+            marks,
+            prefix_room,
+            bound,
+            filled,
+        } = draft;
+        *marks = Marks::default();
+        let bound = *bound as usize;
+        let region = match home {
+            Home::Large(buf) => &mut buf.bytes_mut()[..bound],
+            Home::Arena { slot, epoch, start } if self.is_current(*slot, *epoch) => {
+                // SAFETY: the draft is open and current, so its range is unreferenced by any record and its segment cannot be recycled
+                unsafe { self.segment(*slot).arena_mut(*start as usize, bound) }
+            }
+            Home::Arena { .. } => {
+                self.scratch.resize(bound, 0);
+                &mut self.scratch[..]
+            }
+        };
+        FrameMut::new(region, marks, *prefix_room as usize, *filled as usize)
+    }
+
+    pub fn wire<'a>(&'a self, sealed: &'a Sealed<M>) -> &'a [u8] {
+        let draft = &sealed.draft;
+        let (start, len) = (draft.wire_start(), draft.wire_len());
+        match &draft.home {
+            Home::Large(buf) => &buf.bytes()[start..start + len],
+            Home::Arena {
+                slot,
+                epoch,
+                start: at,
+            } if self.is_current(*slot, *epoch) => {
+                // SAFETY: the draft is open and current: only this thread writes it and its segment cannot be recycled
+                unsafe { self.segment(*slot).inline(*at as usize + start, len) }
+            }
+            Home::Arena { .. } => &[],
+        }
+    }
+
+    pub fn discard(&mut self, draft: Draft) {
+        let bound = draft.bound as usize;
+        match draft.home {
+            Home::Large(buf) => self.large.give_back(buf),
+            Home::Arena { slot, epoch, start } if self.is_current(slot, epoch) => {
+                self.drafts[slot as usize].open -= 1;
+                if let Some(open) = self.open.as_mut().filter(|open| open.slot == slot) {
+                    open.reserved -= 1;
+                    if open.back == start as usize {
+                        open.back += bound;
+                    }
+                }
+            }
+            Home::Arena { .. } => {}
+        }
+    }
+
+    pub fn put(&mut self, wire: &[u8], meta: M, position: u64) {
+        let mut draft = self.draft(Room {
+            prefix: 0,
+            data: wire.len(),
+            suffix: 0,
+        });
+        self.write(&mut draft, wire);
+        self.commit(Sealed::new(draft, meta, position));
+    }
+
+    #[inline]
+    pub fn commit(&mut self, sealed: Sealed<M>) {
+        let Sealed {
+            draft,
+            meta,
+            position,
+        } = sealed;
+        if let Home::Arena { slot, epoch, start } = draft.home
+            && let Some(offset) = self.take_open_draft(slot, epoch, start, &draft)
+        {
+            let wire_len = draft.wire_len();
+            let payload = Payload::inline(offset as u32, wire_len as u32);
+            return self.commit_placed(
+                meta,
+                position,
+                wire_len,
+                Body::Inline(payload),
+                Slot::Reserved,
+            );
+        }
+        let Some(placed) = self.place(draft) else {
+            self.gap(Cause::Abandoned, Lost::Unknown);
+            return;
+        };
+        self.commit_placed(meta, position, placed.wire_len, placed.body, placed.slot);
+    }
+
+    #[inline(always)]
+    fn take_open_draft(
+        &mut self,
+        slot: u32,
+        epoch: u32,
+        start: u32,
+        draft: &Draft,
+    ) -> Option<usize> {
+        let open = self.open.as_mut().filter(|open| open.slot == slot)?;
+        let tracked = &mut self.drafts[slot as usize];
+        (tracked.epoch == epoch).then(|| {
+            tracked.open -= 1;
+            open.reserved -= 1;
+            start as usize + draft.wire_start()
+        })
+    }
+
+    #[inline(always)]
+    fn commit_placed(&mut self, meta: M, position: u64, wire_len: usize, body: Body, slot: Slot) {
+        self.horizon = self.horizon.max(position);
+        self.stats.appended += 1;
+        self.stats.bytes += wire_len as u64;
+        if self.floor_pending {
+            self.floor_pending = false;
+            self.raise_complete_from(self.horizon + 1);
+        }
+        self.append(Kind::Event(meta), position, body, slot);
+    }
+
+    pub fn gap(&mut self, cause: Cause, lost: Lost) {
+        self.count_gap(cause);
+        let resume = match (cause.starts_a_generation(), lost) {
+            (true, _) => self.start_generation(),
+            (false, Lost::AtMost(bound)) => {
+                let resume = self.horizon.max(bound).saturating_add(1);
+                self.raise_complete_from(resume);
+                resume
+            }
+            (false, Lost::Unknown) => {
+                self.floor_pending = true;
+                self.horizon + 1
+            }
+        };
+        self.append(
+            Kind::Gap { cause, resume },
+            0,
+            Body::Inline(Payload::NONE),
+            Slot::Unreserved,
+        );
+        if cause.starts_a_generation() {
+            self.horizon = resume;
+        }
+    }
+
+    // records of the new generation are placed at or above `resume` whatever their positions, so a replay from it starts right after the gap
+    fn start_generation(&mut self) -> u64 {
+        let resume = self.horizon + 1;
+        self.raise_complete_from(resume);
+        if self.stats.appended > 0 {
+            self.floor_pending = false;
+        }
+        resume
+    }
+
+    pub fn end_sweep(&mut self, sweep: SweepStats) {
+        if self.unpublished > 0 {
+            self.publish();
+        }
+        self.large.collect();
+        while self.over_budget(0) && self.large.release_largest() {}
+        self.stats.sweeps += 1;
+        self.stats.cells = sweep.cells;
+        self.stats.rejected_cells = sweep.rejected_cells;
+        self.publish_stats();
+    }
+
+    pub(super) fn share_at(&mut self, dir: &Path) -> io::Result<()> {
+        self.published = Some(Shared::start(dir, &self.journal)?);
+        Ok(())
+    }
+
+    pub fn close(mut self, ended: Ended) {
+        self.finish(ended);
+    }
+
+    pub fn stats(&self) -> PumpStats {
+        PumpStats {
+            retained: self.retained() as u64,
+            horizon: self.horizon,
+            ..self.stats
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn relocations(&self) -> u64 {
+        self.relocations
+    }
+
+    fn segment(&self, slot: u32) -> &Segment {
+        &self.journal.layout.pool[slot as usize]
+    }
+
+    fn is_current(&self, slot: u32, epoch: u32) -> bool {
+        self.drafts[slot as usize].epoch == epoch
+    }
+
+    fn finish(&mut self, ended: Ended) {
+        if self.closed {
+            return;
+        }
+        self.closed = true;
+        self.seal_open();
+        self.control.set_ended(ended);
+        self.store_head(self.next_seq() | CLOSED);
+        self.journal.wake_all();
+        self.publish_stats();
+        self.published = None;
+    }
+
+    fn count_gap(&mut self, cause: Cause) {
+        self.stats.gaps[cause.index()] += 1;
+        self.stats.lost_events = self.stats.lost_events.saturating_add(cause.events());
+    }
+
+    fn raise_complete_from(&mut self, floor: u64) {
+        if floor > self.complete_from {
+            self.complete_from = floor;
+            self.control.complete_from.store(floor, Release);
+        }
+    }
+
+    fn next_seq(&self) -> u64 {
+        self.open.as_ref().map_or(0, |open| {
+            (open.number << self.journal.layout.shift) | u64::from(open.records)
+        })
+    }
+
+    #[inline(never)]
+    fn publish(&mut self) {
+        self.store_head(self.next_seq());
+    }
+
+    fn store_head(&mut self, word: u64) {
+        self.control.head.store(word, Release);
+        atomic::fence(SeqCst);
+        self.journal.wake_parked();
+        self.journal.ring_bell(word);
+        self.unpublished = 0;
+    }
+
+    fn publish_stats(&mut self) {
+        self.stats.retained = self.retained() as u64;
+        self.stats.horizon = self.horizon;
+        self.journal.stats.store(&self.stats);
+    }
+}
+
+impl<M: Meta> Drop for Writer<M> {
+    fn drop(&mut self) {
+        self.finish(Ended::Shutdown);
+    }
+}
+
+#[cfg(test)]
+mod tests;
