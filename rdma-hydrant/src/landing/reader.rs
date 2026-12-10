@@ -13,6 +13,8 @@ use {
 };
 
 pub(super) const EMPTY_POLLS_PER_LIVENESS_CHECK: u32 = 1 << 16;
+const CLEARED_PER_IDLE: u64 = 4096;
+const UNCLEARED_SHARE: u64 = 4;
 pub(super) const STEPS_PER_NEXT: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,7 +30,7 @@ pub struct LandingReader<M: Plain, L: Liveness> {
     largest_frame: usize,
     seq: u64,
     position: u64,
-    released: u64,
+    cleared: u64,
     held: Option<Held<M>>,
     finished: Option<Finish>,
     liveness: L,
@@ -44,7 +46,7 @@ impl<M: Plain, L: Liveness> LandingReader<M, L> {
             largest_frame: shape.largest_frame(),
             seq: 0,
             position: 0,
-            released: 0,
+            cleared: 0,
             held: None,
             finished: None,
             liveness,
@@ -74,19 +76,27 @@ impl<M: Plain, L: Liveness> LandingReader<M, L> {
 
     fn release(&mut self) {
         self.held = None;
-        if self.released != self.position {
-            self.clear_consumed_heads();
-            self.released = self.position;
-            self.region.store_consumed(self.position);
+        let capacity = self.capacity() as u64;
+        if self.position - self.cleared > capacity / UNCLEARED_SHARE {
+            self.clear_through(self.position);
         }
     }
 
-    fn clear_consumed_heads(&self) {
+    fn clear_while_idle(&mut self) {
+        self.clear_through(self.position.min(self.cleared + CLEARED_PER_IDLE));
+    }
+
+    fn clear_through(&mut self, through: u64) {
+        if through == self.cleared {
+            return;
+        }
         let capacity = self.capacity() as u64;
-        let from = self.released.max(self.position.saturating_sub(capacity));
-        for at in (from..self.position).step_by(LINE) {
+        let from = self.cleared.max(through.saturating_sub(capacity));
+        for at in (from..through).step_by(LINE) {
             self.region.clear((at % capacity) as usize);
         }
+        self.cleared = through;
+        self.region.store_consumed(through);
     }
 
     fn landed(&self) -> Landed {
@@ -220,6 +230,7 @@ impl<M: Plain, L: Liveness> LandingReader<M, L> {
     }
 
     fn idle(&mut self) -> Next<'_, M> {
+        self.clear_while_idle();
         self.empty_polls += 1;
         if self.empty_polls < EMPTY_POLLS_PER_LIVENESS_CHECK {
             return Next::Idle;
@@ -308,6 +319,9 @@ impl<M: Plain, L: Liveness> Source<M> for LandingReader<M, L> {
         while started.elapsed() < PARK_FOR {
             if self.region.word(self.offset() + SEAL_AT) == self.key.seal(self.seq) {
                 return Parked::Woken;
+            }
+            if self.held.is_none() {
+                self.clear_while_idle();
             }
             std::hint::spin_loop();
         }

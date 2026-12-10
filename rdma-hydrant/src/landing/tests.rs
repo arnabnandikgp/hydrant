@@ -629,7 +629,7 @@ fn a_large_event_torn_at_any_chunk_is_stepped_over_by_readers_before_inside_and_
 }
 
 #[test]
-fn the_consumed_count_moves_only_when_the_next_frame_is_asked_for() {
+fn the_consumed_count_moves_once_the_reader_finds_nothing_new() {
     let mut rig = Rig::new(small(), Landing::Whole, 1);
     rig.push(Item::event(1, TINY));
     rig.push(Item::event(2, SMALL_PAYLOAD));
@@ -640,9 +640,25 @@ fn the_consumed_count_moves_only_when_the_next_frame_is_asked_for() {
     assert!(matches!(rig.reader(0).next(), Next::Event(_)));
     assert_eq!(rig.consumed(0), 0);
     assert!(matches!(rig.reader(0).next(), Next::Event(_)));
-    assert_eq!(rig.consumed(0), first);
+    assert_eq!(rig.consumed(0), 0);
     assert!(matches!(rig.reader(0).next(), Next::Idle));
     assert_eq!(rig.consumed(0), first + second);
+}
+
+#[test]
+fn a_reader_that_never_idles_frees_its_ring_once_a_quarter_is_uncleared() {
+    let mut rig = Rig::new(small(), Landing::Whole, 1);
+    rig.push(Item::event(1, SMALL_PAYLOAD));
+    rig.push(Item::event(2, SMALL_PAYLOAD));
+    rig.turn();
+    rig.turn();
+    let first = (LINE + frame_bytes(event_body::<u64>(SMALL_PAYLOAD))) as u64;
+    assert!(first > (SMALL_RING / 4) as u64);
+
+    assert!(matches!(rig.reader(0).next(), Next::Event(_)));
+    assert_eq!(rig.consumed(0), 0);
+    assert!(matches!(rig.reader(0).next(), Next::Event(_)));
+    assert_eq!(rig.consumed(0), first);
 }
 
 #[test]
@@ -755,11 +771,10 @@ fn a_ring_of_jumps_returns_idle_after_a_bounded_number_of_steps() {
     }
 
     assert!(matches!(rig.reader(0).next(), Next::Idle));
-    assert!(matches!(rig.reader(0).next(), Next::Idle));
     assert_eq!(
         rig.consumed(0),
         (STEPS_PER_NEXT * LINE) as u64,
-        "the second call released the steps of the first"
+        "the first call stepped over a bounded number of jumps"
     );
 }
 
