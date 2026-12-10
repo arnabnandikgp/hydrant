@@ -63,8 +63,7 @@ fn every_single_event_size_arrives_whole_with_its_fields_and_only_once() {
         let mut out = Vec::new();
         assert_eq!(rig.reader.copy_into(0..len, &mut out), Copied::Whole);
         assert_eq!(out, pattern(meta as u64, len));
-        assert_eq!(rig.reader.lend(0..len), Some(&out[..]));
-        assert_eq!(rig.reader.lend(0..len + 1), None);
+        assert_eq!(rig.reader.lend(0..len), None);
         let mut part = vec![0; len / 2];
         assert_eq!(
             rig.reader.copy(len / 2..len / 2 * 2, &mut part),

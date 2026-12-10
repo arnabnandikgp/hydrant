@@ -3,7 +3,8 @@ use {
         Key, Liveness, PARK_FOR, Shape,
         frame::{
             CAUSE_AT, CauseWords, EVENTS_AT, FINISH_AT, Finish, HEADER_AT, HORIZON_AT, Header,
-            Kind, LANE_AT, META_AT, POSITION_AT, RESUME_AT, SEAL_AT, SEQ_AT, WORD, event_body,
+            Kind, LANE_AT, LINE, META_AT, POSITION_AT, RESUME_AT, SEAL_AT, SEQ_AT, WORD,
+            event_body,
         },
         region::Region,
     },
@@ -12,6 +13,7 @@ use {
 };
 
 pub(super) const EMPTY_POLLS_PER_LIVENESS_CHECK: u32 = 1 << 16;
+pub(super) const STEPS_PER_NEXT: usize = 64;
 
 pub struct LandingReader<M: Plain, L: Liveness> {
     region: Region,
@@ -61,8 +63,17 @@ impl<M: Plain, L: Liveness> LandingReader<M, L> {
     fn release(&mut self) {
         self.held = None;
         if self.released != self.position {
+            self.clear_consumed_heads();
             self.released = self.position;
             self.region.store_consumed(self.position);
+        }
+    }
+
+    fn clear_consumed_heads(&self) {
+        let capacity = self.capacity() as u64;
+        let from = self.released.max(self.position.saturating_sub(capacity));
+        for at in (from..self.position).step_by(LINE) {
+            self.region.clear((at % capacity) as usize);
         }
     }
 
@@ -84,9 +95,10 @@ impl<M: Plain, L: Liveness> LandingReader<M, L> {
 
     fn sealed(&self, at: usize, seen: Header) -> Landed {
         let header = Header::of(self.region.word(at + HEADER_AT));
-        let kind = header
-            .kind
-            .filter(|kind| header == seen && kind.fits::<M>(header.body));
+        if header != seen {
+            return Landed::Pending;
+        }
+        let kind = header.kind.filter(|kind| kind.fits::<M>(header.body));
         let frame = |carries| {
             Landed::Sealed(Frame {
                 carries,
@@ -205,9 +217,9 @@ impl<M: Plain, L: Liveness> Source<M> for LandingReader<M, L> {
         if let Some(finish) = self.finished {
             return finish.next();
         }
-        loop {
+        for _ in 0..STEPS_PER_NEXT {
             match self.landed() {
-                Landed::Pending => return self.idle(),
+                Landed::Pending => break,
                 Landed::Malformed => return self.end(Finish::Gone),
                 Landed::Wrap => self.wrap(),
                 Landed::Skip(bytes) => self.skip(bytes),
@@ -217,6 +229,7 @@ impl<M: Plain, L: Liveness> Source<M> for LandingReader<M, L> {
                 }
             }
         }
+        self.idle()
     }
 
     fn copy(&mut self, range: Range<usize>, out: &mut [u8]) -> Copied {
@@ -237,11 +250,6 @@ impl<M: Plain, L: Liveness> Source<M> for LandingReader<M, L> {
             }
             None => Copied::Refused,
         }
-    }
-
-    fn lend(&self, range: Range<usize>) -> Option<&[u8]> {
-        let at = self.reach(&range)?;
-        Some(self.region.bytes(at, range.len()))
     }
 
     fn park(&mut self) -> Parked {

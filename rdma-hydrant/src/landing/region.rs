@@ -7,7 +7,7 @@ use {
         ptr::{self, NonNull},
         sync::atomic::{
             AtomicU64,
-            Ordering::{Acquire, Release},
+            Ordering::{Acquire, Relaxed, Release},
         },
     },
 };
@@ -59,10 +59,11 @@ impl Region {
     }
 
     pub(super) fn word(&self, at: usize) -> u64 {
-        assert!(at.is_multiple_of(WORD) && at + WORD <= self.capacity);
-        // SAFETY: the word is aligned and inside the ring, and the remote writer only ever writes it whole or not yet
-        let word = unsafe { &*self.ring_at().add(at).as_ptr().cast::<AtomicU64>() };
-        u64::from_le(word.load(Acquire))
+        u64::from_le(self.atomic(at).load(Acquire))
+    }
+
+    pub(super) fn clear(&self, at: usize) {
+        self.atomic(at).store(0, Relaxed);
     }
 
     pub(super) fn copy(&self, at: usize, out: &mut [u8]) {
@@ -71,12 +72,6 @@ impl Region {
         unsafe {
             ptr::copy_nonoverlapping(self.ring_at().add(at).as_ptr(), out.as_mut_ptr(), out.len())
         };
-    }
-
-    pub(super) fn bytes(&self, at: usize, len: usize) -> &[u8] {
-        assert!(at + len <= self.capacity);
-        // SAFETY: the range is inside the ring and sealed, and the slice stays sound only while the exporter, a trusted peer, keeps its side of the flow control and leaves it alone until `next`, which needs `&mut self`, moves the consumed count
-        unsafe { std::slice::from_raw_parts(self.ring_at().add(at).as_ptr(), len) }
     }
 
     pub(super) fn copy_into(&self, at: usize, len: usize, out: &mut Vec<u8>) {
@@ -102,6 +97,12 @@ impl Region {
         assert!(at + size_of::<T>() <= self.capacity);
         // SAFETY: the range is inside the ring and sealed, and `Plain` makes any bytes a valid `T`
         unsafe { ptr::read_unaligned(self.ring_at().add(at).as_ptr().cast::<T>()) }
+    }
+
+    fn atomic(&self, at: usize) -> &AtomicU64 {
+        assert!(at.is_multiple_of(WORD) && at + WORD <= self.capacity);
+        // SAFETY: the word is aligned and inside the ring, and the remote writer only ever writes it whole or not yet
+        unsafe { &*self.ring_at().add(at).as_ptr().cast::<AtomicU64>() }
     }
 
     fn consumed(&self) -> &AtomicU64 {

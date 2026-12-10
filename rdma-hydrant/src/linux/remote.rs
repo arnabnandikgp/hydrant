@@ -86,10 +86,6 @@ impl<M: Schema> Source<M> for Remote<M> {
         self.reader.copy_into(range, out)
     }
 
-    fn lend(&self, range: Range<usize>) -> Option<&[u8]> {
-        self.reader.lend(range)
-    }
-
     fn park(&mut self) -> Parked {
         self.reader.park()
     }
