@@ -1,26 +1,31 @@
 use {
     super::{
-        ffi::{self, IbvContext, IbvCq, IbvDevice, IbvMr, IbvPd, IbvQp},
+        ffi::{self, IbvContext, IbvCq, IbvDevice, IbvMr, IbvPd, IbvQp, IbvWc},
         handshake::Endpoint,
         port::Port,
     },
-    crate::landing::random_word,
+    crate::landing::{LINE, Posted, random_word},
     std::{
         ffi::{CStr, c_int},
         io,
         ops::{Deref, DerefMut, RangeInclusive},
         ptr::{self, NonNull},
         slice,
-        sync::Arc,
+        sync::{
+            Arc,
+            atomic::{AtomicU32, Ordering::Relaxed},
+        },
         time::Duration,
     },
 };
 
-pub(super) const SEND_DEPTH: u32 = 8;
-const COMPLETION_DEPTH: c_int = 2 * SEND_DEPTH as c_int;
+const SEND_DEPTH: u32 = 8;
+const BLOCK_ENTRIES: c_int = 1024;
 const RECEIVE_DEPTH: u32 = 1;
+const INLINE_BYTES: u32 = LINE as u32;
 const SCATTER: u32 = 1;
 const NO_COMPLETION_VECTOR: c_int = 0;
+const NO_LKEY: u32 = 0;
 const DEFAULT_PKEY: u16 = 0;
 const GLOBAL: u8 = 1;
 const HOP_LIMIT: u8 = 64;
@@ -35,7 +40,7 @@ const PSN_MASK: u32 = (1 << 24) - 1;
 #[derive(Clone, Copy)]
 pub(super) enum Access {
     Staging,
-    Scratch,
+    Words,
     Control,
     Ring,
 }
@@ -44,7 +49,7 @@ impl Access {
     fn flags(self) -> c_int {
         match self {
             Self::Staging => ffi::ACCESS_NONE,
-            Self::Scratch => ffi::ACCESS_LOCAL_WRITE,
+            Self::Words => ffi::ACCESS_LOCAL_WRITE,
             Self::Control => ffi::ACCESS_REMOTE_READ,
             Self::Ring => ffi::ACCESS_LOCAL_WRITE | ffi::ACCESS_REMOTE_WRITE,
         }
@@ -108,7 +113,6 @@ pub(super) struct Transfer {
 
 pub(super) struct Domain {
     pd: NonNull<IbvPd>,
-    mtu: u32,
     context: Context,
 }
 
@@ -118,13 +122,16 @@ unsafe impl Send for Domain {}
 unsafe impl Sync for Domain {}
 
 impl Domain {
-    pub(super) fn open(port: &Port) -> io::Result<Arc<Self>> {
-        let context = Context::open(&port.device)?;
-        let mtu = context.active_mtu(port.number)?;
+    pub(super) fn open(device: &str) -> io::Result<Arc<Self>> {
+        let context = Context::open(device)?;
         // SAFETY: the context is open for the life of the call
         let pd = unsafe { ffi::ibv_alloc_pd(context.0.as_ptr()) };
         let pd = NonNull::new(pd).ok_or_else(io::Error::last_os_error)?;
-        Ok(Arc::new(Self { pd, mtu, context }))
+        Ok(Arc::new(Self { pd, context }))
+    }
+
+    pub(super) fn mtu(&self, port: u8) -> io::Result<u32> {
+        self.context.active_mtu(port)
     }
 
     pub(super) fn register(
@@ -138,24 +145,7 @@ impl Domain {
             unsafe { ffi::ibv_reg_mr(self.pd.as_ptr(), at.as_ptr().cast(), len, access.flags()) };
         Ok(Region {
             mr: NonNull::new(mr).ok_or_else(io::Error::last_os_error)?,
-            _domain: Arc::clone(self),
-        })
-    }
-
-    fn completions(self: &Arc<Self>) -> io::Result<Completions> {
-        // SAFETY: the context is open for the life of `self`, and no channel or user context is attached
-        let cq = unsafe {
-            ffi::ibv_create_cq(
-                self.context.0.as_ptr(),
-                COMPLETION_DEPTH,
-                ptr::null_mut(),
-                ptr::null_mut(),
-                NO_COMPLETION_VECTOR,
-            )
-        };
-        Ok(Completions {
-            cq: NonNull::new(cq).ok_or_else(io::Error::last_os_error)?,
-            _domain: Arc::clone(self),
+            domain: Arc::clone(self),
         })
     }
 }
@@ -242,7 +232,7 @@ impl Drop for Devices {
 
 pub(super) struct Region {
     mr: NonNull<IbvMr>,
-    _domain: Arc<Domain>,
+    domain: Arc<Domain>,
 }
 
 // SAFETY: a memory region is a handle libibverbs lets any thread use or deregister
@@ -258,6 +248,10 @@ impl Region {
         // SAFETY: as above
         unsafe { self.mr.as_ref() }.rkey
     }
+
+    pub(super) fn domain(&self) -> &Arc<Domain> {
+        &self.domain
+    }
 }
 
 impl Drop for Region {
@@ -267,60 +261,16 @@ impl Drop for Region {
     }
 }
 
-pub(super) struct Registered {
-    region: Region,
-    memory: Anonymous,
-}
-
-impl Registered {
-    pub(super) fn map(domain: &Arc<Domain>, len: usize, access: Access) -> io::Result<Self> {
-        let memory = Anonymous::map(len)?;
-        Ok(Self {
-            region: domain.register(memory.base, memory.len, access)?,
-            memory,
-        })
-    }
-
-    pub(super) fn lkey(&self) -> u32 {
-        self.region.lkey()
-    }
-
-    pub(super) fn address(&self, offset: usize) -> u64 {
-        assert!(offset <= self.memory.len);
-        self.memory.base.as_ptr() as u64 + offset as u64
-    }
-
-    pub(super) fn base(&self) -> NonNull<u8> {
-        self.memory.base
-    }
-}
-
-impl Deref for Registered {
-    type Target = [u8];
-
-    fn deref(&self) -> &[u8] {
-        // SAFETY: the mapping holds `len` initialised bytes for the life of `self`, and the NIC only reads the parts a caller handed it
-        unsafe { slice::from_raw_parts(self.memory.base.as_ptr(), self.memory.len) }
-    }
-}
-
-impl DerefMut for Registered {
-    fn deref_mut(&mut self) -> &mut [u8] {
-        // SAFETY: as in `deref`, and the caller writes only bytes no posted request still reads
-        unsafe { slice::from_raw_parts_mut(self.memory.base.as_ptr(), self.memory.len) }
-    }
-}
-
-struct Anonymous {
+pub(super) struct Mapped {
     base: NonNull<u8>,
     len: usize,
 }
 
 // SAFETY: the mapping is private memory of this process, unmapped once by its owner
-unsafe impl Send for Anonymous {}
+unsafe impl Send for Mapped {}
 
-impl Anonymous {
-    fn map(len: usize) -> io::Result<Self> {
+impl Mapped {
+    pub(super) fn map(len: usize) -> io::Result<Self> {
         // SAFETY: a fresh private anonymous mapping that aliases nothing
         let mapped = unsafe {
             libc::mmap(
@@ -340,25 +290,92 @@ impl Anonymous {
             len,
         })
     }
+
+    pub(super) fn register(&self, domain: &Arc<Domain>, access: Access) -> io::Result<Region> {
+        domain.register(self.base, self.len, access)
+    }
+
+    pub(super) fn address(&self, offset: usize) -> u64 {
+        assert!(offset <= self.len);
+        self.base.as_ptr() as u64 + offset as u64
+    }
+
+    pub(super) fn base(&self) -> NonNull<u8> {
+        self.base
+    }
 }
 
-impl Drop for Anonymous {
+impl Deref for Mapped {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        // SAFETY: the mapping holds `len` initialised bytes for the life of `self`, and the NIC only reads the parts a caller handed it
+        unsafe { slice::from_raw_parts(self.base.as_ptr(), self.len) }
+    }
+}
+
+impl DerefMut for Mapped {
+    fn deref_mut(&mut self) -> &mut [u8] {
+        // SAFETY: as in `deref`, and the caller writes only bytes no posted request still reads
+        unsafe { slice::from_raw_parts_mut(self.base.as_ptr(), self.len) }
+    }
+}
+
+impl Drop for Mapped {
     fn drop(&mut self) {
-        // SAFETY: `base` and `len` describe the mapping made in `map`, and its region was deregistered before
+        // SAFETY: `base` and `len` describe the mapping made in `map`; a region still registered on it keeps its pages pinned until it is deregistered
         unsafe { libc::munmap(self.base.as_ptr().cast(), self.len) };
     }
 }
 
-struct Completions {
+pub(super) struct Block {
     cq: NonNull<IbvCq>,
-    _domain: Arc<Domain>,
+    room: AtomicU32,
+    device: usize,
+    domain: Arc<Domain>,
 }
 
-// SAFETY: a completion queue is a handle libibverbs lets any thread use, and only the owner of its queue pair polls it
-unsafe impl Send for Completions {}
+// SAFETY: a completion queue is a handle libibverbs lets any thread use; one thread polls it while others attach or destroy queue pairs on it
+unsafe impl Send for Block {}
+// SAFETY: as above, and the room is an atomic
+unsafe impl Sync for Block {}
 
-impl Completions {
-    fn poll(&self, into: &mut [ffi::IbvWc]) -> io::Result<usize> {
+impl Block {
+    pub(super) fn open(domain: &Arc<Domain>, device: usize) -> io::Result<Arc<Self>> {
+        // SAFETY: the context is open for the life of `domain`, and no channel or user context is attached
+        let cq = unsafe {
+            ffi::ibv_create_cq(
+                domain.context.0.as_ptr(),
+                BLOCK_ENTRIES,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                NO_COMPLETION_VECTOR,
+            )
+        };
+        let cq = NonNull::new(cq).ok_or_else(io::Error::last_os_error)?;
+        // SAFETY: the queue was just created and its size is filled in
+        let entries = u32::try_from(unsafe { cq.as_ref() }.cqe).unwrap_or_default();
+        Ok(Arc::new(Self {
+            cq,
+            room: AtomicU32::new(entries),
+            device,
+            domain: Arc::clone(domain),
+        }))
+    }
+
+    pub(super) fn device(&self) -> usize {
+        self.device
+    }
+
+    pub(super) fn room(&self) -> u32 {
+        self.room.load(Relaxed)
+    }
+
+    pub(super) fn domain(&self) -> &Arc<Domain> {
+        &self.domain
+    }
+
+    pub(super) fn poll(&self, into: &mut [IbvWc]) -> io::Result<usize> {
         let cq = self.cq.as_ptr();
         // SAFETY: the queue is alive, and its context's operations table is filled in by the provider
         let poll = unsafe { (*(*cq).context).ops.poll_cq }
@@ -368,11 +385,21 @@ impl Completions {
         let polled = unsafe { poll(cq, room, into.as_mut_ptr()) };
         usize::try_from(polled).map_err(|_| io::Error::other("the completion queue failed"))
     }
+
+    fn take(&self, entries: u32) -> bool {
+        self.room
+            .try_update(Relaxed, Relaxed, |room| room.checked_sub(entries))
+            .is_ok()
+    }
+
+    fn give(&self, entries: u32) {
+        self.room.fetch_add(entries, Relaxed);
+    }
 }
 
-impl Drop for Completions {
+impl Drop for Block {
     fn drop(&mut self) {
-        // SAFETY: the queue pair attached to it was destroyed before
+        // SAFETY: every queue pair attached to it holds the block, so all were destroyed before
         unsafe { ffi::ibv_destroy_cq(self.cq.as_ptr()) };
     }
 }
@@ -381,16 +408,16 @@ pub(super) struct QueuePair {
     qp: NonNull<IbvQp>,
     psn: u32,
     mtu: u32,
-    completions: Completions,
+    entries: u32,
+    block: Arc<Block>,
 }
 
 // SAFETY: a queue pair is a handle libibverbs lets any thread use; its owner posts and polls from one thread at a time
 unsafe impl Send for QueuePair {}
 
 impl QueuePair {
-    pub(super) fn create(domain: &Arc<Domain>) -> io::Result<Self> {
-        let completions = domain.completions()?;
-        let cq = completions.cq.as_ptr();
+    pub(super) fn create(block: &Arc<Block>, mtu: u32) -> io::Result<Option<Self>> {
+        let cq = block.cq.as_ptr();
         let mut attributes = ffi::IbvQpInitAttr {
             qp_context: ptr::null_mut(),
             send_cq: cq,
@@ -401,19 +428,46 @@ impl QueuePair {
                 max_recv_wr: RECEIVE_DEPTH,
                 max_send_sge: SCATTER,
                 max_recv_sge: SCATTER,
-                max_inline_data: 0,
+                max_inline_data: INLINE_BYTES,
             },
             qp_type: ffi::QPT_RC,
             sq_sig_all: 0,
         };
         // SAFETY: the protection domain and the completion queue are alive, and the attributes are fully initialised
-        let qp = unsafe { ffi::ibv_create_qp(domain.pd.as_ptr(), &mut attributes) };
-        Ok(Self {
-            qp: NonNull::new(qp).ok_or_else(io::Error::last_os_error)?,
+        let qp = unsafe { ffi::ibv_create_qp(block.domain.pd.as_ptr(), &mut attributes) };
+        let qp = NonNull::new(qp).ok_or_else(io::Error::last_os_error)?;
+        let cap = &attributes.cap;
+        let entries = cap.max_send_wr + cap.max_recv_wr;
+        if cap.max_inline_data < INLINE_BYTES {
+            Self::destroy(qp);
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "the NIC cannot send a line inline",
+            ));
+        }
+        if !block.take(entries) {
+            Self::destroy(qp);
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            qp,
             psn: Self::starting_psn(),
-            mtu: domain.mtu,
-            completions,
-        })
+            mtu,
+            entries,
+            block: Arc::clone(block),
+        }))
+    }
+
+    pub(super) fn device(&self) -> usize {
+        self.block.device
+    }
+
+    pub(super) fn block(&self) -> &Arc<Block> {
+        &self.block
+    }
+
+    pub(super) fn entries(&self) -> u32 {
+        self.entries
     }
 
     pub(super) fn endpoint(&self, port: &Port) -> Endpoint {
@@ -438,7 +492,7 @@ impl QueuePair {
         self.modify(self.ready_to_send(timeout), Self::RTS_MASK)
     }
 
-    pub(super) fn post(&self, transfer: &Transfer) -> io::Result<()> {
+    pub(super) fn post(&self, transfer: &Transfer) -> io::Result<Posted> {
         let mut sge = ffi::IbvSge {
             addr: transfer.local,
             length: transfer.len,
@@ -454,8 +508,25 @@ impl QueuePair {
         ))
     }
 
-    pub(super) fn reap(&self, into: &mut [ffi::IbvWc]) -> io::Result<usize> {
-        self.completions.poll(into)
+    pub(super) fn post_line(
+        &self,
+        id: u64,
+        line: &[u8; LINE],
+        remote: u64,
+        rkey: u32,
+    ) -> io::Result<Posted> {
+        let mut sge = ffi::IbvSge {
+            addr: line.as_ptr() as u64,
+            length: INLINE_BYTES,
+            lkey: NO_LKEY,
+        };
+        let rdma = ffi::IbvRdma::new(remote, rkey);
+        self.post_one(&mut ffi::IbvSendWr::inline(
+            id,
+            ffi::WR_RDMA_WRITE,
+            &mut sge,
+            rdma,
+        ))
     }
 
     const INIT_MASK: c_int =
@@ -523,6 +594,11 @@ impl QueuePair {
         random_word() as u32 & PSN_MASK
     }
 
+    fn destroy(qp: NonNull<IbvQp>) {
+        // SAFETY: the queue pair is destroyed once, by its creator or its owner; that stops the NIC from touching the memory its requests named
+        unsafe { ffi::ibv_destroy_qp(qp.as_ptr()) };
+    }
+
     fn modify(&self, mut attributes: ffi::IbvQpAttr, mask: c_int) -> io::Result<()> {
         // SAFETY: the queue pair is alive and the attributes are fully initialised
         match unsafe { ffi::ibv_modify_qp(self.qp.as_ptr(), &mut attributes, mask) } {
@@ -531,15 +607,16 @@ impl QueuePair {
         }
     }
 
-    fn post_one(&self, request: &mut ffi::IbvSendWr) -> io::Result<()> {
+    fn post_one(&self, request: &mut ffi::IbvSendWr) -> io::Result<Posted> {
         let qp = self.qp.as_ptr();
         // SAFETY: the queue pair is alive, and its context's operations table is filled in by the provider
         let post = unsafe { (*(*qp).context).ops.post_send }
             .ok_or_else(|| io::Error::from(io::ErrorKind::Unsupported))?;
         let mut bad = ptr::null_mut();
-        // SAFETY: the provider copies the single request and its scatter entry during the call, and the caller keeps the memory they name registered until the completion is reaped
+        // SAFETY: the provider copies the single request, its scatter entry and any inline bytes during the call, and the caller keeps registered memory it names until the completion is reaped
         match unsafe { post(qp, request, &mut bad) } {
-            0 => Ok(()),
+            0 => Ok(Posted::Sent),
+            libc::ENOMEM => Ok(Posted::Full),
             error => Err(io::Error::from_raw_os_error(error)),
         }
     }
@@ -547,8 +624,8 @@ impl QueuePair {
 
 impl Drop for QueuePair {
     fn drop(&mut self) {
-        // SAFETY: the queue pair was created once; destroying it stops the NIC from touching the memory its requests named
-        unsafe { ffi::ibv_destroy_qp(self.qp.as_ptr()) };
+        Self::destroy(self.qp);
+        self.block.give(self.entries);
     }
 }
 

@@ -1,6 +1,6 @@
 use {
     super::{
-        Completion, Key, Reader, Shape, Wire,
+        Completion, Key, LINE, Posted, Reader, Shape, Wire,
         cursor::{Cursor, Observed, Pinned},
         frame::{
             BODY_AT, CAUSE_AT, CauseWords, EVENTS_AT, FINISH_AT, FINISH_BODY, Finish, GAP_BODY,
@@ -9,7 +9,7 @@ use {
         },
         stream::Stream,
     },
-    hydrant::journal::{Cause, Copied, Next, Parked, Plain, Source},
+    hydrant::journal::{Cause, Copied, Ended, Next, Parked, Plain, Source},
     std::{io, marker::PhantomData, ops::Range, ptr},
 };
 
@@ -24,16 +24,37 @@ pub enum Turned {
     Ended,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Tally {
+    pub events: u64,
+    pub bytes: u64,
+    pub lapped: u64,
+    pub dropped: u64,
+}
+
+impl Tally {
+    pub fn plus(self, other: Self) -> Self {
+        Self {
+            events: self.events + other.events,
+            bytes: self.bytes + other.bytes,
+            lapped: self.lapped + other.lapped,
+            dropped: self.dropped + other.dropped,
+        }
+    }
+}
+
 pub struct Fanout<M: Plain, S: Source<M>, W: Wire> {
     source: S,
-    wire: W,
+    wire: Counted<W>,
     stream: Stream<W::Slab>,
     readers: Vec<Slot<W::Peer>>,
+    attached: usize,
     largest_frame: usize,
     batch: usize,
     copying: Option<Copying>,
     rotation: usize,
     flow: Flow,
+    tally: Tally,
     meta: PhantomData<fn() -> M>,
 }
 
@@ -42,18 +63,20 @@ impl<M: Plain, S: Source<M>, W: Wire> Fanout<M, S, W> {
         Ok(Self {
             source,
             stream: Stream::new(wire.slab(shape.capacity())?, shape, key),
-            wire,
+            wire: Counted { wire, bytes: 0 },
             readers: Vec::new(),
+            attached: 0,
             largest_frame: shape.largest_frame(),
             batch: BATCH_BYTES.min(shape.capacity() / BATCHES_PER_STAGING),
             copying: None,
             rotation: 0,
             flow: Flow::Open,
+            tally: Tally::default(),
             meta: PhantomData,
         })
     }
 
-    pub fn adopt(&mut self, peer: W::Peer) -> Reader {
+    pub fn adopt(&mut self, peer: W::Peer) -> io::Result<Reader> {
         let slot = self
             .readers
             .iter()
@@ -66,8 +89,10 @@ impl<M: Plain, S: Source<M>, W: Wire> Fanout<M, S, W> {
             slot: slot as u32,
             generation: self.readers[slot].generation,
         };
+        self.wire.admit(reader, &peer, self.stream.slab())?;
         self.readers[slot].cursor = Some(Cursor::new(reader, peer, self.stream.entry()));
-        reader
+        self.attached += 1;
+        Ok(reader)
     }
 
     pub fn leave(&mut self, reader: Reader) {
@@ -77,7 +102,20 @@ impl<M: Plain, S: Source<M>, W: Wire> Fanout<M, S, W> {
     }
 
     pub fn readers(&self) -> usize {
-        self.cursors().count()
+        self.attached
+    }
+
+    pub fn tally(&self) -> Tally {
+        Tally {
+            bytes: self.wire.bytes,
+            ..self.tally
+        }
+    }
+
+    pub fn shut(&mut self) {
+        if self.flow == Flow::Open {
+            self.flow = Flow::Closing;
+        }
     }
 
     pub fn turn(&mut self) -> io::Result<Turned> {
@@ -105,10 +143,14 @@ impl<M: Plain, S: Source<M>, W: Wire> Fanout<M, S, W> {
                 Completion::Consumed { reader, consumed } => {
                     let observed = self.cursor(reader).map(|cursor| cursor.observe(consumed));
                     if observed == Some(Observed::Impossible) {
-                        self.drop_slot(reader.slot as usize);
+                        self.cut(reader.slot as usize);
                     }
                 }
-                Completion::Failed { reader } => self.leave(reader),
+                Completion::Failed { reader } => {
+                    if self.cursor(reader).is_some() {
+                        self.cut(reader.slot as usize);
+                    }
+                }
             }
         }
         Ok(())
@@ -117,6 +159,13 @@ impl<M: Plain, S: Source<M>, W: Wire> Fanout<M, S, W> {
     fn pull(&mut self) -> Turned {
         if self.copying.is_some() {
             self.copy_chunk();
+            return Turned::Moved;
+        }
+        if self.in_flight_below_room() {
+            return Turned::Idle;
+        }
+        if self.flow == Flow::Closing {
+            self.stage_finish(Finish::Ended(Ended::Shutdown));
             return Turned::Moved;
         }
         let (mut turned, mut staged) = (Turned::Idle, 0);
@@ -173,6 +222,7 @@ impl<M: Plain, S: Source<M>, W: Wire> Fanout<M, S, W> {
             (Copied::Whole, true) => {
                 self.copying = None;
                 self.stream.commit();
+                self.tally.events += 1;
             }
             (Copied::Whole, false) => {
                 copying.copied = chunk.end;
@@ -201,7 +251,7 @@ impl<M: Plain, S: Source<M>, W: Wire> Fanout<M, S, W> {
                 .resend_head(&mut self.wire, at, line, capacity)
                 .is_err()
             {
-                self.drop_slot(slot);
+                self.cut(slot);
             }
         }
     }
@@ -256,7 +306,8 @@ impl<M: Plain, S: Source<M>, W: Wire> Fanout<M, S, W> {
             match cursor.pin(required, &self.stream) {
                 Pinned::From(pinned) => floor = floor.min(pinned),
                 Pinned::Nothing => {}
-                Pinned::Dead => self.drop_slot(slot),
+                Pinned::Lapped => self.tally.lapped += 1,
+                Pinned::Dead => self.cut(slot),
             }
         }
         self.stream.reclaim(floor);
@@ -272,7 +323,7 @@ impl<M: Plain, S: Source<M>, W: Wire> Fanout<M, S, W> {
             };
             match cursor.offer(&mut self.wire, &self.stream) {
                 Ok(offered) => turned = turned.or(offered),
-                Err(_) => self.drop_slot(slot),
+                Err(_) => self.cut(slot),
             }
         }
         self.rotation = (self.rotation + 1) % count.max(1);
@@ -294,17 +345,23 @@ impl<M: Plain, S: Source<M>, W: Wire> Fanout<M, S, W> {
         self.readers.iter().filter_map(|slot| slot.cursor.as_ref())
     }
 
+    fn cut(&mut self, slot: usize) {
+        self.tally.dropped += 1;
+        self.drop_slot(slot);
+    }
+
     fn drop_slot(&mut self, slot: usize) {
         let slot = &mut self.readers[slot];
         if let Some(cursor) = slot.cursor.take() {
-            slot.generation = slot.generation.wrapping_add(1);
-            self.wire.close(cursor.into_peer());
+            self.attached -= 1;
+            slot.generation = Reader::next_generation(slot.generation);
+            self.wire.wire.close(cursor.into_peer());
         }
     }
 }
 
 impl Turned {
-    pub(super) fn or(self, other: Self) -> Self {
+    pub(crate) fn or(self, other: Self) -> Self {
         match self {
             Self::Idle => other,
             moved => moved,
@@ -341,7 +398,71 @@ impl Copying {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Flow {
     Open,
+    Closing,
     Ended,
+}
+
+struct Counted<W> {
+    wire: W,
+    bytes: u64,
+}
+
+impl<W: Wire> Counted<W> {
+    fn count(&mut self, posted: io::Result<Posted>, bytes: usize) -> io::Result<Posted> {
+        if let Ok(Posted::Sent) = posted {
+            self.bytes += bytes as u64;
+        }
+        posted
+    }
+}
+
+impl<W: Wire> Wire for Counted<W> {
+    type Slab = W::Slab;
+    type Peer = W::Peer;
+
+    fn slab(&mut self, bytes: usize) -> io::Result<W::Slab> {
+        self.wire.slab(bytes)
+    }
+
+    fn admit(&mut self, reader: Reader, peer: &W::Peer, slab: &W::Slab) -> io::Result<()> {
+        self.wire.admit(reader, peer, slab)
+    }
+
+    fn write(
+        &mut self,
+        reader: Reader,
+        peer: &W::Peer,
+        at: u64,
+        slab: &W::Slab,
+        range: Range<usize>,
+    ) -> io::Result<Posted> {
+        let bytes = range.len();
+        let posted = self.wire.write(reader, peer, at, slab, range);
+        self.count(posted, bytes)
+    }
+
+    fn line(
+        &mut self,
+        reader: Reader,
+        peer: &W::Peer,
+        at: u64,
+        line: [u8; LINE],
+    ) -> io::Result<Posted> {
+        let posted = self.wire.line(reader, peer, at, line);
+        self.count(posted, LINE)
+    }
+
+    fn read_consumed(&mut self, reader: Reader, peer: &W::Peer) -> io::Result<Posted> {
+        self.wire.read_consumed(reader, peer)
+    }
+
+    fn poll(&mut self) -> io::Result<Option<Completion>> {
+        self.wire.poll()
+    }
+
+    fn close(&mut self, peer: W::Peer) {
+        self.wire.close(peer);
+    }
 }
 
 struct Event<M> {

@@ -18,7 +18,7 @@ use std::{
     time::Duration,
 };
 pub use {
-    fanout::{Fanout, Turned},
+    fanout::{Fanout, Tally, Turned},
     frame::{CONTROL_BYTES, LINE},
     key::Key,
     reader::LandingReader,
@@ -26,11 +26,35 @@ pub use {
 };
 
 const PARK_FOR: Duration = Duration::from_millis(20);
+pub const READER_BITS: u32 = 62;
+const SLOT_BITS: u32 = u32::BITS;
+const GENERATIONS: u32 = 1 << (READER_BITS - SLOT_BITS);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Reader {
     slot: u32,
     generation: u32,
+}
+
+impl Reader {
+    pub fn bits(self) -> u64 {
+        (u64::from(self.generation) << SLOT_BITS) | u64::from(self.slot)
+    }
+
+    pub fn from_bits(bits: u64) -> Self {
+        Self {
+            slot: bits as u32,
+            generation: (bits >> SLOT_BITS) as u32 % GENERATIONS,
+        }
+    }
+
+    pub fn slot(self) -> usize {
+        self.slot as usize
+    }
+
+    fn next_generation(generation: u32) -> u32 {
+        (generation + 1) % GENERATIONS
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,6 +76,9 @@ pub trait Wire {
 
     /// Staging memory of at least `bytes` bytes that `write` can send from.
     fn slab(&mut self, bytes: usize) -> io::Result<Self::Slab>;
+
+    /// Readies the wire to post to `reader` from `slab`, before its first post.
+    fn admit(&mut self, reader: Reader, peer: &Self::Peer, slab: &Self::Slab) -> io::Result<()>;
 
     /// Posts one write of `slab[range]` at `at` in the reader's ring without waiting, landing in ascending address order after every earlier post to that reader; the caller keeps those bytes untouched until a `Written` completion counts it.
     fn write(

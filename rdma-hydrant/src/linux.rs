@@ -1,9 +1,11 @@
+mod door;
 mod exporter;
 mod ffi;
 mod handshake;
 mod port;
 mod push;
 mod remote;
+mod serving;
 mod socket;
 mod verbs;
 

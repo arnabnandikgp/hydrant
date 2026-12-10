@@ -3,11 +3,11 @@ use {
         handshake::{HANDSHAKE_DEADLINE, Hello, Landing, Offer, Refusal, Start},
         port::Port,
         socket::{self, Watched},
-        verbs::{Access, AckTimeout, Admits, Domain, QueuePair, Region},
+        verbs::{Access, AckTimeout, Admits, Block, Domain, QueuePair, Region},
     },
     crate::{
         ConnectError,
-        landing::{CONTROL_BYTES, Key, LandingReader, Liveness},
+        landing::{CONTROL_BYTES, LandingReader, Liveness},
     },
     hydrant::journal::{Copied, Incomplete, Next, Parked, Schema, Source},
     std::{
@@ -19,6 +19,7 @@ use {
 };
 
 const PEEKED_BYTE: usize = 1;
+const ONLY_DEVICE: usize = 0;
 
 pub struct Remote<M: Schema> {
     addr: SocketAddr,
@@ -37,19 +38,24 @@ impl<M: Schema> Remote<M> {
         let mut stream = socket::dial(addr, HANDSHAKE_DEADLINE)?;
         let addr = stream.peer_addr()?;
         let port = Port::carrying(stream.local_addr()?.ip())?;
-        let domain = Domain::open(&port)?;
-        let pair = QueuePair::create(&domain)?;
+        let domain = Domain::open(&port.device)?;
+        let block = Block::open(&domain, ONLY_DEVICE)?;
+        let pair = QueuePair::create(&block, domain.mtu(port.number)?)?
+            .ok_or_else(|| io::Error::other("a fresh completion queue has no room"))?;
         let hello = Hello {
             schema: M::SCHEMA,
             endpoint: pair.endpoint(&port),
             start,
         };
         hello.send(&mut stream)?;
-        let (endpoint, shape) = match Offer::receive(&mut stream)? {
-            Offer::Admitted { endpoint, shape } => (endpoint, shape),
+        let (endpoint, shape, key) = match Offer::receive(&mut stream)? {
+            Offer::Admitted {
+                endpoint,
+                shape,
+                key,
+            } => (endpoint, shape, key),
             Offer::Refused(refusal) => return Err(refusal.into()),
         };
-        let key = Key::random();
         let reader = LandingReader::new(shape, key, Peer(stream.try_clone()?))?;
         let control = domain.register(reader.control_at(), CONTROL_BYTES, Access::Control)?;
         let ring = domain.register(reader.ring_at(), reader.capacity(), Access::Ring)?;
@@ -60,7 +66,6 @@ impl<M: Schema> Remote<M> {
             control_rkey: control.rkey(),
             ring_at: reader.ring_at().as_ptr() as u64,
             ring_rkey: ring.rkey(),
-            key,
         }
         .send(&mut stream)?;
         Ok(Self {

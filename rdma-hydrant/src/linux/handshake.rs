@@ -15,7 +15,7 @@ use {
 pub(super) const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(5);
 
 const MAGIC: [u8; 8] = *b"HYDRRDMA";
-const VERSION: u32 = 6;
+const VERSION: u32 = 7;
 const HALF: usize = size_of::<u32>();
 const WORD: usize = size_of::<u64>();
 const GID: usize = size_of::<Ipv6Addr>();
@@ -24,7 +24,8 @@ const ENDPOINT: usize = 3 * HALF + GID;
 const START: usize = HALF + WORD;
 const VERDICT: usize = HALF + WORD;
 const SHAPE: usize = 2 * WORD;
-const LANDING: usize = 3 * WORD + 2 * HALF;
+const KEY: usize = WORD;
+const LANDING: usize = 2 * WORD + 2 * HALF;
 const FROM_HEAD: u32 = 0;
 const FROM_SLOT: u32 = 1;
 const NO_SLOT: u64 = 0;
@@ -46,6 +47,7 @@ const REASONS: [Why; 8] = [
     Why::Bell,
 ];
 
+#[derive(Clone, Copy)]
 pub(super) struct Endpoint {
     pub(super) qpn: u32,
     pub(super) psn: u32,
@@ -74,7 +76,11 @@ pub(super) enum Refusal {
 }
 
 pub(super) enum Offer {
-    Admitted { endpoint: Endpoint, shape: Shape },
+    Admitted {
+        endpoint: Endpoint,
+        shape: Shape,
+        key: Key,
+    },
     Refused(Refusal),
 }
 
@@ -84,7 +90,6 @@ pub(super) struct Landing {
     pub(super) control_rkey: u32,
     pub(super) ring_at: u64,
     pub(super) ring_rkey: u32,
-    pub(super) key: Key,
 }
 
 impl Hello {
@@ -114,17 +119,22 @@ impl Hello {
 }
 
 impl Offer {
-    const FRAME: usize = PREAMBLE + VERDICT + ENDPOINT + SHAPE;
+    const FRAME: usize = PREAMBLE + VERDICT + ENDPOINT + SHAPE + KEY;
 
     pub(super) fn send(&self, to: &mut impl Write) -> io::Result<()> {
         let mut frame = Frame::new();
         match self {
-            Self::Admitted { endpoint, shape } => {
+            Self::Admitted {
+                endpoint,
+                shape,
+                key,
+            } => {
                 frame.word(ADMITTED);
                 frame.wide(NO_DETAIL);
                 endpoint.put(&mut frame);
                 frame.wide(shape.capacity() as u64);
                 frame.wide(shape.largest_frame() as u64);
+                frame.wide(key.bits());
             }
             Self::Refused(refusal) => {
                 let (verdict, detail) = refusal.code();
@@ -145,6 +155,7 @@ impl Offer {
             ADMITTED => Ok(Self::Admitted {
                 endpoint: fields.endpoint()?,
                 shape: fields.shape()?,
+                key: fields.key()?,
             }),
             refused => Refusal::of(refused, detail).map(Self::Refused),
         }
@@ -220,7 +231,6 @@ impl Landing {
         frame.word(self.control_rkey);
         frame.wide(self.ring_at);
         frame.word(self.ring_rkey);
-        frame.wide(self.key.bits());
         frame.send(to)
     }
 
@@ -231,7 +241,6 @@ impl Landing {
             control_rkey: fields.word()?,
             ring_at: fields.wide()?,
             ring_rkey: fields.word()?,
-            key: Key::from_bits(fields.wide()?).ok_or_else(|| malformed("an unmarked key"))?,
         };
         match landing.addressable(shape) {
             true => Ok(landing),
@@ -325,6 +334,10 @@ impl<'f> Fields<'f> {
             .ok_or_else(|| malformed("a ring that cannot hold its largest frame"))
     }
 
+    fn key(&mut self) -> io::Result<Key> {
+        Key::from_bits(self.wide()?).ok_or_else(|| malformed("an unmarked key"))
+    }
+
     fn word(&mut self) -> io::Result<u32> {
         self.take().map(u32::from_le_bytes)
     }
@@ -379,7 +392,6 @@ mod tests {
             control_rkey: CONTROL_RKEY,
             ring_at,
             ring_rkey: RING_RKEY,
-            key: Key::random(),
         }
     }
 
@@ -445,20 +457,24 @@ mod tests {
 
     #[test]
     fn an_admitting_offer_carries_its_shape() {
+        let key = Key::random();
         let offer = Offer::Admitted {
             endpoint: endpoint(),
             shape: shape(),
+            key,
         };
 
         let Offer::Admitted {
             shape: got,
             endpoint,
+            key: got_key,
         } = offer_round_trip(&offer).unwrap()
         else {
             panic!("an admission");
         };
         assert_eq!(got, shape());
         assert_eq!(endpoint.mtu, MTU);
+        assert_eq!(got_key, key);
     }
 
     #[test]
@@ -490,10 +506,11 @@ mod tests {
         Offer::Admitted {
             endpoint: endpoint(),
             shape: shape(),
+            key: Key::random(),
         }
         .send(&mut wire)
         .unwrap();
-        let capacity_at = Offer::FRAME - SHAPE;
+        let capacity_at = Offer::FRAME - KEY - SHAPE;
         wire[capacity_at..][..WORD].copy_from_slice(&(WORD as u64).to_le_bytes());
 
         let refused = Offer::receive(&mut Cursor::new(wire));
@@ -507,10 +524,11 @@ mod tests {
         Offer::Admitted {
             endpoint: endpoint(),
             shape: shape(),
+            key: Key::random(),
         }
         .send(&mut wire)
         .unwrap();
-        let capacity_at = Offer::FRAME - SHAPE;
+        let capacity_at = Offer::FRAME - KEY - SHAPE;
         wire[capacity_at..][..WORD].copy_from_slice(&PAST_THE_LARGEST_RING.to_le_bytes());
 
         let refused = Offer::receive(&mut Cursor::new(wire));

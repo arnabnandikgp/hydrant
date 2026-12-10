@@ -1,0 +1,658 @@
+use {
+    super::{
+        handshake::{Endpoint, HANDSHAKE_DEADLINE, Hello, Landing, Offer, Refusal, Start},
+        port::Port,
+        push::Lane,
+        socket::Watched,
+        verbs::{AckTimeout, Admits, Block, Domain, QueuePair},
+    },
+    crate::{
+        Stop,
+        landing::{Key, Shape},
+    },
+    hydrant::journal::{Follower, Plain},
+    std::{
+        ffi::c_int,
+        fmt::Display,
+        io::{self, Read, Write},
+        marker::PhantomData,
+        mem,
+        net::{SocketAddr, TcpListener, TcpStream},
+        os::fd::AsRawFd,
+        path::PathBuf,
+        sync::{
+            Arc,
+            mpsc::{Receiver, Sender, TryRecvError},
+        },
+        thread,
+        time::{Duration, Instant},
+    },
+};
+
+pub(super) type Ticket = u64;
+
+const TICK: Duration = Duration::from_millis(20);
+const PAUSE_AFTER_FAILED_ACCEPT: Duration = Duration::from_millis(100);
+const PROBED_BYTE: usize = 1;
+const NO_EVENTS: i16 = 0;
+
+pub(super) enum Begin<M: Plain> {
+    Head(Option<Follower<M>>),
+    Slot(Follower<M>),
+}
+
+pub(super) struct Newcomer<M: Plain> {
+    pub(super) ticket: Ticket,
+    pub(super) lane: Lane,
+    pub(super) shape: Shape,
+    pub(super) begin: Begin<M>,
+}
+
+pub(super) enum Arrival<M: Plain> {
+    Joined(Box<Newcomer<M>>),
+    Left(Ticket),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Serving {
+    Running,
+    Ended,
+}
+
+pub(super) struct Door<M: Plain> {
+    listener: TcpListener,
+    admission: Admission<M>,
+    stop: Stop,
+    arrivals: Sender<Arrival<M>>,
+    gone: Receiver<Ticket>,
+    greetings: Vec<Greeting<M>>,
+    established: Vec<Established>,
+    next_ticket: Ticket,
+}
+
+impl<M: Plain> Door<M> {
+    pub(super) fn new(
+        listener: TcpListener,
+        share: PathBuf,
+        key: Key,
+        stop: Stop,
+        arrivals: Sender<Arrival<M>>,
+        gone: Receiver<Ticket>,
+    ) -> Self {
+        Self {
+            listener,
+            admission: Admission {
+                share,
+                key,
+                devices: Vec::new(),
+                shared: Sharing::Unsent,
+                meta: PhantomData,
+            },
+            stop,
+            arrivals,
+            gone,
+            greetings: Vec::new(),
+            established: Vec::new(),
+            next_ticket: 0,
+        }
+    }
+
+    pub(super) fn run(mut self) -> io::Result<()> {
+        while self.hear_gone() == Serving::Running {
+            let listening = self.listening();
+            let mut watched = self.watch_list(listening);
+            wait(&mut watched, self.timeout())?;
+            let (listener, rest) = watched.split_at(listening);
+            let (greetings, established) = rest.split_at(self.greetings.len());
+            self.tend(&ready(established));
+            self.greet(&ready(greetings));
+            if listener.iter().any(|fd| fd.revents != NO_EVENTS) {
+                self.accept();
+            }
+            self.expire();
+        }
+        Ok(())
+    }
+
+    fn hear_gone(&mut self) -> Serving {
+        loop {
+            match self.gone.try_recv() {
+                Ok(ticket) => self.drop_reader(ticket),
+                Err(TryRecvError::Empty) => return Serving::Running,
+                Err(TryRecvError::Disconnected) => return Serving::Ended,
+            }
+        }
+    }
+
+    fn drop_reader(&mut self, ticket: Ticket) {
+        let Some(at) = self
+            .established
+            .iter()
+            .position(|reader| reader.ticket == ticket)
+        else {
+            return;
+        };
+        let reader = self.established.swap_remove(at);
+        report(reader.addr, "the exporter dropped it");
+        self.leave(ticket);
+    }
+
+    fn listening(&self) -> usize {
+        usize::from(!self.stop.stopped())
+    }
+
+    fn watch_list(&self, listening: usize) -> Vec<libc::pollfd> {
+        let listener = (listening > 0).then(|| watch(&self.listener, libc::POLLIN));
+        let greetings = self
+            .greetings
+            .iter()
+            .map(|greeting| watch(&greeting.stream, greeting.step.wanted()));
+        let established = self
+            .established
+            .iter()
+            .map(|reader| watch(&reader.stream, libc::POLLIN));
+        listener
+            .into_iter()
+            .chain(greetings)
+            .chain(established)
+            .collect()
+    }
+
+    fn timeout(&self) -> Duration {
+        let now = Instant::now();
+        self.greetings
+            .iter()
+            .map(|greeting| greeting.deadline.saturating_duration_since(now))
+            .fold(TICK, Duration::min)
+    }
+
+    fn greet(&mut self, ready: &[bool]) {
+        let greetings = mem::take(&mut self.greetings);
+        for (greeting, ready) in greetings.into_iter().zip(ready) {
+            if !ready {
+                self.greetings.push(greeting);
+                continue;
+            }
+            let addr = greeting.addr;
+            match greeting.advance(&mut self.admission) {
+                Ok(Greeted::Waiting(greeting)) => self.greetings.push(greeting),
+                Ok(Greeted::Refused(why)) => {
+                    report(addr, format_args!("the reader was refused: {why}"));
+                }
+                Ok(Greeted::Admitted(admitted)) => self.establish(admitted),
+                Err(error) => report(addr, error),
+            }
+        }
+    }
+
+    fn establish(&mut self, joined: Joined<M>) {
+        let ticket = self.next_ticket;
+        self.next_ticket += 1;
+        let Joined {
+            stream,
+            addr,
+            admitted,
+            landing,
+        } = joined;
+        let Admitted {
+            follower,
+            start,
+            pair,
+            shape,
+            ..
+        } = *admitted;
+        let begin = match start {
+            Start::Head => Begin::Head(self.admission.shared.once(follower)),
+            Start::Slot(_) => Begin::Slot(follower),
+        };
+        let arrival = Arrival::Joined(Box::new(Newcomer {
+            ticket,
+            lane: Lane::new(pair, landing, ticket),
+            shape,
+            begin,
+        }));
+        if self.arrivals.send(arrival).is_ok() {
+            self.established.push(Established {
+                ticket,
+                stream,
+                addr,
+            });
+        }
+    }
+
+    fn tend(&mut self, ready: &[bool]) {
+        let established = mem::take(&mut self.established);
+        for (mut reader, ready) in established.into_iter().zip(ready) {
+            match ready.then(|| reader.heard()).unwrap_or(Heard::Nothing) {
+                Heard::Nothing => self.established.push(reader),
+                Heard::HungUp => self.leave(reader.ticket),
+                Heard::Failed(error) => {
+                    report(reader.addr, error);
+                    self.leave(reader.ticket);
+                }
+            }
+        }
+    }
+
+    fn leave(&self, ticket: Ticket) {
+        let _ = self.arrivals.send(Arrival::Left(ticket));
+    }
+
+    fn accept(&mut self) {
+        loop {
+            match self.listener.accept() {
+                Ok((stream, addr)) => match Greeting::new(stream, addr) {
+                    Ok(greeting) => self.greetings.push(greeting),
+                    Err(error) => report(addr, error),
+                },
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => {
+                    eprintln!("error: the exporter could not accept a reader: {error}");
+                    thread::sleep(PAUSE_AFTER_FAILED_ACCEPT);
+                    return;
+                }
+            }
+        }
+    }
+
+    fn expire(&mut self) {
+        let now = Instant::now();
+        self.greetings.retain(|greeting| {
+            let waiting = greeting.deadline > now;
+            if !waiting {
+                report(greeting.addr, "the handshake timed out");
+            }
+            waiting
+        });
+    }
+}
+
+struct Established {
+    ticket: Ticket,
+    stream: TcpStream,
+    addr: SocketAddr,
+}
+
+enum Heard {
+    Nothing,
+    HungUp,
+    Failed(io::Error),
+}
+
+impl Established {
+    fn heard(&mut self) -> Heard {
+        let mut byte = [0; PROBED_BYTE];
+        match self.stream.read(&mut byte) {
+            Err(error) if waiting(&error) => Heard::Nothing,
+            Err(error) => Heard::Failed(error),
+            Ok(0) => Heard::HungUp,
+            Ok(_) => Heard::Failed(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "the reader spoke after the handshake",
+            )),
+        }
+    }
+}
+
+struct Greeting<M: Plain> {
+    stream: TcpStream,
+    addr: SocketAddr,
+    deadline: Instant,
+    step: Step<M>,
+}
+
+struct Joined<M: Plain> {
+    stream: TcpStream,
+    addr: SocketAddr,
+    admitted: Box<Admitted<M>>,
+    landing: Landing,
+}
+
+enum Greeted<M: Plain> {
+    Waiting(Greeting<M>),
+    Refused(String),
+    Admitted(Joined<M>),
+}
+
+impl<M: Plain> Greeting<M> {
+    fn new(stream: TcpStream, addr: SocketAddr) -> io::Result<Self> {
+        stream.set_nodelay(true)?;
+        stream.watch()?;
+        stream.set_nonblocking(true)?;
+        Ok(Self {
+            stream,
+            addr,
+            deadline: Instant::now() + HANDSHAKE_DEADLINE,
+            step: Step::Hello(Inbox::new(Hello::FRAME)),
+        })
+    }
+
+    fn advance(mut self, admission: &mut Admission<M>) -> io::Result<Greeted<M>> {
+        loop {
+            match self.step.advance(&mut self.stream, admission)? {
+                Stepped::Wait(step) => {
+                    self.step = step;
+                    return Ok(Greeted::Waiting(self));
+                }
+                Stepped::Next(step) => self.step = step,
+                Stepped::Refused(why) => return Ok(Greeted::Refused(why)),
+                Stepped::Admitted(admitted, landing) => {
+                    return Ok(Greeted::Admitted(Joined {
+                        stream: self.stream,
+                        addr: self.addr,
+                        admitted,
+                        landing,
+                    }));
+                }
+            }
+        }
+    }
+}
+
+enum Step<M: Plain> {
+    Hello(Inbox),
+    Offering {
+        outbox: Outbox,
+        answer: Answer<M>,
+    },
+    Landing {
+        inbox: Inbox,
+        admitted: Box<Admitted<M>>,
+    },
+}
+
+enum Answer<M: Plain> {
+    Admitted(Box<Admitted<M>>),
+    Refused(String),
+}
+
+enum Stepped<M: Plain> {
+    Wait(Step<M>),
+    Next(Step<M>),
+    Refused(String),
+    Admitted(Box<Admitted<M>>, Landing),
+}
+
+impl<M: Plain> Step<M> {
+    fn wanted(&self) -> i16 {
+        match self {
+            Self::Offering { .. } => libc::POLLOUT,
+            Self::Hello(_) | Self::Landing { .. } => libc::POLLIN,
+        }
+    }
+
+    fn advance(
+        self,
+        stream: &mut TcpStream,
+        admission: &mut Admission<M>,
+    ) -> io::Result<Stepped<M>> {
+        match self {
+            Self::Hello(mut inbox) => match inbox.fill(stream)? {
+                Filled::Partly => Ok(Stepped::Wait(Self::Hello(inbox))),
+                Filled::Whole => {
+                    let hello = Hello::decode(inbox.frame()?)?;
+                    Ok(Stepped::Next(admission.answer(&hello, stream)?))
+                }
+            },
+            Self::Offering { mut outbox, answer } => match (outbox.flush(stream)?, answer) {
+                (Filled::Partly, answer) => Ok(Stepped::Wait(Self::Offering { outbox, answer })),
+                (Filled::Whole, Answer::Admitted(admitted)) => Ok(Stepped::Next(Self::Landing {
+                    inbox: Inbox::new(Landing::FRAME),
+                    admitted,
+                })),
+                (Filled::Whole, Answer::Refused(why)) => Ok(Stepped::Refused(why)),
+            },
+            Self::Landing {
+                mut inbox,
+                admitted,
+            } => match inbox.fill(stream)? {
+                Filled::Partly => Ok(Stepped::Wait(Self::Landing { inbox, admitted })),
+                Filled::Whole => {
+                    let landing = Landing::decode(inbox.frame()?, admitted.shape)?;
+                    Ok(Stepped::Admitted(admitted, landing))
+                }
+            },
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Filled {
+    Partly,
+    Whole,
+}
+
+struct Inbox {
+    bytes: Vec<u8>,
+    filled: usize,
+}
+
+impl Inbox {
+    fn new(len: usize) -> Self {
+        Self {
+            bytes: vec![0; len],
+            filled: 0,
+        }
+    }
+
+    fn fill(&mut self, stream: &mut TcpStream) -> io::Result<Filled> {
+        while self.filled < self.bytes.len() {
+            match stream.read(&mut self.bytes[self.filled..]) {
+                Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+                Ok(read) => self.filled += read,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    return Ok(Filled::Partly);
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(Filled::Whole)
+    }
+
+    fn frame<const N: usize>(&self) -> io::Result<&[u8; N]> {
+        self.bytes
+            .as_slice()
+            .try_into()
+            .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))
+    }
+}
+
+struct Outbox {
+    bytes: Vec<u8>,
+    sent: usize,
+}
+
+impl Outbox {
+    fn of(offer: &Offer) -> io::Result<Self> {
+        let mut bytes = Vec::new();
+        offer.send(&mut bytes)?;
+        Ok(Self { bytes, sent: 0 })
+    }
+
+    fn flush(&mut self, stream: &mut TcpStream) -> io::Result<Filled> {
+        while self.sent < self.bytes.len() {
+            match stream.write(&self.bytes[self.sent..]) {
+                Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+                Ok(written) => self.sent += written,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    return Ok(Filled::Partly);
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(Filled::Whole)
+    }
+}
+
+struct Admitted<M: Plain> {
+    follower: Follower<M>,
+    start: Start,
+    pair: QueuePair,
+    endpoint: Endpoint,
+    shape: Shape,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sharing {
+    Unsent,
+    Sent,
+}
+
+impl Sharing {
+    fn once<M: Plain>(&mut self, follower: Follower<M>) -> Option<Follower<M>> {
+        let first = *self == Self::Unsent;
+        *self = Self::Sent;
+        first.then_some(follower)
+    }
+}
+
+struct Admission<M: Plain> {
+    share: PathBuf,
+    key: Key,
+    devices: Vec<Device>,
+    shared: Sharing,
+    meta: PhantomData<fn() -> M>,
+}
+
+impl<M: Plain> Admission<M> {
+    fn answer(&mut self, hello: &Hello, stream: &TcpStream) -> io::Result<Step<M>> {
+        let (offer, answer) = match self.admit(hello, stream) {
+            Ok(admitted) => {
+                let offer = Offer::Admitted {
+                    endpoint: admitted.endpoint,
+                    shape: admitted.shape,
+                    key: self.key,
+                };
+                (offer, Answer::Admitted(Box::new(admitted)))
+            }
+            Err(refusal) => {
+                let why = format!("{refusal:?}");
+                (Offer::Refused(refusal), Answer::Refused(why))
+            }
+        };
+        Ok(Step::Offering {
+            outbox: Outbox::of(&offer)?,
+            answer,
+        })
+    }
+
+    fn admit(&mut self, hello: &Hello, stream: &TcpStream) -> Result<Admitted<M>, Refusal> {
+        let mut follower = Follower::<M>::attach(&self.share, hello.schema)?;
+        if let Start::Slot(slot) = hello.start {
+            follower.seek(slot).map_err(Refusal::Incomplete)?;
+        }
+        let port = Port::carrying(stream.local_addr()?.ip())?;
+        let timeout = AckTimeout::after(stream.round_trip()?);
+        let pair = self.pair(&port, hello.start)?;
+        pair.connect(&port, &hello.endpoint, Admits::Nothing, timeout)?;
+        Ok(Admitted {
+            endpoint: pair.endpoint(&port),
+            shape: Shape::offered::<M>(follower.largest_payload()),
+            follower,
+            start: hello.start,
+            pair,
+        })
+    }
+
+    fn pair(&mut self, port: &Port, start: Start) -> io::Result<QueuePair> {
+        let index = self.device(port)?;
+        let device = &mut self.devices[index];
+        let mtu = device.domain.mtu(port.number)?;
+        match start {
+            Start::Head => device.shared_pair(index, mtu),
+            Start::Slot(_) => device.own_pair(index, mtu),
+        }
+    }
+
+    fn device(&mut self, port: &Port) -> io::Result<usize> {
+        if let Some(index) = self
+            .devices
+            .iter()
+            .position(|known| known.name == port.device)
+        {
+            return Ok(index);
+        }
+        self.devices.push(Device {
+            name: port.device.clone(),
+            domain: Domain::open(&port.device)?,
+            blocks: Vec::new(),
+            entries: 0,
+        });
+        Ok(self.devices.len() - 1)
+    }
+}
+
+struct Device {
+    name: String,
+    domain: Arc<Domain>,
+    blocks: Vec<Arc<Block>>,
+    entries: u32,
+}
+
+impl Device {
+    fn shared_pair(&mut self, index: usize, mtu: u32) -> io::Result<QueuePair> {
+        let roomy = self
+            .blocks
+            .iter()
+            .filter(|block| block.room() >= self.entries);
+        for block in roomy {
+            if let Some(pair) = QueuePair::create(block, mtu)? {
+                self.entries = pair.entries();
+                return Ok(pair);
+            }
+        }
+        let block = Block::open(&self.domain, index)?;
+        self.blocks.push(Arc::clone(&block));
+        let pair = fresh_pair(&block, mtu)?;
+        self.entries = pair.entries();
+        Ok(pair)
+    }
+
+    fn own_pair(&self, index: usize, mtu: u32) -> io::Result<QueuePair> {
+        fresh_pair(&Block::open(&self.domain, index)?, mtu)
+    }
+}
+
+fn fresh_pair(block: &Arc<Block>, mtu: u32) -> io::Result<QueuePair> {
+    QueuePair::create(block, mtu)?
+        .ok_or_else(|| io::Error::other("a fresh completion queue has no room for one reader"))
+}
+
+fn watch(stream: &impl AsRawFd, events: i16) -> libc::pollfd {
+    libc::pollfd {
+        fd: stream.as_raw_fd(),
+        events,
+        revents: NO_EVENTS,
+    }
+}
+
+fn ready(watched: &[libc::pollfd]) -> Vec<bool> {
+    watched.iter().map(|fd| fd.revents != NO_EVENTS).collect()
+}
+
+fn wait(watched: &mut [libc::pollfd], timeout: Duration) -> io::Result<()> {
+    let millis = c_int::try_from(timeout.as_millis()).unwrap_or(c_int::MAX);
+    let len = watched.len() as libc::nfds_t;
+    // SAFETY: the descriptors are open for the life of the call, and the array holds `len` entries
+    match unsafe { libc::poll(watched.as_mut_ptr(), len, millis) } {
+        -1 => match io::Error::last_os_error() {
+            error if error.kind() == io::ErrorKind::Interrupted => Ok(()),
+            error => Err(error),
+        },
+        _ => Ok(()),
+    }
+}
+
+fn waiting(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+    )
+}
+
+fn report(addr: SocketAddr, why: impl Display) {
+    eprintln!("error: the reader at {addr} ended: {why}");
+}

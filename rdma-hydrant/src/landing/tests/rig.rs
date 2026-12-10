@@ -1,6 +1,6 @@
 use {
     super::super::{
-        Completion, Fanout, Key, LINE, LandingReader, Posted, Reader, Shape, Turned, Wire,
+        Completion, Fanout, Key, LINE, LandingReader, Posted, Reader, Shape, Tally, Turned, Wire,
         frame::{ADVANCE_AT, HEADER_AT, Header, Kind, SEAL_AT, WORD},
     },
     hydrant::journal::{Cause, Copied, Ended, Followed, Incomplete, Next, Parked, Plain, Source},
@@ -195,7 +195,7 @@ impl<M: Tagged> Rig<M> {
         let landing = wiring.landing;
         wiring.lanes.push(Lane::new(lands, landing));
         drop(wiring);
-        let id = self.fanout.adopt(lane);
+        let id = self.fanout.adopt(lane).unwrap();
         self.wiring.borrow_mut().lanes[lane].reader = Some(id);
         lane
     }
@@ -230,6 +230,14 @@ impl<M: Tagged> Rig<M> {
 
     pub(super) fn turn(&mut self) -> Turned {
         self.fanout.turn().unwrap()
+    }
+
+    pub(super) fn shut(&mut self) {
+        self.fanout.shut();
+    }
+
+    pub(super) fn tally(&self) -> Tally {
+        self.fanout.tally()
     }
 
     pub(super) fn hold_completions(&self) {
@@ -761,6 +769,10 @@ impl Wire for TestWire {
 
     fn slab(&mut self, bytes: usize) -> io::Result<Self::Slab> {
         Ok(vec![0; bytes].into_boxed_slice())
+    }
+
+    fn admit(&mut self, _reader: Reader, _lane: &usize, _slab: &Self::Slab) -> io::Result<()> {
+        Ok(())
     }
 
     fn write(

@@ -18,6 +18,7 @@ pub(super) const MTUS: RangeInclusive<u32> = 1..=5;
 pub(super) const WR_RDMA_WRITE: u32 = 0;
 pub(super) const WR_RDMA_READ: u32 = 4;
 pub(super) const SEND_SIGNALED: u32 = 1 << 1;
+pub(super) const SEND_INLINE: u32 = 1 << 3;
 pub(super) const WC_SUCCESS: u32 = 0;
 
 pub(super) const QP_STATE: c_int = 1;
@@ -74,6 +75,10 @@ pub(super) struct IbvContext {
 #[repr(C)]
 pub(super) struct IbvCq {
     pub(super) context: *mut IbvContext,
+    _channel: *mut c_void,
+    _cq_context: *mut c_void,
+    _handle: u32,
+    pub(super) cqe: c_int,
 }
 
 #[repr(C)]
@@ -139,13 +144,21 @@ pub(super) struct IbvSendWr {
 
 impl IbvSendWr {
     pub(super) fn signalled(wr_id: u64, opcode: u32, sge: &mut IbvSge, rdma: IbvRdma) -> Self {
+        Self::flagged(wr_id, opcode, sge, rdma, SEND_SIGNALED)
+    }
+
+    pub(super) fn inline(wr_id: u64, opcode: u32, sge: &mut IbvSge, rdma: IbvRdma) -> Self {
+        Self::flagged(wr_id, opcode, sge, rdma, SEND_SIGNALED | SEND_INLINE)
+    }
+
+    fn flagged(wr_id: u64, opcode: u32, sge: &mut IbvSge, rdma: IbvRdma, send_flags: u32) -> Self {
         Self {
             wr_id,
             _next: ptr::null_mut(),
             sg_list: sge,
             num_sge: ONE_SCATTER,
             opcode,
-            send_flags: SEND_SIGNALED,
+            send_flags,
             _imm_data: 0,
             rdma,
             _qp_type: 0,
@@ -264,6 +277,7 @@ const _: () = {
     assert!(offset_of!(IbvContextOps, post_send) == 200);
     assert!(offset_of!(IbvContext, ops) == 8);
     assert!(offset_of!(IbvCq, context) == 0);
+    assert!(offset_of!(IbvCq, cqe) == 28);
     assert!(offset_of!(IbvQp, context) == 0);
     assert!(offset_of!(IbvQp, qp_num) == 52);
     assert!(size_of::<IbvMr>() == 48);
@@ -286,6 +300,9 @@ const _: () = {
     assert!(offset_of!(IbvPortAttr, active_mtu) == 8);
     assert!(size_of::<IbvPortAttr>() >= 56);
     assert!(size_of::<IbvQpCap>() == 20);
+    assert!(offset_of!(IbvQpCap, max_send_wr) == 0);
+    assert!(offset_of!(IbvQpCap, max_recv_wr) == 4);
+    assert!(offset_of!(IbvQpCap, max_inline_data) == 16);
     assert!(size_of::<IbvQpInitAttr>() == 64);
     assert!(offset_of!(IbvQpInitAttr, send_cq) == 8);
     assert!(offset_of!(IbvQpInitAttr, recv_cq) == 16);

@@ -1,5 +1,5 @@
 use {
-    super::{ConnectError, Pace},
+    super::{ConnectError, Counters, Pace, Stop},
     hydrant::journal::{Copied, Incomplete, Next, Parked, Plain, Schema, Source},
     std::{
         io,
@@ -24,6 +24,14 @@ impl<M: Plain> Exporter<M> {
     }
 
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
+        match self.0 {}
+    }
+
+    pub fn stopper(&self) -> Stop {
+        match self.0 {}
+    }
+
+    pub fn counters(&self) -> Counters {
         match self.0 {}
     }
 

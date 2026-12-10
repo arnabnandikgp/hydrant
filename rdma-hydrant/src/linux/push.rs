@@ -1,173 +1,284 @@
 use {
     super::{
+        door::Ticket,
         ffi::{IbvWc, WC_SUCCESS},
         handshake::Landing,
-        verbs::{Access, Domain, Op, QueuePair, Registered, SEND_DEPTH, Transfer},
+        verbs::{Access, Block, Mapped, Op, QueuePair, Region, Transfer},
     },
-    crate::landing::{Completion, LINE, Posted, Reader, Shape, Wire},
+    crate::landing::{Completion, LINE, Posted, READER_BITS, Reader, Wire},
     std::{
         io,
         ops::Range,
         sync::{
             Arc,
             atomic::{AtomicU64, Ordering::Acquire},
+            mpsc::Sender,
         },
     },
 };
 
-const WRITE: u64 = 0;
-const LINE_WRITE: u64 = 1;
-const CONTROL_READ: u64 = 2;
-const LINES_AT: usize = LINE;
-const SCRATCH_BYTES: usize = LINES_AT + SEND_DEPTH as usize * LINE;
+const WORD: usize = size_of::<u64>();
+const WORDS_PER_BLOCK: usize = 512;
+const REAPED_AT_ONCE: usize = 32;
+const READER_MASK: u64 = (1 << READER_BITS) - 1;
 
-pub(super) struct Push {
-    pair: QueuePair,
-    domain: Arc<Domain>,
-    landing: Landing,
-    capacity: u64,
-    scratch: Registered,
-    in_flight: u32,
-    lines: usize,
-    reader: Option<Reader>,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tag {
+    Data,
+    Line,
+    Consumed,
 }
 
-impl Push {
-    pub(super) fn new(
-        pair: QueuePair,
-        domain: &Arc<Domain>,
-        landing: Landing,
-        shape: Shape,
-    ) -> io::Result<Self> {
-        Ok(Self {
+impl Tag {
+    const ALL: [Self; 3] = [Self::Data, Self::Line, Self::Consumed];
+
+    fn id(self, reader: Reader) -> u64 {
+        ((self as u64) << READER_BITS) | reader.bits()
+    }
+
+    fn of(id: u64) -> Option<Self> {
+        Self::ALL.get((id >> READER_BITS) as usize).copied()
+    }
+}
+
+pub(super) struct Lane {
+    pair: QueuePair,
+    landing: Landing,
+    ticket: Ticket,
+}
+
+impl Lane {
+    pub(super) fn new(pair: QueuePair, landing: Landing, ticket: Ticket) -> Self {
+        Self {
             pair,
-            domain: Arc::clone(domain),
             landing,
-            capacity: shape.capacity() as u64,
-            scratch: Registered::map(domain, SCRATCH_BYTES, Access::Scratch)?,
-            in_flight: 0,
-            lines: 0,
-            reader: None,
-        })
-    }
-
-    fn post(&mut self, reader: Reader, transfer: &Transfer) -> io::Result<Posted> {
-        if self.in_flight >= SEND_DEPTH {
-            return Ok(Posted::Full);
+            ticket,
         }
-        self.pair.post(transfer)?;
-        self.in_flight += 1;
-        self.reader = Some(reader);
-        Ok(Posted::Sent)
     }
 
-    fn ring_write(&self, at: u64, len: usize, local: u64, lkey: u32) -> io::Result<Transfer> {
+    fn ring(&self, at: u64, len: usize, capacity: u64) -> io::Result<u64> {
         match at.checked_add(len as u64) {
-            Some(end) if end <= self.capacity => Ok(Transfer {
-                op: Op::Write,
-                id: WRITE,
-                local,
-                lkey,
-                remote: self.landing.ring_at + at,
-                rkey: self.landing.ring_rkey,
-                len: u32::try_from(len).map_err(io::Error::other)?,
-            }),
+            Some(end) if end <= capacity => Ok(self.landing.ring_at + at),
             _ => Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "a write outside the landing ring",
             )),
         }
     }
+}
 
-    fn completed(&mut self, reader: Reader, completion: &IbvWc) -> Option<Completion> {
-        self.in_flight -= 1;
-        if completion.status != WC_SUCCESS {
-            return Some(Completion::Failed { reader });
-        }
-        match completion.wr_id {
-            WRITE => Some(Completion::Written { reader, writes: 1 }),
-            CONTROL_READ => Some(Completion::Consumed {
-                reader,
-                consumed: self.control_word(),
-            }),
-            _ => None,
+struct Keys {
+    staging: Region,
+    words: Vec<Region>,
+}
+
+pub(super) struct Push {
+    capacity: u64,
+    keys: Vec<Option<Keys>>,
+    blocks: Vec<Arc<Block>>,
+    words: Vec<Mapped>,
+    reaped: Reaped,
+    rotation: usize,
+    gone: Sender<Ticket>,
+}
+
+impl Push {
+    pub(super) fn new(capacity: usize, gone: Sender<Ticket>) -> Self {
+        Self {
+            capacity: capacity as u64,
+            keys: Vec::new(),
+            blocks: Vec::new(),
+            words: Vec::new(),
+            reaped: Reaped::default(),
+            rotation: 0,
+            gone,
         }
     }
 
-    fn control_word(&self) -> u64 {
-        // SAFETY: the scratch mapping is page-aligned and holds the word the reaped read landed in
-        let word = unsafe { &*self.scratch.base().as_ptr().cast::<AtomicU64>() };
+    fn keys(&self, lane: &Lane) -> io::Result<&Keys> {
+        self.keys
+            .get(lane.pair.device())
+            .and_then(Option::as_ref)
+            .ok_or_else(|| io::Error::other("a reader the wire never admitted"))
+    }
+
+    fn register(&mut self, block: &Arc<Block>, slab: &Mapped) -> io::Result<()> {
+        let device = block.device();
+        if self.keys.get(device).is_some_and(Option::is_some) {
+            return Ok(());
+        }
+        let domain = block.domain();
+        let keys = Keys {
+            staging: slab.register(domain, Access::Staging)?,
+            words: self
+                .words
+                .iter()
+                .map(|words| words.register(domain, Access::Words))
+                .collect::<io::Result<_>>()?,
+        };
+        if self.keys.len() <= device {
+            self.keys.resize_with(device + 1, || None);
+        }
+        self.keys[device] = Some(keys);
+        Ok(())
+    }
+
+    fn grow_words(&mut self, slot: usize) -> io::Result<()> {
+        while self.words.len() * WORDS_PER_BLOCK <= slot {
+            let words = Mapped::map(WORDS_PER_BLOCK * WORD)?;
+            for keys in self.keys.iter_mut().flatten() {
+                let domain = keys.staging.domain();
+                keys.words.push(words.register(domain, Access::Words)?);
+            }
+            self.words.push(words);
+        }
+        Ok(())
+    }
+
+    fn enlist(&mut self, block: &Arc<Block>) {
+        if !self.blocks.iter().any(|known| Arc::ptr_eq(known, block)) {
+            self.blocks.push(Arc::clone(block));
+        }
+    }
+
+    fn word_at(&self, slot: usize) -> (usize, usize) {
+        (slot / WORDS_PER_BLOCK, slot % WORDS_PER_BLOCK * WORD)
+    }
+
+    fn consumed(&self, slot: usize) -> u64 {
+        let (block, at) = self.word_at(slot);
+        let word = self.words[block].base();
+        // SAFETY: the word is aligned and inside a block that lives as long as `self`, and the NIC finished writing it before its completion was reaped
+        let word = unsafe { &*word.as_ptr().add(at).cast::<AtomicU64>() };
         u64::from_le(word.load(Acquire))
+    }
+
+    fn reap(&mut self) -> io::Result<bool> {
+        for _ in 0..self.blocks.len() {
+            let block = &self.blocks[self.rotation % self.blocks.len()];
+            self.rotation = self.rotation.wrapping_add(1);
+            if self.reaped.fill_from(block)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn completed(&self, entry: &IbvWc) -> Option<Completion> {
+        let reader = Reader::from_bits(entry.wr_id & READER_MASK);
+        if entry.status != WC_SUCCESS {
+            return Some(Completion::Failed { reader });
+        }
+        match Tag::of(entry.wr_id)? {
+            Tag::Data => Some(Completion::Written { reader, writes: 1 }),
+            Tag::Consumed => Some(Completion::Consumed {
+                reader,
+                consumed: self.consumed(reader.slot()),
+            }),
+            Tag::Line => None,
+        }
     }
 }
 
 impl Wire for Push {
-    type Slab = Registered;
-    type Peer = ();
+    type Slab = Mapped;
+    type Peer = Lane;
 
-    fn slab(&mut self, bytes: usize) -> io::Result<Registered> {
-        Registered::map(&self.domain, bytes, Access::Staging)
+    fn slab(&mut self, bytes: usize) -> io::Result<Mapped> {
+        Mapped::map(bytes)
+    }
+
+    fn admit(&mut self, reader: Reader, lane: &Lane, slab: &Mapped) -> io::Result<()> {
+        let block = lane.pair.block();
+        self.register(block, slab)?;
+        self.grow_words(reader.slot())?;
+        self.enlist(block);
+        Ok(())
     }
 
     fn write(
         &mut self,
         reader: Reader,
-        _peer: &(),
+        lane: &Lane,
         at: u64,
-        slab: &Registered,
+        slab: &Mapped,
         range: Range<usize>,
     ) -> io::Result<Posted> {
         assert!(range.end <= slab.len());
-        let transfer = self.ring_write(at, range.len(), slab.address(range.start), slab.lkey())?;
-        self.post(reader, &transfer)
+        let transfer = Transfer {
+            op: Op::Write,
+            id: Tag::Data.id(reader),
+            local: slab.address(range.start),
+            lkey: self.keys(lane)?.staging.lkey(),
+            remote: lane.ring(at, range.len(), self.capacity)?,
+            rkey: lane.landing.ring_rkey,
+            len: u32::try_from(range.len()).map_err(io::Error::other)?,
+        };
+        lane.pair.post(&transfer)
     }
 
     fn line(
         &mut self,
         reader: Reader,
-        _peer: &(),
+        lane: &Lane,
         at: u64,
         line: [u8; LINE],
     ) -> io::Result<Posted> {
-        if self.in_flight >= SEND_DEPTH {
-            return Ok(Posted::Full);
-        }
-        let slot = LINES_AT + self.lines % SEND_DEPTH as usize * LINE;
-        self.scratch[slot..][..LINE].copy_from_slice(&line);
-        let local = self.scratch.address(slot);
-        let transfer = Transfer {
-            id: LINE_WRITE,
-            ..self.ring_write(at, LINE, local, self.scratch.lkey())?
-        };
-        self.lines += 1;
-        self.post(reader, &transfer)
+        let remote = lane.ring(at, LINE, self.capacity)?;
+        let id = Tag::Line.id(reader);
+        lane.pair
+            .post_line(id, &line, remote, lane.landing.ring_rkey)
     }
 
-    fn read_consumed(&mut self, reader: Reader, _peer: &()) -> io::Result<Posted> {
+    fn read_consumed(&mut self, reader: Reader, lane: &Lane) -> io::Result<Posted> {
+        let (block, at) = self.word_at(reader.slot());
         let transfer = Transfer {
             op: Op::Read,
-            id: CONTROL_READ,
-            local: self.scratch.address(0),
-            lkey: self.scratch.lkey(),
-            remote: self.landing.control_at,
-            rkey: self.landing.control_rkey,
-            len: size_of::<u64>() as u32,
+            id: Tag::Consumed.id(reader),
+            local: self.words[block].address(at),
+            lkey: self.keys(lane)?.words[block].lkey(),
+            remote: lane.landing.control_at,
+            rkey: lane.landing.control_rkey,
+            len: WORD as u32,
         };
-        self.post(reader, &transfer)
+        lane.pair.post(&transfer)
     }
 
     fn poll(&mut self) -> io::Result<Option<Completion>> {
-        let Some(reader) = self.reader else {
-            return Ok(None);
-        };
-        let mut reaped = [IbvWc::default()];
-        while self.pair.reap(&mut reaped)? > 0 {
-            if let Some(completion) = self.completed(reader, &reaped[0]) {
-                return Ok(Some(completion));
+        loop {
+            while let Some(entry) = self.reaped.next() {
+                if let Some(completion) = self.completed(&entry) {
+                    return Ok(Some(completion));
+                }
+            }
+            if !self.reap()? {
+                return Ok(None);
             }
         }
-        Ok(None)
     }
 
-    fn close(&mut self, _peer: ()) {}
+    fn close(&mut self, lane: Lane) {
+        let _ = self.gone.send(lane.ticket);
+    }
+}
+
+#[derive(Default)]
+struct Reaped {
+    entries: [IbvWc; REAPED_AT_ONCE],
+    len: usize,
+    next: usize,
+}
+
+impl Reaped {
+    fn fill_from(&mut self, block: &Block) -> io::Result<bool> {
+        self.len = block.poll(&mut self.entries)?;
+        self.next = 0;
+        Ok(self.len > 0)
+    }
+
+    fn next(&mut self) -> Option<IbvWc> {
+        let entry = self.entries[..self.len].get(self.next).copied();
+        self.next += 1;
+        entry
+    }
 }

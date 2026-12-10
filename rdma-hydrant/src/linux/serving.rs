@@ -1,0 +1,312 @@
+use {
+    super::{
+        door::{Arrival, Begin, Newcomer, Ticket},
+        push::{Lane, Push},
+    },
+    crate::{
+        Counters, Pace, Snapshot, Stop,
+        landing::{Fanout, Key, Reader, Shape, Tally, Turned},
+    },
+    hydrant::journal::{Follower, Plain},
+    std::{
+        collections::HashMap,
+        fmt::Display,
+        io,
+        sync::mpsc::{Receiver, Sender, TryRecvError},
+        time::{Duration, Instant},
+    },
+};
+
+const SPIN_BEFORE_PARK: Duration = Duration::from_micros(12);
+const REST: Duration = Duration::from_millis(20);
+const STOP_GRACE: Duration = Duration::from_secs(1);
+
+type Forwarding<M> = Fanout<M, Follower<M>, Push>;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Door {
+    Open,
+    Closed,
+}
+
+struct Own<M: Plain> {
+    ticket: Ticket,
+    fanout: Forwarding<M>,
+    turned: Turned,
+}
+
+struct Shared<M: Plain> {
+    fanout: Forwarding<M>,
+    shape: Shape,
+    turned: Turned,
+}
+
+pub(super) struct Serving<M: Plain> {
+    arrivals: Receiver<Arrival<M>>,
+    gone: Sender<Ticket>,
+    key: Key,
+    stop: Stop,
+    counters: Counters,
+    shared: Option<Shared<M>>,
+    seats: HashMap<Ticket, Reader>,
+    own: Vec<Own<M>>,
+    retired: Tally,
+}
+
+impl<M: Plain> Serving<M> {
+    pub(super) fn new(
+        arrivals: Receiver<Arrival<M>>,
+        gone: Sender<Ticket>,
+        key: Key,
+        stop: Stop,
+        counters: Counters,
+    ) -> Self {
+        Self {
+            arrivals,
+            gone,
+            key,
+            stop,
+            counters,
+            shared: None,
+            seats: HashMap::new(),
+            own: Vec::new(),
+            retired: Tally::default(),
+        }
+    }
+
+    pub(super) fn run(mut self, pace: Pace) -> io::Result<()> {
+        let mut pacer = Pacer::new(pace);
+        while self.welcome() == Door::Open {
+            let turned = self.turn()?;
+            self.publish();
+            if turned == Turned::Moved {
+                pacer.moved();
+                continue;
+            }
+            if self.stop.stopped() {
+                break;
+            }
+            if pacer.idle() == Rest::Park {
+                self.rest();
+            }
+        }
+        self.shut()
+    }
+
+    fn welcome(&mut self) -> Door {
+        loop {
+            match self.arrivals.try_recv() {
+                Ok(arrival) => self.receive(arrival),
+                Err(TryRecvError::Empty) => return Door::Open,
+                Err(TryRecvError::Disconnected) => return Door::Closed,
+            }
+        }
+    }
+
+    fn receive(&mut self, arrival: Arrival<M>) {
+        match arrival {
+            Arrival::Joined(newcomer) => {
+                let Newcomer {
+                    ticket,
+                    lane,
+                    shape,
+                    begin,
+                } = *newcomer;
+                if let Err(error) = self.seat(ticket, lane, shape, begin) {
+                    self.turn_away(ticket, error);
+                }
+            }
+            Arrival::Left(ticket) => self.leave(ticket),
+        }
+    }
+
+    fn seat(
+        &mut self,
+        ticket: Ticket,
+        lane: Lane,
+        shape: Shape,
+        begin: Begin<M>,
+    ) -> io::Result<()> {
+        match begin {
+            Begin::Head(follower) => {
+                let reader = self.shared(follower, shape)?.adopt(lane)?;
+                self.seats.insert(ticket, reader);
+            }
+            Begin::Slot(follower) => {
+                let mut fanout = self.fanout(follower, shape)?;
+                fanout.adopt(lane)?;
+                self.own.push(Own {
+                    ticket,
+                    fanout,
+                    turned: Turned::Moved,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn shared(
+        &mut self,
+        follower: Option<Follower<M>>,
+        shape: Shape,
+    ) -> io::Result<&mut Forwarding<M>> {
+        if self.shared.is_none() {
+            let follower = follower.ok_or_else(|| io::Error::other("no journal to share yet"))?;
+            self.shared = Some(Shared {
+                fanout: self.fanout(follower, shape)?,
+                shape,
+                turned: Turned::Moved,
+            });
+        }
+        match self.shared.as_mut() {
+            Some(shared) if shared.shape == shape => Ok(&mut shared.fanout),
+            _ => Err(io::Error::other(
+                "the journal changed shape since it was shared",
+            )),
+        }
+    }
+
+    fn fanout(&self, follower: Follower<M>, shape: Shape) -> io::Result<Forwarding<M>> {
+        let push = Push::new(shape.capacity(), self.gone.clone());
+        Fanout::new(follower, push, shape, self.key)
+    }
+
+    fn turn_away(&self, ticket: Ticket, error: impl Display) {
+        eprintln!("error: the exporter could not serve a reader: {error}");
+        let _ = self.gone.send(ticket);
+    }
+
+    fn leave(&mut self, ticket: Ticket) {
+        if let Some(reader) = self.seats.remove(&ticket) {
+            if let Some(shared) = self.shared.as_mut() {
+                shared.fanout.leave(reader);
+            }
+            return;
+        }
+        if let Some(at) = self.own.iter().position(|own| own.ticket == ticket) {
+            let own = self.own.swap_remove(at);
+            self.retired = self.retired.plus(own.fanout.tally());
+        }
+    }
+
+    fn turn(&mut self) -> io::Result<Turned> {
+        let mut turned = Turned::Idle;
+        if let Some(shared) = self.shared.as_mut() {
+            shared.turned = shared.fanout.turn()?;
+            turned = turned.or(moved(shared.turned));
+        }
+        for own in &mut self.own {
+            own.turned = own.fanout.turn()?;
+            turned = turned.or(moved(own.turned));
+        }
+        self.retire_empty();
+        Ok(turned)
+    }
+
+    fn retire_empty(&mut self) {
+        let (kept, empty): (Vec<_>, Vec<_>) =
+            self.own.drain(..).partition(|own| own.fanout.readers() > 0);
+        self.own = kept;
+        for own in empty {
+            self.retired = self.retired.plus(own.fanout.tally());
+        }
+    }
+
+    fn rest(&mut self) {
+        match self.shared.as_mut() {
+            Some(shared) if shared.turned != Turned::Ended => {
+                shared.fanout.park();
+            }
+            _ => self.wait_for_arrival(),
+        }
+    }
+
+    fn wait_for_arrival(&mut self) {
+        if let Ok(arrival) = self.arrivals.recv_timeout(REST) {
+            self.receive(arrival);
+        }
+    }
+
+    fn publish(&self) {
+        let shared = self.shared.as_ref().map(|shared| &shared.fanout);
+        let fanouts = shared
+            .into_iter()
+            .chain(self.own.iter().map(|own| &own.fanout));
+        let (readers, tally) = fanouts.fold((0, self.retired), |(readers, tally), fanout| {
+            (readers + fanout.readers(), tally.plus(fanout.tally()))
+        });
+        self.counters.publish(Snapshot {
+            readers: readers as u64,
+            events: tally.events,
+            bytes: tally.bytes,
+            lapped: tally.lapped,
+            dropped: tally.dropped,
+        });
+    }
+
+    fn shut(mut self) -> io::Result<()> {
+        if let Some(shared) = self.shared.as_mut() {
+            shared.fanout.shut();
+        }
+        for own in &mut self.own {
+            own.fanout.shut();
+        }
+        let started = Instant::now();
+        while !self.ended() && started.elapsed() < STOP_GRACE {
+            self.turn()?;
+        }
+        self.publish();
+        Ok(())
+    }
+
+    fn ended(&self) -> bool {
+        let shared = self.shared.iter().map(|shared| shared.turned);
+        let own = self.own.iter().map(|own| own.turned);
+        shared.chain(own).all(|turned| turned == Turned::Ended)
+    }
+}
+
+fn moved(turned: Turned) -> Turned {
+    match turned {
+        Turned::Moved => Turned::Moved,
+        Turned::Idle | Turned::Ended => Turned::Idle,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Rest {
+    Spin,
+    Park,
+}
+
+struct Pacer {
+    pace: Pace,
+    idle_since: Option<Instant>,
+}
+
+impl Pacer {
+    fn new(pace: Pace) -> Self {
+        Self {
+            pace,
+            idle_since: None,
+        }
+    }
+
+    fn moved(&mut self) {
+        self.idle_since = None;
+    }
+
+    fn idle(&mut self) -> Rest {
+        if self.pace == Pace::Spinning {
+            return Rest::Spin;
+        }
+        let since = *self.idle_since.get_or_insert_with(Instant::now);
+        match since.elapsed() >= SPIN_BEFORE_PARK {
+            true => {
+                self.idle_since = None;
+                Rest::Park
+            }
+            false => Rest::Spin,
+        }
+    }
+}

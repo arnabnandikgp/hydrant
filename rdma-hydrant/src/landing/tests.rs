@@ -181,6 +181,8 @@ fn a_reader_that_never_consumes_delays_no_other_reader_and_is_told_lapped_when_i
     rig.push(Item::event(FLOOD, TINY));
     let got = rig.settle(&[0, 1]);
     assert_eq!(got, [events([FLOOD], |_| TINY), events([FLOOD], |_| TINY)]);
+    assert!(rig.tally().lapped >= 1);
+    assert_eq!(rig.tally().dropped, 0);
 }
 
 #[test]
@@ -235,6 +237,7 @@ fn a_write_still_in_flight_holds_back_the_source_until_it_lands_and_drops_no_rea
     assert_eq!(fast, events(0..FLOOD, |_| TINY));
     assert!(!rig.closed(1));
     assert_eq!(rig.served(), 2);
+    assert_eq!(rig.tally().dropped, 0);
 }
 
 #[test]
@@ -386,6 +389,44 @@ fn the_end_reaches_every_reader_whether_following_lapped_or_joining_late() {
     );
     assert_eq!(got[1], [Got::Gone]);
     assert_eq!(rig.turn(), Turned::Ended);
+}
+
+#[test]
+fn a_shut_fan_out_ends_every_reader_with_a_shutdown_after_what_was_staged() {
+    let mut rig = Rig::new(small(), Landing::Whole, 2);
+    for meta in 0..BURST {
+        rig.push(Item::event(meta, small_len(meta)));
+    }
+    rig.turn();
+    rig.shut();
+
+    let got = rig.settle(&[0, 1]);
+
+    for got in got {
+        let (last, delivered) = got.split_last().unwrap();
+        assert_eq!(*last, Got::Ended(Ended::Shutdown));
+        assert_eq!(delivered, events(0..delivered.len() as u64, small_len));
+    }
+    assert_eq!(rig.turn(), Turned::Ended);
+}
+
+#[test]
+fn the_tally_counts_each_event_once_and_every_byte_posted_to_each_reader() {
+    let mut rig = Rig::new(small(), Landing::Whole, 3);
+    for meta in 0..SCRIPTED {
+        rig.push(Item::event(meta, small_len(meta)));
+    }
+
+    rig.settle(&[0, 1, 2]);
+
+    let posted: usize = (0..3)
+        .flat_map(|lane| rig.posts(lane))
+        .map(|post| post.len)
+        .sum();
+    let tally = rig.tally();
+    assert_eq!(tally.events, SCRIPTED);
+    assert_eq!(tally.bytes, posted as u64);
+    assert_eq!((tally.lapped, tally.dropped), (0, 0));
 }
 
 #[test]

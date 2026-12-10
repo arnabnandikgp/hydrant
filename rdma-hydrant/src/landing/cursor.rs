@@ -38,6 +38,7 @@ pub(super) enum Observed {
 pub(super) enum Pinned {
     From(u64),
     Nothing,
+    Lapped,
     Dead,
 }
 
@@ -288,7 +289,7 @@ impl<P> Cursor<P> {
         self.standing = Standing::Lapped {
             expects: boundary.seq,
         };
-        Pinned::Nothing
+        Pinned::Lapped
     }
 
     fn rewind(&mut self, to: u64) {
