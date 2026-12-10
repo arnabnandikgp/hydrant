@@ -121,6 +121,9 @@ impl<M: Plain, S: Source<M>, W: Wire> Fanout<M, S, W> {
         }
         let (mut turned, mut staged) = (Turned::Idle, 0);
         while self.flow == Flow::Open && staged < self.batch && self.copying.is_none() {
+            if self.in_flight_below_room() {
+                break;
+            }
             staged += match Pulled::from(self.source.next()) {
                 Pulled::Event(event) => self.stage_event(event),
                 Pulled::Gap { cause, resume } => self.stage_gap(cause, resume),
@@ -131,6 +134,12 @@ impl<M: Plain, S: Source<M>, W: Wire> Fanout<M, S, W> {
             turned = Turned::Moved;
         }
         turned
+    }
+
+    fn in_flight_below_room(&self) -> bool {
+        self.stream
+            .shortfall(self.largest_frame)
+            .is_some_and(|floor| self.cursors().any(|cursor| cursor.writing_below(floor)))
     }
 
     fn stage_event(&mut self, event: Event<M>) -> usize {

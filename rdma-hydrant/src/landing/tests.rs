@@ -211,21 +211,30 @@ fn a_lapped_reader_restarts_at_an_event_whose_position_its_lap_carries() {
 }
 
 #[test]
-fn a_write_still_in_flight_when_staging_laps_drops_only_that_reader() {
+fn a_write_still_in_flight_holds_back_the_source_until_it_lands_and_drops_no_reader() {
     let mut rig = Rig::new(small(), Landing::Whole, 2);
     rig.set_landing(1, Landing::Halves);
     let mut fast = Vec::new();
-
     for meta in 0..FLOOD {
         rig.push(Item::event(meta, TINY));
-        rig.turn();
-        fast.extend(rig.drain(0));
-        assert_eq!(rig.drain(1), []);
     }
 
+    for _ in 0..FLOOD {
+        rig.turn();
+        fast.extend(rig.drain(0));
+    }
+    let held = rig.queued();
+    rig.set_landing(1, Landing::Whole);
+    rig.land_rest();
+    fast.extend(rig.settle(&[0]).remove(0));
+
+    assert!(
+        held > 0,
+        "the source waits while staging is still being sent"
+    );
     assert_eq!(fast, events(0..FLOOD, |_| TINY));
-    assert!(rig.closed(1));
-    assert_eq!(rig.served(), 1);
+    assert!(!rig.closed(1));
+    assert_eq!(rig.served(), 2);
 }
 
 #[test]

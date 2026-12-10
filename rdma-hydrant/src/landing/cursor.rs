@@ -91,6 +91,10 @@ impl<P> Cursor<P> {
             && stream.settled(self.sent)
     }
 
+    pub(super) fn writing_below(&self, floor: u64) -> bool {
+        self.in_flight.oldest().is_some_and(|oldest| oldest < floor)
+    }
+
     pub(super) fn pin<B>(&mut self, floor: u64, stream: &Stream<B>) -> Pinned
     where
         B: DerefMut<Target = [u8]>,
