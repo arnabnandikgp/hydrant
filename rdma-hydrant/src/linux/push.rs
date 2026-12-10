@@ -4,9 +4,9 @@ use {
         handshake::Landing,
         verbs::{Access, Domain, Op, QueuePair, Registered, SEND_DEPTH, Transfer},
     },
-    crate::landing::{Shape, Wire},
+    crate::landing::{Completion, LINE, Posted, Reader, Shape, Wire},
     std::{
-        hint, io,
+        io,
         ops::Range,
         sync::{
             Arc,
@@ -16,15 +16,10 @@ use {
 };
 
 const WRITE: u64 = 0;
-const CONTROL_READ: u64 = 1;
-const REAPED_AT_ONCE: usize = SEND_DEPTH as usize;
-const CONTROL_WORD: usize = size_of::<u64>();
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ControlRead {
-    Idle,
-    Pending,
-}
+const LINE_WRITE: u64 = 1;
+const CONTROL_READ: u64 = 2;
+const LINES_AT: usize = LINE;
+const SCRATCH_BYTES: usize = LINES_AT + SEND_DEPTH as usize * LINE;
 
 pub(super) struct Push {
     pair: QueuePair,
@@ -33,8 +28,8 @@ pub(super) struct Push {
     capacity: u64,
     scratch: Registered,
     in_flight: u32,
-    completed: u64,
-    control_read: ControlRead,
+    lines: usize,
+    reader: Option<Reader>,
 }
 
 impl Push {
@@ -49,44 +44,54 @@ impl Push {
             domain: Arc::clone(domain),
             landing,
             capacity: shape.capacity() as u64,
-            scratch: Registered::map(domain, CONTROL_WORD, Access::Scratch)?,
+            scratch: Registered::map(domain, SCRATCH_BYTES, Access::Scratch)?,
             in_flight: 0,
-            completed: 0,
-            control_read: ControlRead::Idle,
+            lines: 0,
+            reader: None,
         })
     }
 
-    fn post(&mut self, transfer: &Transfer) -> io::Result<()> {
-        while self.in_flight >= SEND_DEPTH {
-            self.reap()?;
-            hint::spin_loop();
+    fn post(&mut self, reader: Reader, transfer: &Transfer) -> io::Result<Posted> {
+        if self.in_flight >= SEND_DEPTH {
+            return Ok(Posted::Full);
         }
         self.pair.post(transfer)?;
         self.in_flight += 1;
-        Ok(())
+        self.reader = Some(reader);
+        Ok(Posted::Sent)
     }
 
-    fn reap(&mut self) -> io::Result<()> {
-        let mut completions = [IbvWc::default(); REAPED_AT_ONCE];
-        let reaped = self.pair.reap(&mut completions)?;
-        completions[..reaped]
-            .iter()
-            .try_for_each(|completion| self.count(completion))
-    }
-
-    fn count(&mut self, completion: &IbvWc) -> io::Result<()> {
-        if completion.status != WC_SUCCESS {
-            return Err(io::Error::other(format!(
-                "an RDMA transfer completed with status {}",
-                completion.status
-            )));
+    fn ring_write(&self, at: u64, len: usize, local: u64, lkey: u32) -> io::Result<Transfer> {
+        match at.checked_add(len as u64) {
+            Some(end) if end <= self.capacity => Ok(Transfer {
+                op: Op::Write,
+                id: WRITE,
+                local,
+                lkey,
+                remote: self.landing.ring_at + at,
+                rkey: self.landing.ring_rkey,
+                len: u32::try_from(len).map_err(io::Error::other)?,
+            }),
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "a write outside the landing ring",
+            )),
         }
+    }
+
+    fn completed(&mut self, reader: Reader, completion: &IbvWc) -> Option<Completion> {
         self.in_flight -= 1;
-        match completion.wr_id {
-            CONTROL_READ => self.control_read = ControlRead::Idle,
-            _ => self.completed += 1,
+        if completion.status != WC_SUCCESS {
+            return Some(Completion::Failed { reader });
         }
-        Ok(())
+        match completion.wr_id {
+            WRITE => Some(Completion::Written { reader, writes: 1 }),
+            CONTROL_READ => Some(Completion::Consumed {
+                reader,
+                consumed: self.control_word(),
+            }),
+            _ => None,
+        }
     }
 
     fn control_word(&self) -> u64 {
@@ -94,46 +99,51 @@ impl Push {
         let word = unsafe { &*self.scratch.base().as_ptr().cast::<AtomicU64>() };
         u64::from_le(word.load(Acquire))
     }
-
-    fn inside_ring(&self, at: u64, len: usize) -> io::Result<()> {
-        match at.checked_add(len as u64) {
-            Some(end) if end <= self.capacity => Ok(()),
-            _ => Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "a write outside the landing ring",
-            )),
-        }
-    }
 }
 
 impl Wire for Push {
     type Slab = Registered;
+    type Peer = ();
 
     fn slab(&mut self, bytes: usize) -> io::Result<Registered> {
         Registered::map(&self.domain, bytes, Access::Staging)
     }
 
-    fn write(&mut self, at: u64, slab: &Registered, range: Range<usize>) -> io::Result<()> {
+    fn write(
+        &mut self,
+        reader: Reader,
+        _peer: &(),
+        at: u64,
+        slab: &Registered,
+        range: Range<usize>,
+    ) -> io::Result<Posted> {
         assert!(range.end <= slab.len());
-        self.inside_ring(at, range.len())?;
+        let transfer = self.ring_write(at, range.len(), slab.address(range.start), slab.lkey())?;
+        self.post(reader, &transfer)
+    }
+
+    fn line(
+        &mut self,
+        reader: Reader,
+        _peer: &(),
+        at: u64,
+        line: [u8; LINE],
+    ) -> io::Result<Posted> {
+        if self.in_flight >= SEND_DEPTH {
+            return Ok(Posted::Full);
+        }
+        let slot = LINES_AT + self.lines % SEND_DEPTH as usize * LINE;
+        self.scratch[slot..][..LINE].copy_from_slice(&line);
+        let local = self.scratch.address(slot);
         let transfer = Transfer {
-            op: Op::Write,
-            id: WRITE,
-            local: slab.address(range.start),
-            lkey: slab.lkey(),
-            remote: self.landing.ring_at + at,
-            rkey: self.landing.ring_rkey,
-            len: u32::try_from(range.len()).map_err(io::Error::other)?,
+            id: LINE_WRITE,
+            ..self.ring_write(at, LINE, local, self.scratch.lkey())?
         };
-        self.post(&transfer)
+        self.lines += 1;
+        self.post(reader, &transfer)
     }
 
-    fn completed(&mut self) -> io::Result<u64> {
-        self.reap()?;
-        Ok(self.completed)
-    }
-
-    fn consumed(&mut self) -> io::Result<u64> {
+    fn read_consumed(&mut self, reader: Reader, _peer: &()) -> io::Result<Posted> {
         let transfer = Transfer {
             op: Op::Read,
             id: CONTROL_READ,
@@ -141,14 +151,23 @@ impl Wire for Push {
             lkey: self.scratch.lkey(),
             remote: self.landing.control_at,
             rkey: self.landing.control_rkey,
-            len: CONTROL_WORD as u32,
+            len: size_of::<u64>() as u32,
         };
-        self.post(&transfer)?;
-        self.control_read = ControlRead::Pending;
-        while self.control_read == ControlRead::Pending {
-            self.reap()?;
-            hint::spin_loop();
-        }
-        Ok(self.control_word())
+        self.post(reader, &transfer)
     }
+
+    fn poll(&mut self) -> io::Result<Option<Completion>> {
+        let Some(reader) = self.reader else {
+            return Ok(None);
+        };
+        let mut reaped = [IbvWc::default()];
+        while self.pair.reap(&mut reaped)? > 0 {
+            if let Some(completion) = self.completed(reader, &reaped[0]) {
+                return Ok(Some(completion));
+            }
+        }
+        Ok(None)
+    }
+
+    fn close(&mut self, _peer: ()) {}
 }

@@ -1,7 +1,7 @@
 use {
     super::super::{
-        Forwarded, Forwarder, Key, LandingReader, Shape, Wire,
-        frame::{HEADER_AT, SEAL_AT, WORD},
+        Completion, Fanout, Key, LINE, LandingReader, Posted, Reader, Shape, Turned, Wire,
+        frame::{ADVANCE_AT, HEADER_AT, Header, Kind, SEAL_AT, WORD},
     },
     hydrant::journal::{Cause, Copied, Ended, Followed, Incomplete, Next, Parked, Plain, Source},
     std::{
@@ -22,7 +22,9 @@ use {
 const HORIZON_STEP: u64 = 1;
 const POSITION_STEP: u64 = 2;
 const PATTERN_STRIDE: u64 = 31;
-const LAG_POLLS: u64 = 2;
+pub(super) const SEND_DEPTH: usize = 8;
+const MOST_TURNS: usize = 1 << 20;
+const QUIET_TURNS: usize = 3;
 
 pub(super) trait Tagged: Plain + Debug + PartialEq {
     fn tag(&self) -> u64;
@@ -50,7 +52,6 @@ pub(super) fn pattern(tag: u64, len: usize) -> Vec<u8> {
 pub(super) enum Landing {
     Whole,
     Halves,
-    Lagging,
 }
 
 pub(super) enum Item<M> {
@@ -80,7 +81,7 @@ impl Item<u64> {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Got<M> {
     Event {
         seq: u64,
@@ -107,59 +108,104 @@ impl Got<u64> {
     }
 }
 
+pub(super) fn horizon_of(meta: u64) -> u64 {
+    meta + HORIZON_STEP
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Sent {
+    Data,
+    Line(Option<Kind>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Post {
+    pub(super) at: u64,
+    pub(super) len: usize,
+    pub(super) sent: Sent,
+}
+
 type Alive = fn() -> bool;
 
 pub(super) struct Rig<M: Tagged = u64> {
-    pub(super) reader: LandingReader<M, Alive>,
     pub(super) key: Key,
-    forwarder: Forwarder<M, Script<M>, TestWire>,
+    shape: Shape,
+    liveness: Alive,
+    readers: Vec<LandingReader<M, Alive>>,
+    finished: Vec<bool>,
+    fanout: Fanout<M, Script<M>, TestWire>,
     queue: Queue<M>,
-    lands: Lands,
-    log: Rc<RefCell<Vec<(u64, usize)>>>,
-    pending: Rc<RefCell<VecDeque<Pending>>>,
-    wraps: Rc<Cell<usize>>,
+    wiring: Rc<RefCell<Wiring>>,
+    counts: Rc<Counts>,
 }
 
 impl<M: Tagged> Rig<M> {
-    pub(super) fn new(shape: Shape, landing: Landing) -> Self {
-        Self::with_liveness(shape, landing, || false)
+    pub(super) fn new(shape: Shape, landing: Landing, readers: usize) -> Self {
+        Self::with_liveness(shape, landing, readers, || false)
     }
 
     pub(super) fn new_gone(shape: Shape) -> Self {
-        Self::with_liveness(shape, Landing::Whole, || true)
+        Self::with_liveness(shape, Landing::Whole, 1, || true)
     }
 
-    fn with_liveness(shape: Shape, landing: Landing, alive: Alive) -> Self {
+    fn with_liveness(shape: Shape, landing: Landing, readers: usize, liveness: Alive) -> Self {
         let key = Key::random();
-        let reader = LandingReader::new(shape, key, alive).unwrap();
+        let queue = Queue::default();
+        let counts = Rc::new(Counts::default());
+        let wiring = Rc::new(RefCell::new(Wiring::new(landing)));
+        let script = Script {
+            queue: Rc::clone(&queue),
+            counts: Rc::clone(&counts),
+            held: None,
+            meta: None,
+        };
+        let wire = TestWire(Rc::clone(&wiring));
+        let mut rig = Self {
+            key,
+            shape,
+            liveness,
+            readers: Vec::new(),
+            finished: Vec::new(),
+            fanout: Fanout::new(script, wire, shape, key).unwrap(),
+            queue,
+            wiring,
+            counts,
+        };
+        for _ in 0..readers {
+            rig.join();
+        }
+        rig
+    }
+
+    pub(super) fn join(&mut self) -> usize {
+        let reader = LandingReader::new(self.shape, self.key, self.liveness).unwrap();
+        let lane = self.readers.len();
         let lands = Lands {
             ring: reader.ring_at(),
             control: reader.control_at(),
             capacity: reader.capacity() as u64,
         };
-        let queue = Queue::default();
-        let wire = TestWire::new(lands, landing);
-        let (log, pending) = (Rc::clone(&wire.log), Rc::clone(&wire.pending));
-        let wraps = Rc::clone(&wire.wraps);
-        let script = Script {
-            queue: Rc::clone(&queue),
-            held: None,
-            meta: None,
-        };
-        Self {
-            reader,
-            key,
-            forwarder: Forwarder::new(script, wire, shape, key).unwrap(),
-            queue,
-            lands,
-            log,
-            pending,
-            wraps,
-        }
+        self.readers.push(reader);
+        self.finished.push(false);
+        let mut wiring = self.wiring.borrow_mut();
+        let landing = wiring.landing;
+        wiring.lanes.push(Lane::new(lands, landing));
+        drop(wiring);
+        let id = self.fanout.adopt(lane);
+        self.wiring.borrow_mut().lanes[lane].reader = Some(id);
+        lane
     }
 
-    pub(super) fn wraps(&self) -> usize {
-        self.wraps.get()
+    pub(super) fn reader(&mut self, lane: usize) -> &mut LandingReader<M, Alive> {
+        &mut self.readers[lane]
+    }
+
+    pub(super) fn into_reader(mut self, lane: usize) -> LandingReader<M, Alive> {
+        self.readers.swap_remove(lane)
+    }
+
+    pub(super) fn served(&self) -> usize {
+        self.fanout.readers()
     }
 
     pub(super) fn push(&self, item: Item<M>) {
@@ -170,62 +216,118 @@ impl<M: Tagged> Rig<M> {
         self.queue.borrow().len()
     }
 
-    pub(super) fn forward(&mut self) -> Forwarded {
-        self.forwarder.forward().unwrap()
+    pub(super) fn pulls(&self) -> usize {
+        self.counts.pulls.get()
     }
 
-    pub(super) fn writes(&self) -> usize {
-        self.log.borrow().len()
+    pub(super) fn copies(&self) -> usize {
+        self.counts.copies.get()
     }
 
-    pub(super) fn write_lens(&self) -> Vec<usize> {
-        self.log.borrow().iter().map(|(_, len)| *len).collect()
+    pub(super) fn turn(&mut self) -> Turned {
+        self.fanout.turn().unwrap()
     }
 
-    pub(super) fn last_write_at(&self) -> u64 {
-        self.log.borrow().last().unwrap().0
+    pub(super) fn hold_completions(&self) {
+        self.wiring.borrow_mut().held = true;
     }
 
-    pub(super) fn consumed(&self) -> u64 {
-        self.lands.consumed()
+    pub(super) fn release_completions(&self) {
+        self.wiring.borrow_mut().held = false;
     }
 
-    pub(super) fn scribble_consumed(&self, consumed: u64) {
-        self.lands.store_consumed(consumed);
+    pub(super) fn set_landing(&self, lane: usize, landing: Landing) {
+        self.wiring.borrow_mut().lanes[lane].landing = landing;
+    }
+
+    pub(super) fn choke(&self, lane: usize) {
+        self.wiring.borrow_mut().lanes[lane].choked = true;
+    }
+
+    pub(super) fn unchoke(&self, lane: usize) {
+        self.wiring.borrow_mut().lanes[lane].choked = false;
+    }
+
+    pub(super) fn closed(&self, lane: usize) -> bool {
+        self.wiring.borrow().lanes[lane].closed
+    }
+
+    pub(super) fn posts(&self, lane: usize) -> Vec<Post> {
+        self.wiring.borrow().lanes[lane].log.clone()
+    }
+
+    pub(super) fn data_lens(&self, lane: usize) -> Vec<usize> {
+        self.posts(lane)
+            .iter()
+            .filter(|post| post.sent == Sent::Data)
+            .map(|post| post.len)
+            .collect()
+    }
+
+    pub(super) fn jumps(&self, lane: usize) -> usize {
+        self.posts(lane)
+            .iter()
+            .filter(|post| post.sent == Sent::Line(Some(Kind::Jump)))
+            .count()
+    }
+
+    pub(super) fn consumed(&self, lane: usize) -> u64 {
+        self.wiring.borrow().lanes[lane].lands.consumed()
+    }
+
+    pub(super) fn scribble_consumed(&self, lane: usize, consumed: u64) {
+        self.wiring.borrow().lanes[lane]
+            .lands
+            .store_consumed(consumed);
     }
 
     pub(super) fn land_rest(&self) {
-        while let Some(pending) = self.pending.borrow_mut().pop_front() {
-            self.lands.apply(pending);
+        let mut wiring = self.wiring.borrow_mut();
+        while let Some(pending) = wiring.pending.pop_front() {
+            wiring.apply(pending);
         }
-    }
-
-    pub(super) fn land_next(&self) {
-        let next = self.pending.borrow_mut().pop_front();
-        self.lands.apply(next.expect("a pending write"));
     }
 
     pub(super) fn land_half_of_next(&self) {
-        let mut pending = self.pending.borrow_mut();
-        let next = pending.pop_front().expect("a pending write");
+        let mut wiring = self.wiring.borrow_mut();
+        let next = wiring.pending.pop_front().expect("a pending write");
         let (first, rest) = next.halves();
-        self.lands.apply(first);
-        pending.push_front(rest);
+        let lane = &wiring.lanes[first.lane];
+        lane.lands.put(first.at, first.bytes());
+        wiring.pending.push_front(rest);
     }
 
-    pub(super) fn pass(&mut self) -> Vec<Got<M>> {
-        let mut got = Vec::new();
-        while self.queued() > 0 {
-            self.forward();
-            got.extend(self.drain());
+    pub(super) fn pending(&self) -> usize {
+        self.wiring.borrow().pending.len()
+    }
+
+    pub(super) fn settle(&mut self, lanes: &[usize]) -> Vec<Vec<Got<M>>> {
+        let mut got: Vec<Vec<Got<M>>> = lanes.iter().map(|_| Vec::new()).collect();
+        let mut quiet = 0;
+        for _ in 0..MOST_TURNS {
+            let turned = self.turn();
+            let mut drained = false;
+            for (lane, into) in lanes.iter().zip(&mut got) {
+                let one = self.drain(*lane);
+                drained |= !one.is_empty();
+                into.extend(one);
+            }
+            quiet = match turned == Turned::Moved || drained {
+                true => 0,
+                false => quiet + 1,
+            };
+            if quiet == QUIET_TURNS {
+                return got;
+            }
         }
-        got
+        panic!("the fan-out settles");
     }
 
-    pub(super) fn drain(&mut self) -> Vec<Got<M>> {
+    pub(super) fn drain(&mut self, lane: usize) -> Vec<Got<M>> {
         let mut got = Vec::new();
-        loop {
-            let one = match self.reader.next() {
+        while !self.finished[lane] {
+            let reader = &mut self.readers[lane];
+            let one = match reader.next() {
                 Next::Event(event) => Got::Event {
                     seq: event.seq,
                     horizon: event.horizon,
@@ -239,61 +341,70 @@ impl<M: Tagged> Rig<M> {
                 Next::Gone => Got::Gone,
                 Next::Idle => return got,
             };
-            let ends = matches!(one, Got::Ended(_) | Got::Gone);
-            got.push(self.filled(one));
-            if ends {
-                return got;
-            }
+            self.finished[lane] = matches!(one, Got::Ended(_) | Got::Gone);
+            got.push(filled(reader, one));
         }
+        got
     }
 
     pub(super) fn plant(&self, at: u64, seal: u64, header: u64, frame: usize) {
         self.plant_head(at, seal, header);
-        self.lands
-            .put(at + (frame - WORD) as u64, &seal.to_le_bytes());
+        self.put(0, at + (frame - WORD) as u64, &seal.to_le_bytes());
     }
 
     pub(super) fn plant_head(&self, at: u64, seal: u64, header: u64) {
-        self.lands.put(at + SEAL_AT as u64, &seal.to_le_bytes());
-        self.lands.put(at + HEADER_AT as u64, &header.to_le_bytes());
+        self.put(0, at + SEAL_AT as u64, &seal.to_le_bytes());
+        self.put(0, at + HEADER_AT as u64, &header.to_le_bytes());
     }
 
-    pub(super) fn snapshot(&self, at: u64, len: usize) -> Vec<u8> {
-        let mut out = vec![0; len];
-        // SAFETY: the range lies in the ring and nothing writes it during the test step
-        unsafe { ptr::copy_nonoverlapping(self.lands.at(at), out.as_mut_ptr(), len) };
+    pub(super) fn put(&self, lane: usize, at: u64, bytes: &[u8]) {
+        self.wiring.borrow().lanes[lane].lands.put(at, bytes);
+    }
+
+    pub(super) fn snapshot(&self, lane: usize) -> Vec<u8> {
+        let wiring = self.wiring.borrow();
+        let lands = &wiring.lanes[lane].lands;
+        let mut out = vec![0; lands.capacity as usize];
+        // SAFETY: the whole ring is read while nothing writes it during the test step
+        unsafe { ptr::copy_nonoverlapping(lands.at(0), out.as_mut_ptr(), out.len()) };
         out
     }
 
-    pub(super) fn restore(&self, at: u64, bytes: &[u8]) {
-        self.lands.put(at, bytes);
+    pub(super) fn restore(&self, lane: usize, bytes: &[u8]) {
+        self.put(lane, 0, bytes);
     }
+}
 
-    fn filled(&mut self, got: Got<M>) -> Got<M> {
-        match got {
+fn filled<M: Tagged>(reader: &mut LandingReader<M, Alive>, got: Got<M>) -> Got<M> {
+    match got {
+        Got::Event {
+            seq,
+            horizon,
+            position,
+            meta,
+            mut payload,
+        } => {
+            let len = payload.capacity();
+            assert_eq!(reader.copy_into(0..len, &mut payload), Copied::Whole);
             Got::Event {
                 seq,
                 horizon,
                 position,
                 meta,
-                mut payload,
-            } => {
-                let len = payload.capacity();
-                assert_eq!(self.reader.copy_into(0..len, &mut payload), Copied::Whole);
-                Got::Event {
-                    seq,
-                    horizon,
-                    position,
-                    meta,
-                    payload,
-                }
+                payload,
             }
-            other => other,
         }
+        other => other,
     }
 }
 
 type Queue<M> = Rc<RefCell<VecDeque<Item<M>>>>;
+
+#[derive(Default)]
+struct Counts {
+    pulls: Cell<usize>,
+    copies: Cell<usize>,
+}
 
 struct Held {
     payload: Vec<u8>,
@@ -314,6 +425,13 @@ impl Held {
     }
 }
 
+struct Script<M> {
+    queue: Queue<M>,
+    counts: Rc<Counts>,
+    held: Option<Held>,
+    meta: Option<M>,
+}
+
 impl<M: Tagged> Script<M> {
     fn hold(&mut self, meta: M, len: usize, copied: Copied, whole_until: usize) -> Next<'_, M> {
         let tag = meta.tag();
@@ -332,18 +450,13 @@ impl<M: Tagged> Script<M> {
     }
 }
 
-struct Script<M> {
-    queue: Queue<M>,
-    held: Option<Held>,
-    meta: Option<M>,
-}
-
 impl<M: Tagged> Source<M> for Script<M> {
     fn next(&mut self) -> Next<'_, M> {
         self.held = None;
         let Some(item) = self.queue.borrow_mut().pop_front() else {
             return Next::Idle;
         };
+        self.counts.pulls.set(self.counts.pulls.get() + 1);
         match item {
             Item::Event { meta, len, copied } => self.hold(meta, len, copied, len),
             Item::Torn {
@@ -359,6 +472,7 @@ impl<M: Tagged> Source<M> for Script<M> {
     }
 
     fn copy(&mut self, range: Range<usize>, out: &mut [u8]) -> Copied {
+        self.counts.copies.set(self.counts.copies.get() + 1);
         match &self.held {
             Some(held) => held.copy(range, out),
             None => Copied::Refused,
@@ -400,14 +514,11 @@ impl Lands {
             at + bytes.len() as u64 <= self.capacity,
             "a write stays in the ring"
         );
+        if bytes.is_empty() {
+            return;
+        }
         // SAFETY: the range lies inside the ring, and the reader only reads it between the test's steps
         unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), self.at(at), bytes.len()) };
-    }
-
-    fn apply(&self, pending: Pending) {
-        // SAFETY: the forwarder keeps the staging a pending write names untouched until the write is counted complete
-        let bytes = unsafe { std::slice::from_raw_parts(pending.from, pending.len) };
-        self.put(pending.at, bytes);
     }
 
     fn consumed(&self) -> u64 {
@@ -424,135 +535,287 @@ impl Lands {
     }
 }
 
+enum Bytes {
+    Staged { from: *const u8, len: usize },
+    Line(Box<[u8]>),
+}
+
 struct Pending {
+    lane: usize,
+    serial: u64,
     at: u64,
-    from: *const u8,
-    len: usize,
+    bytes: Bytes,
 }
 
 impl Pending {
+    fn bytes(&self) -> &[u8] {
+        match &self.bytes {
+            // SAFETY: the fan-out keeps the staging a pending write names untouched until the write is counted complete
+            Bytes::Staged { from, len } => unsafe { std::slice::from_raw_parts(*from, *len) },
+            Bytes::Line(line) => line,
+        }
+    }
+
     fn halves(self) -> (Self, Self) {
-        let half = self.len / 2;
-        let rest = Self {
-            at: self.at + half as u64,
-            // SAFETY: the first half of the pending bytes lies inside the staging they came from
-            from: unsafe { self.from.add(half) },
-            len: self.len - half,
-        };
-        (Self { len: half, ..self }, rest)
+        let half = self.bytes().len() / 2;
+        let (first, rest) = self.split(half);
+        (first, rest.expect("a pending write of more than one byte"))
     }
 }
 
-struct TestWire {
-    lands: Lands,
-    landing: Landing,
-    frontier: u64,
-    log: Rc<RefCell<Vec<(u64, usize)>>>,
-    pending: Rc<RefCell<VecDeque<Pending>>>,
-    wraps: Rc<Cell<usize>>,
-    polls: u64,
-    issued: VecDeque<u64>,
-    lagged: u64,
+#[derive(Clone, Copy)]
+enum Op {
+    Write,
+    Line,
+    Read(u64),
 }
 
-impl TestWire {
+struct Queued {
+    op: Op,
+    serial: u64,
+    landed: bool,
+}
+
+struct Lane {
+    lands: Lands,
+    landing: Landing,
+    choked: bool,
+    reader: Option<Reader>,
+    queued: VecDeque<Queued>,
+    log: Vec<Post>,
+    frontier: u64,
+    closed: bool,
+}
+
+impl Lane {
     fn new(lands: Lands, landing: Landing) -> Self {
         Self {
             lands,
             landing,
+            choked: false,
+            reader: None,
+            queued: VecDeque::new(),
+            log: Vec::new(),
             frontier: 0,
-            log: Rc::default(),
-            pending: Rc::default(),
-            wraps: Rc::default(),
-            polls: 0,
-            issued: VecDeque::new(),
-            lagged: 0,
+            closed: false,
         }
     }
 
-    fn settled(&self) -> bool {
-        self.pending.borrow().is_empty() && self.issued.is_empty()
-    }
-
-    fn lagging_completed(&mut self) -> u64 {
-        self.polls += 1;
-        while self
-            .issued
-            .front()
-            .is_some_and(|issued| issued + LAG_POLLS <= self.polls)
-        {
-            self.issued.pop_front();
-            self.lagged += 1;
-        }
-        self.lagged
-    }
-
-    fn check_unconsumed_kept(&mut self, at: u64, len: usize) {
+    fn follow(&mut self, at: u64, len: usize, sent: Sent, line: &[u8]) {
         let capacity = self.lands.capacity;
-        let ahead = self.frontier % capacity;
-        let start = match at {
-            _ if at == ahead => self.frontier,
-            0 => {
-                self.wraps.set(self.wraps.get() + 1);
-                self.frontier.next_multiple_of(capacity)
-            }
-            _ => {
-                assert!(
-                    at < ahead && self.settled(),
-                    "a write behind the last one rewrites a frame once every earlier write completed"
-                );
-                self.frontier - ahead + at
-            }
+        assert!(at + len as u64 <= capacity, "a write stays in the ring");
+        let lap_at = self.frontier % capacity;
+        if sent == Sent::Line(Some(Kind::Skip)) {
+            assert!(at < lap_at, "a head line is re-sent behind the frontier");
+            return;
+        }
+        assert!(
+            at <= lap_at,
+            "a write lands where the last one ended or behind it"
+        );
+        self.frontier -= lap_at - at;
+        self.frontier += match sent {
+            Sent::Line(Some(Kind::Jump)) => word(line, ADVANCE_AT),
+            _ => len as u64,
         };
-        self.frontier = start + len as u64;
         assert!(
             self.frontier - self.lands.consumed() <= capacity,
             "a write never covers bytes the reader has not consumed"
         );
     }
+
+    fn completion(&mut self) -> Option<Completion> {
+        let reader = self.reader?;
+        while self.queued.front().is_some_and(|queued| queued.landed) {
+            let queued = self.queued.pop_front()?;
+            match queued.op {
+                Op::Write => return Some(Completion::Written { reader, writes: 1 }),
+                Op::Read(consumed) => return Some(Completion::Consumed { reader, consumed }),
+                Op::Line => {}
+            }
+        }
+        None
+    }
 }
+
+fn word(line: &[u8], at: usize) -> u64 {
+    u64::from_le_bytes(line[at..][..WORD].try_into().unwrap())
+}
+
+struct Wiring {
+    landing: Landing,
+    lanes: Vec<Lane>,
+    pending: VecDeque<Pending>,
+    serial: u64,
+    held: bool,
+}
+
+impl Wiring {
+    fn new(landing: Landing) -> Self {
+        Self {
+            landing,
+            lanes: Vec::new(),
+            pending: VecDeque::new(),
+            serial: 0,
+            held: false,
+        }
+    }
+
+    fn post(&mut self, lane: usize, at: u64, op: Op, bytes: Bytes) -> Posted {
+        let serial = self.serial;
+        self.serial += 1;
+        let lane_pending = self.pending.iter().any(|pending| pending.lane == lane);
+        let queue = &mut self.lanes[lane];
+        assert!(!queue.closed, "nothing is posted to a closed reader");
+        if queue.choked || queue.queued.len() >= SEND_DEPTH {
+            return Posted::Full;
+        }
+        queue.queued.push_back(Queued {
+            op,
+            serial,
+            landed: true,
+        });
+        let pending = Pending {
+            lane,
+            serial,
+            at,
+            bytes,
+        };
+        let whole = pending.bytes().len();
+        let landed = match (queue.landing, lane_pending, op) {
+            (_, _, Op::Read(_)) => return Posted::Sent,
+            (Landing::Whole, false, _) => whole,
+            (Landing::Halves, false, Op::Write) => whole / 2,
+            (Landing::Halves, false, _) => whole,
+            (_, true, _) => 0,
+        };
+        let (first, rest) = pending.split(landed);
+        queue.lands.put(first.at, first.bytes());
+        if let Some(rest) = rest {
+            queue.queued.back_mut().unwrap().landed = false;
+            self.pending.push_back(rest);
+        }
+        Posted::Sent
+    }
+
+    fn apply(&mut self, pending: Pending) {
+        let lane = &mut self.lanes[pending.lane];
+        lane.lands.put(pending.at, pending.bytes());
+        let still = self
+            .pending
+            .iter()
+            .any(|left| left.serial == pending.serial);
+        if let Some(queued) = lane
+            .queued
+            .iter_mut()
+            .find(|queued| queued.serial == pending.serial)
+        {
+            queued.landed = !still;
+        }
+    }
+
+    fn poll(&mut self) -> Option<Completion> {
+        if self.held {
+            return None;
+        }
+        self.lanes.iter_mut().find_map(Lane::completion)
+    }
+}
+
+impl Pending {
+    fn split(self, landed: usize) -> (Self, Option<Self>) {
+        if landed == self.bytes().len() {
+            return (self, None);
+        }
+        let whole = self.bytes();
+        let rest = Self {
+            lane: self.lane,
+            serial: self.serial,
+            at: self.at + landed as u64,
+            bytes: match &self.bytes {
+                Bytes::Staged { from, len } => Bytes::Staged {
+                    // SAFETY: the landed prefix lies inside the staging the write came from
+                    from: unsafe { from.add(landed) },
+                    len: len - landed,
+                },
+                Bytes::Line(_) => Bytes::Line(whole[landed..].into()),
+            },
+        };
+        let first = Self {
+            bytes: Bytes::Line(whole[..landed].into()),
+            ..self
+        };
+        (first, Some(rest))
+    }
+}
+
+struct TestWire(Rc<RefCell<Wiring>>);
 
 impl Wire for TestWire {
     type Slab = Box<[u8]>;
+    type Peer = usize;
 
     fn slab(&mut self, bytes: usize) -> io::Result<Self::Slab> {
         Ok(vec![0; bytes].into_boxed_slice())
     }
 
-    fn write(&mut self, at: u64, slab: &Self::Slab, range: Range<usize>) -> io::Result<()> {
+    fn write(
+        &mut self,
+        _reader: Reader,
+        lane: &usize,
+        at: u64,
+        slab: &Self::Slab,
+        range: Range<usize>,
+    ) -> io::Result<Posted> {
         let bytes = &slab[range];
-        self.check_unconsumed_kept(at, bytes.len());
-        self.log.borrow_mut().push((at, bytes.len()));
-        let mut pending = self.pending.borrow_mut();
-        let landed = match (self.landing, pending.is_empty()) {
-            (Landing::Whole | Landing::Lagging, _) => bytes.len(),
-            (Landing::Halves, true) => bytes.len() / 2,
-            (Landing::Halves, false) => 0,
+        let mut wiring = self.0.borrow_mut();
+        let staged = Bytes::Staged {
+            from: bytes.as_ptr(),
+            len: bytes.len(),
         };
-        self.lands.put(at, &bytes[..landed]);
-        if self.landing == Landing::Lagging {
-            self.issued.push_back(self.polls);
+        let posted = wiring.post(*lane, at, Op::Write, staged);
+        if posted == Posted::Sent {
+            wiring.lanes[*lane].log(at, bytes.len(), Sent::Data, bytes);
         }
-        if landed < bytes.len() {
-            pending.push_back(Pending {
-                at: at + landed as u64,
-                from: bytes[landed..].as_ptr(),
-                len: bytes.len() - landed,
-            });
-        }
-        Ok(())
+        Ok(posted)
     }
 
-    fn completed(&mut self) -> io::Result<u64> {
-        Ok(match self.landing {
-            Landing::Lagging => self.lagging_completed(),
-            Landing::Whole | Landing::Halves => {
-                (self.log.borrow().len() - self.pending.borrow().len()) as u64
-            }
-        })
+    fn line(
+        &mut self,
+        _reader: Reader,
+        lane: &usize,
+        at: u64,
+        line: [u8; LINE],
+    ) -> io::Result<Posted> {
+        let mut wiring = self.0.borrow_mut();
+        let posted = wiring.post(*lane, at, Op::Line, Bytes::Line(line.into()));
+        if posted == Posted::Sent {
+            let kind = Header::of(word(&line, HEADER_AT)).kind;
+            wiring.lanes[*lane].log(at, LINE, Sent::Line(kind), &line);
+        }
+        Ok(posted)
     }
 
-    fn consumed(&mut self) -> io::Result<u64> {
-        Ok(self.lands.consumed())
+    fn read_consumed(&mut self, _reader: Reader, lane: &usize) -> io::Result<Posted> {
+        let mut wiring = self.0.borrow_mut();
+        let consumed = wiring.lanes[*lane].lands.consumed();
+        Ok(wiring.post(*lane, 0, Op::Read(consumed), Bytes::Line(Box::new([]))))
+    }
+
+    fn poll(&mut self) -> io::Result<Option<Completion>> {
+        Ok(self.0.borrow_mut().poll())
+    }
+
+    fn close(&mut self, lane: usize) {
+        let mut wiring = self.0.borrow_mut();
+        wiring.lanes[lane].closed = true;
+        wiring.pending.retain(|pending| pending.lane != lane);
+    }
+}
+
+impl Lane {
+    fn log(&mut self, at: u64, len: usize, sent: Sent, bytes: &[u8]) {
+        self.follow(at, len, sent, bytes);
+        self.log.push(Post { at, len, sent });
     }
 }

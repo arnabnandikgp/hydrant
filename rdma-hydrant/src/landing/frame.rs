@@ -1,7 +1,10 @@
-use hydrant::journal::{Cause, Ended};
+use {
+    super::Key,
+    hydrant::journal::{Cause, Ended},
+};
 
 pub const CONTROL_BYTES: usize = LINE;
-pub(super) const LINE: usize = 64;
+pub const LINE: usize = 64;
 pub(super) const WORD: usize = size_of::<u64>();
 pub(super) const SEAL_AT: usize = 0;
 pub(super) const HEADER_AT: usize = SEAL_AT + WORD;
@@ -11,15 +14,17 @@ pub(super) const HORIZON_AT: usize = SEQ_AT + WORD;
 pub(super) const POSITION_AT: usize = HORIZON_AT + WORD;
 pub(super) const META_AT: usize = POSITION_AT + WORD;
 pub(super) const RESUME_AT: usize = BODY_AT;
+pub(super) const ADVANCE_AT: usize = BODY_AT;
+pub(super) const NEXT_SEQ_AT: usize = BODY_AT + WORD;
 pub(super) const CAUSE_AT: usize = RESUME_AT + WORD;
 pub(super) const LANE_AT: usize = CAUSE_AT + HALF;
 pub(super) const EVENTS_AT: usize = LANE_AT + HALF;
 pub(super) const FINISH_AT: usize = BODY_AT;
-pub(super) const LAPPED_BODY: usize = WORD;
+const _: () = assert!(LAPPED_BODY == JUMP_BODY && frame_bytes(JUMP_BODY) == LINE);
+pub(super) const LAPPED_BODY: usize = 2 * WORD;
 pub(super) const GAP_BODY: usize = EVENTS_AT + WORD - BODY_AT;
 pub(super) const FINISH_BODY: usize = HALF;
-pub(super) const WRAP_BODY: usize = 0;
-pub(super) const SKIP_BODY: usize = 0;
+pub(super) const JUMP_BODY: usize = 2 * WORD;
 pub(super) const LARGEST_BODY: usize = (1 << BODY_BITS) - 1;
 const HALF: usize = size_of::<u32>();
 pub(super) const BODY_BITS: u32 = 56;
@@ -28,7 +33,7 @@ const KINDS: [Kind; 6] = [
     Kind::Gap,
     Kind::Lapped,
     Kind::Ended,
-    Kind::Wrap,
+    Kind::Jump,
     Kind::Skip,
 ];
 const FINISHES: [Finish; 3] = [
@@ -51,7 +56,7 @@ pub(super) enum Kind {
     Gap,
     Lapped,
     Ended,
-    Wrap,
+    Jump,
     Skip,
 }
 
@@ -66,10 +71,26 @@ impl Kind {
             Self::Gap => body == GAP_BODY,
             Self::Lapped => body == LAPPED_BODY,
             Self::Ended => body == FINISH_BODY,
-            Self::Wrap => body == WRAP_BODY,
-            Self::Skip => body == SKIP_BODY,
+            Self::Jump => body == JUMP_BODY,
+            Self::Skip => true,
         }
     }
+}
+
+pub(super) fn seal(frame: &mut [u8], key: Key, seq: u64, kind: Kind, body: usize) {
+    let seal = key.seal(seq).to_le_bytes();
+    let tail = frame_bytes(body) - WORD;
+    frame[SEAL_AT..][..WORD].copy_from_slice(&seal);
+    frame[HEADER_AT..][..WORD].copy_from_slice(&Header::word(kind, body).to_le_bytes());
+    frame[tail..][..WORD].copy_from_slice(&seal);
+}
+
+pub(super) fn line(key: Key, seq: u64, kind: Kind, words: [u64; 2]) -> [u8; LINE] {
+    let mut line = [0; LINE];
+    seal(&mut line, key, seq, kind, JUMP_BODY);
+    line[BODY_AT..][..WORD].copy_from_slice(&words[0].to_le_bytes());
+    line[NEXT_SEQ_AT..][..WORD].copy_from_slice(&words[1].to_le_bytes());
+    line
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

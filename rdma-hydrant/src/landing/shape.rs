@@ -2,7 +2,6 @@ use super::frame::{LINE, event_body, frame_bytes};
 
 const MIN_RING_FRAMES: usize = 2;
 const RING_FLOOR: usize = 1 << 20;
-const BATCH_BYTES: usize = 256 << 10;
 const LARGEST_RECORDED_PAYLOAD: usize = u32::MAX as usize;
 const LARGEST_RING: usize = smallest_ring(frame_bytes(LARGEST_RECORDED_PAYLOAD + LINE));
 
@@ -37,10 +36,6 @@ impl Shape {
 
     pub fn largest_frame(&self) -> usize {
         self.largest_frame
-    }
-
-    pub(super) fn slab_bytes(&self) -> usize {
-        self.largest_frame + LINE + BATCH_BYTES
     }
 }
 

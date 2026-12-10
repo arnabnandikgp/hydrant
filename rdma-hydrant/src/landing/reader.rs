@@ -2,9 +2,9 @@ use {
     super::{
         Key, Liveness, PARK_FOR, Shape,
         frame::{
-            CAUSE_AT, CauseWords, EVENTS_AT, FINISH_AT, Finish, HEADER_AT, HORIZON_AT, Header,
-            Kind, LANE_AT, LINE, META_AT, POSITION_AT, RESUME_AT, SEAL_AT, SEQ_AT, WORD,
-            event_body,
+            ADVANCE_AT, CAUSE_AT, CauseWords, EVENTS_AT, FINISH_AT, Finish, HEADER_AT, HORIZON_AT,
+            Header, Kind, LANE_AT, LINE, META_AT, NEXT_SEQ_AT, POSITION_AT, RESUME_AT, SEAL_AT,
+            SEQ_AT, WORD, event_body,
         },
         region::Region,
     },
@@ -112,22 +112,38 @@ impl<M: Plain, L: Liveness> LandingReader<M, L> {
             Some(Kind::Gap) => frame(Carries::Gap),
             Some(Kind::Lapped) => frame(Carries::Lapped),
             Some(Kind::Ended) => frame(Carries::Ended),
-            Some(Kind::Wrap) => Landed::Wrap,
+            Some(Kind::Jump) => Landed::Jump {
+                advance: self.region.field(at + ADVANCE_AT),
+                next_seq: self.region.field(at + NEXT_SEQ_AT),
+            },
             Some(Kind::Skip) => Landed::Skip(header.bytes()),
             None => Landed::Malformed,
         }
     }
 
     fn take(&mut self, frame: Frame) -> Next<'_, M> {
-        self.seq += 1;
         self.position += frame.bytes as u64;
         match frame.carries {
-            Carries::Event => self.event(frame),
-            Carries::Gap => self.gap(frame.at),
-            Carries::Lapped => Next::Lapped {
-                resume: self.region.field(frame.at + RESUME_AT),
-            },
-            Carries::Ended => self.finish(frame.at),
+            Carries::Event => self.counted().event(frame),
+            Carries::Gap => self.counted().gap(frame.at),
+            Carries::Lapped => self.lapped(frame.at),
+            Carries::Ended => self.counted().finish(frame.at),
+        }
+    }
+
+    fn counted(&mut self) -> &mut Self {
+        self.seq = self.seq.wrapping_add(1);
+        self
+    }
+
+    fn lapped(&mut self, at: usize) -> Next<'_, M> {
+        let next_seq = self.region.field(at + NEXT_SEQ_AT);
+        if next_seq < self.seq {
+            return self.end(Finish::Gone);
+        }
+        self.seq = next_seq;
+        Next::Lapped {
+            resume: self.region.field(at + RESUME_AT),
         }
     }
 
@@ -175,13 +191,20 @@ impl<M: Plain, L: Liveness> LandingReader<M, L> {
         finish.next()
     }
 
-    fn wrap(&mut self) {
-        self.skip(self.room_to_end());
+    fn jump(&mut self, advance: u64, next_seq: u64) -> Stepped {
+        let line = LINE as u64;
+        let fits =
+            advance.is_multiple_of(line) && (line..=self.room_to_end() as u64).contains(&advance);
+        if !fits || next_seq < self.seq {
+            return Stepped::Malformed;
+        }
+        self.seq = next_seq;
+        self.position += advance;
+        Stepped::Over
     }
 
     fn skip(&mut self, bytes: usize) {
-        self.seq += 1;
-        self.position += bytes as u64;
+        self.counted().position += bytes as u64;
     }
 
     fn idle(&mut self) -> Next<'_, M> {
@@ -221,7 +244,11 @@ impl<M: Plain, L: Liveness> Source<M> for LandingReader<M, L> {
             match self.landed() {
                 Landed::Pending => break,
                 Landed::Malformed => return self.end(Finish::Gone),
-                Landed::Wrap => self.wrap(),
+                Landed::Jump { advance, next_seq } => {
+                    if self.jump(advance, next_seq) == Stepped::Malformed {
+                        return self.end(Finish::Gone);
+                    }
+                }
                 Landed::Skip(bytes) => self.skip(bytes),
                 Landed::Sealed(frame) => {
                     self.empty_polls = 0;
@@ -309,8 +336,14 @@ struct Frame {
 enum Landed {
     Pending,
     Sealed(Frame),
-    Wrap,
+    Jump { advance: u64, next_seq: u64 },
     Skip(usize),
+    Malformed,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stepped {
+    Over,
     Malformed,
 }
 

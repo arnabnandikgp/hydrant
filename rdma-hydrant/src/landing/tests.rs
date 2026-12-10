@@ -2,17 +2,20 @@ mod rig;
 
 use {
     super::{
-        Forwarded, Key, Shape,
-        forwarder::CHUNK,
-        frame::{BODY_AT, BODY_BITS, Header, Kind, LINE, WORD, event_body, frame_bytes},
-        reader::EMPTY_POLLS_PER_LIVENESS_CHECK,
+        Key, LINE, Shape, Turned,
+        fanout::CHUNK,
+        frame::{
+            ADVANCE_AT, BODY_AT, BODY_BITS, Header, Kind, NEXT_SEQ_AT, WORD, event_body,
+            frame_bytes, line,
+        },
+        reader::{EMPTY_POLLS_PER_LIVENESS_CHECK, STEPS_PER_NEXT},
     },
     hydrant::{
         Event, Received, Subscriber,
         journal::{Cause, Copied, Ended, Next, Parked, Source},
         wincode::{SchemaRead, SchemaWrite},
     },
-    rig::{Got, Item, Landing, Rig, pattern},
+    rig::{Got, Item, Landing, Rig, Sent, horizon_of, pattern},
 };
 
 const SIZES: [usize; 6] = [0, 1, 200, 4096, 65_536, 3 << 20];
@@ -28,22 +31,50 @@ const FLOOD: u64 = 100;
 const STALE_SEQ: u64 = 0;
 const ABSURD_BODY: usize = u32::MAX as usize;
 const BAD_KIND: u32 = 9;
+const READER_COUNTS: [usize; 4] = [1, 2, 16, 300];
+const SCRIPTED: u64 = 24;
+const JOIN_ORDERS: [[u64; 3]; 5] = [[0, 0, 0], [0, 3, 7], [7, 3, 0], [2, 2, 9], [11, 0, 5]];
+const LAND_ALL_EVERY: u64 = 3;
+const FUZZ_ROUNDS: u64 = 3000;
+const FUZZ_NEXTS: usize = 8;
+const FUZZ_KINDS: u64 = 8;
+const FUZZ_SEED: u64 = 0x9E37_79B9_7F4A_7C15;
+const BEHIND_SEQ: u64 = 2;
+const AHEAD_SEQ: u64 = 5;
+const COALESCED: u64 = 6;
 
 fn small() -> Shape {
     let largest_frame = frame_bytes(event_body::<u64>(SMALL_PAYLOAD));
     Shape::new(SMALL_RING, largest_frame).unwrap()
 }
 
+fn tiny_frame() -> usize {
+    frame_bytes(event_body::<u64>(TINY))
+}
+
+fn small_len(meta: u64) -> usize {
+    [SMALL_PAYLOAD, TINY, SMALL_PAYLOAD / 2, 0][meta as usize % 4]
+}
+
+fn events(metas: impl IntoIterator<Item = u64>, len: impl Fn(u64) -> usize) -> Vec<Got<u64>> {
+    metas
+        .into_iter()
+        .map(|meta| Got::event(meta, len(meta)))
+        .collect()
+}
+
 #[test]
 fn every_single_event_size_arrives_whole_with_its_fields_and_only_once() {
-    let mut rig = Rig::new(Shape::offered::<u64>(LARGEST), Landing::Whole);
+    let mut rig = Rig::new(Shape::offered::<u64>(LARGEST), Landing::Whole, 1);
     for (meta, len) in SIZES.into_iter().enumerate() {
         rig.push(Item::event(meta as u64, len));
-        assert_eq!(rig.forward(), Forwarded::Moved);
+        rig.settle(&[]);
 
-        let Next::Event(event) = rig.reader.next() else {
+        let reader = rig.reader(0);
+        let Next::Event(event) = reader.next() else {
             panic!("an event of {len} bytes");
         };
+        let meta = meta as u64;
         assert_eq!(
             (
                 event.seq,
@@ -52,188 +83,272 @@ fn every_single_event_size_arrives_whole_with_its_fields_and_only_once() {
                 *event.meta,
                 event.len
             ),
-            (
-                meta as u64,
-                meta as u64 + 1,
-                meta as u64 + 2,
-                meta as u64,
-                len
-            )
+            (meta, meta + 1, meta + 2, meta, len)
         );
         let mut out = Vec::new();
-        assert_eq!(rig.reader.copy_into(0..len, &mut out), Copied::Whole);
-        assert_eq!(out, pattern(meta as u64, len));
-        assert_eq!(rig.reader.lend(0..len), None);
+        assert_eq!(reader.copy_into(0..len, &mut out), Copied::Whole);
+        assert_eq!(out, pattern(meta, len));
+        assert_eq!(reader.lend(0..len), None);
         let mut part = vec![0; len / 2];
-        assert_eq!(
-            rig.reader.copy(len / 2..len / 2 * 2, &mut part),
-            Copied::Whole
-        );
-        assert_eq!(part, pattern(meta as u64, len)[len / 2..len / 2 * 2]);
-        assert_eq!(rig.reader.copy_into(0..len + 1, &mut out), Copied::Refused);
-        assert!(matches!(rig.reader.next(), Next::Idle));
+        assert_eq!(reader.copy(len / 2..len / 2 * 2, &mut part), Copied::Whole);
+        assert_eq!(part, pattern(meta, len)[len / 2..len / 2 * 2]);
+        assert_eq!(reader.copy_into(0..len + 1, &mut out), Copied::Refused);
+        assert!(matches!(reader.next(), Next::Idle));
     }
 }
 
 #[test]
-fn each_event_of_a_burst_is_written_as_soon_as_it_is_staged() {
-    let mut rig = Rig::new(Shape::offered::<u64>(LARGEST), Landing::Whole);
+fn a_reader_first_receives_a_jump_and_then_a_burst_in_one_write() {
+    let mut rig = Rig::new(Shape::offered::<u64>(LARGEST), Landing::Whole, 1);
     for meta in 0..BURST {
         rig.push(Item::event(meta, meta as usize * 100));
     }
 
-    assert_eq!(rig.forward(), Forwarded::Moved);
+    assert_eq!(rig.turn(), Turned::Moved);
 
-    let frames: Vec<_> = (0..BURST)
+    let frames: usize = (0..BURST)
         .map(|meta| frame_bytes(event_body::<u64>(meta as usize * 100)))
-        .collect();
-    assert_eq!(rig.write_lens(), frames);
-    let expected: Vec<_> = (0..BURST)
-        .map(|meta| Got::event(meta, meta as usize * 100))
-        .collect();
-    assert_eq!(rig.drain(), expected);
+        .sum();
+    let posts = rig.posts(0);
+    assert_eq!(posts[0].sent, Sent::Line(Some(Kind::Jump)));
+    assert_eq!((posts[0].at, posts[1].at), (0, LINE as u64));
+    assert_eq!(rig.data_lens(0), [frames]);
+    assert_eq!(rig.drain(0), events(0..BURST, |meta| meta as usize * 100));
 }
 
 #[test]
-fn a_burst_written_frame_by_frame_is_delivered_as_each_frame_lands_whole() {
-    let mut rig = Rig::new(Shape::offered::<u64>(LARGEST), Landing::Halves);
+fn a_half_landed_batch_delivers_only_the_frames_that_landed_whole() {
+    let mut rig = Rig::new(Shape::offered::<u64>(LARGEST), Landing::Halves, 1);
     let lens = [TINY, 100, 3000];
     for (meta, len) in lens.into_iter().enumerate() {
         rig.push(Item::event(meta as u64, len));
     }
 
-    rig.forward();
+    rig.turn();
 
-    let frames = lens.map(|len| frame_bytes(event_body::<u64>(len)));
-    assert_eq!(rig.write_lens(), frames);
-    let expected: Vec<_> = lens
-        .into_iter()
-        .enumerate()
-        .map(|(meta, len)| Got::event(meta as u64, len))
-        .collect();
-    assert_eq!(rig.drain(), []);
-    rig.land_next();
-    assert_eq!(rig.drain(), expected[..1]);
+    let expected = events(0..lens.len() as u64, |meta| lens[meta as usize]);
+    assert_eq!(rig.drain(0), expected[..2]);
     rig.land_half_of_next();
-    assert_eq!(rig.drain(), []);
+    assert_eq!(rig.drain(0), []);
     rig.land_rest();
-    assert_eq!(rig.drain(), expected[1..]);
+    assert_eq!(rig.drain(0), expected[2..]);
 }
 
 #[test]
-fn a_frame_that_does_not_fit_before_the_ring_end_follows_a_wrap_at_every_fill_level() {
+fn a_frame_that_does_not_fit_before_the_ring_end_follows_a_jump_at_every_fill_level() {
     for fill in 0..SMALL_RING / LINE {
-        let mut rig = Rig::new(small(), Landing::Whole);
+        let mut rig = Rig::new(small(), Landing::Whole, 1);
         for meta in 0..fill as u64 {
             rig.push(Item::event(meta, TINY));
         }
-        assert_eq!(rig.pass().len(), fill);
+        assert_eq!(rig.settle(&[0])[0].len(), fill);
         for meta in 0..LAPS as u64 * 4 {
-            let len = [SMALL_PAYLOAD, TINY, SMALL_PAYLOAD / 2, 0][meta as usize % 4];
-            rig.push(Item::event(meta, len));
-            rig.forward();
-            assert_eq!(rig.drain(), vec![Got::event(meta, len)], "fill {fill}");
+            rig.push(Item::event(meta, small_len(meta)));
+            assert_eq!(
+                rig.settle(&[0]),
+                [vec![Got::event(meta, small_len(meta))]],
+                "fill {fill}"
+            );
         }
-        assert!(rig.wraps() > 0, "fill {fill}");
+        assert!(rig.jumps(0) > 1, "fill {fill}");
     }
 }
 
 #[test]
-fn a_burst_that_reaches_the_ring_end_continues_at_its_start_and_arrives_whole() {
-    let mut rig = Rig::new(small(), Landing::Halves);
-    for meta in 0..12 {
-        rig.push(Item::event(meta, TINY));
-    }
-    rig.forward();
-    rig.land_rest();
-    rig.drain();
-    let (before, end) = (rig.writes(), rig.last_write_at());
-    for meta in 0..6 {
-        rig.push(Item::event(meta, TINY));
-    }
-
-    rig.forward();
-
-    assert_eq!(rig.writes() - before, 6);
-    assert!(rig.last_write_at() < end);
-    rig.land_rest();
-    assert_eq!(
-        rig.drain(),
-        (0..6)
-            .map(|meta| Got::event(meta, TINY))
-            .collect::<Vec<_>>()
-    );
-}
-
-#[test]
-fn a_slow_reader_holds_the_writer_back_and_loses_nothing() {
-    let mut rig = Rig::new(small(), Landing::Whole);
+fn a_reader_that_never_consumes_delays_no_other_reader_and_is_told_lapped_when_it_resumes() {
+    let mut rig = Rig::new(small(), Landing::Whole, 2);
+    let mut fast = Vec::new();
     for meta in 0..FLOOD {
-        rig.push(Item::event(meta, meta as usize % SMALL_PAYLOAD));
+        rig.push(Item::event(meta, TINY));
+        assert_eq!(rig.turn(), Turned::Moved);
+        assert_eq!(rig.queued(), 0, "the source is never withheld");
+        fast.extend(rig.drain(0));
     }
-    let (mut delivered, mut withheld) = (Vec::new(), 0);
+    assert_eq!(fast, events(0..FLOOD, |_| TINY));
 
-    loop {
-        while rig.forward() == Forwarded::Moved {}
-        let queued = rig.queued();
-        if rig.forward() == Forwarded::Withheld {
-            withheld += 1;
-            assert_eq!(rig.queued(), queued);
-        }
-        let got = rig.drain();
-        if got.is_empty() {
-            break;
-        }
-        delivered.extend(got);
+    let stalled = rig.drain(1);
+    let kept = stalled.len();
+    assert!(kept > 0 && kept < (SMALL_RING / tiny_frame()));
+    assert_eq!(stalled, events(0..kept as u64, |_| TINY));
+    rig.settle(&[0]);
+    assert_eq!(rig.drain(1), [Got::Lapped(horizon_of(FLOOD - 1))]);
+    rig.push(Item::event(FLOOD, TINY));
+    let got = rig.settle(&[0, 1]);
+    assert_eq!(got, [events([FLOOD], |_| TINY), events([FLOOD], |_| TINY)]);
+}
+
+#[test]
+fn a_write_still_in_flight_when_staging_laps_drops_only_that_reader() {
+    let mut rig = Rig::new(small(), Landing::Whole, 2);
+    rig.set_landing(1, Landing::Halves);
+    let mut fast = Vec::new();
+
+    for meta in 0..FLOOD {
+        rig.push(Item::event(meta, TINY));
+        rig.turn();
+        fast.extend(rig.drain(0));
+        assert_eq!(rig.drain(1), []);
     }
 
-    let expected: Vec<_> = (0..FLOOD)
-        .map(|meta| Got::event(meta, meta as usize % SMALL_PAYLOAD))
-        .collect();
-    assert!(withheld > 1);
-    assert_eq!(delivered, expected);
+    assert_eq!(fast, events(0..FLOOD, |_| TINY));
+    assert!(rig.closed(1));
+    assert_eq!(rig.served(), 1);
+}
+
+#[test]
+fn a_full_send_queue_coalesces_into_one_write_next_turn() {
+    let mut rig = Rig::new(small(), Landing::Whole, 1);
+    rig.hold_completions();
+    let mut meta = 0;
+    while rig.data_lens(0).len() < 3 {
+        rig.push(Item::event(meta, TINY));
+        rig.turn();
+        meta += 1;
+    }
+    let written = rig.data_lens(0).len();
+    for _ in 0..COALESCED {
+        rig.push(Item::event(meta, TINY));
+        rig.turn();
+        meta += 1;
+    }
+    assert_eq!(rig.data_lens(0).len(), written);
+
+    rig.release_completions();
+    rig.turn();
+
+    assert_eq!(
+        rig.data_lens(0)[written..],
+        [COALESCED as usize * tiny_frame()]
+    );
+    let mut got = rig.settle(&[0]).remove(0);
+    let written = rig.data_lens(0).len();
+    rig.choke(0);
+    for _ in 0..COALESCED {
+        rig.push(Item::event(meta, TINY));
+        rig.turn();
+        meta += 1;
+    }
+    rig.unchoke(0);
+    rig.turn();
+    assert_eq!(
+        rig.data_lens(0)[written..],
+        [COALESCED as usize * tiny_frame()]
+    );
+    got.extend(rig.settle(&[0]).remove(0));
+    assert_eq!(got, events(0..meta, |_| TINY));
+}
+
+#[test]
+fn every_reader_delivers_the_scripted_events_from_its_join_point_once_and_in_order() {
+    for order in JOIN_ORDERS {
+        let mut rig = Rig::new(small(), Landing::Halves, 0);
+        let mut got: Vec<Vec<Got<u64>>> = Vec::new();
+        for step in 0..SCRIPTED {
+            for _ in order.iter().filter(|joins| **joins == step) {
+                rig.join();
+                got.push(Vec::new());
+            }
+            rig.push(Item::event(step, small_len(step)));
+            rig.turn();
+            if rig.pending() > 0 {
+                rig.land_half_of_next();
+            }
+            if step % LAND_ALL_EVERY == 0 {
+                rig.land_rest();
+            }
+            for (lane, into) in got.iter_mut().enumerate() {
+                into.extend(rig.drain(lane));
+            }
+        }
+        let lanes: Vec<_> = (0..got.len()).collect();
+        for lane in &lanes {
+            rig.set_landing(*lane, Landing::Whole);
+        }
+        rig.land_rest();
+        for (into, rest) in got.iter_mut().zip(rig.settle(&lanes)) {
+            into.extend(rest);
+        }
+
+        let mut joins = order;
+        joins.sort();
+        for (lane, from) in joins.into_iter().enumerate() {
+            assert_eq!(got[lane], events(from..SCRIPTED, small_len), "{order:?}");
+        }
+    }
+}
+
+#[test]
+fn one_read_of_the_source_serves_every_reader() {
+    for readers in READER_COUNTS {
+        let mut rig = Rig::new(small(), Landing::Whole, readers);
+        for meta in 0..SCRIPTED {
+            rig.push(Item::event(meta, small_len(meta)));
+        }
+
+        let lanes: Vec<_> = (0..readers).collect();
+        let got = rig.settle(&lanes);
+
+        assert!(got.iter().all(|got| *got == events(0..SCRIPTED, small_len)));
+        assert_eq!(rig.pulls(), SCRIPTED as usize);
+        assert_eq!(rig.copies(), SCRIPTED as usize);
+    }
 }
 
 #[test]
 fn gaps_laps_and_the_end_are_forwarded_and_nothing_is_pulled_after_the_end() {
-    let mut rig = Rig::new(small(), Landing::Whole);
+    let mut rig = Rig::new(small(), Landing::Whole, 1);
     let dropped = Cause::Dropped { lane: 3, events: 9 };
     rig.push(Item::Gap(dropped, 77));
     rig.push(Item::Gap(Cause::Torn { lane: 2 }, 78));
     rig.push(Item::Lapped(88));
-    rig.push(Item::Ended(Ended::Shutdown));
     rig.push(Item::event(1, TINY));
+    rig.push(Item::Ended(Ended::Shutdown));
+    rig.push(Item::event(2, TINY));
 
-    assert_eq!(rig.forward(), Forwarded::Ended);
-    assert_eq!(rig.forward(), Forwarded::Ended);
+    rig.settle(&[]);
+    assert_eq!(rig.turn(), Turned::Ended);
+    assert_eq!(rig.turn(), Turned::Ended);
 
     assert_eq!(rig.queued(), 1);
     assert_eq!(
-        rig.drain(),
+        rig.drain(0),
         vec![
             Got::Gap(dropped, 77),
             Got::Gap(Cause::Torn { lane: 2 }, 78),
             Got::Lapped(88),
+            Got::event(1, TINY),
             Got::Ended(Ended::Shutdown)
         ]
     );
-    assert!(matches!(rig.reader.next(), Next::Ended(Ended::Shutdown)));
+    assert!(matches!(rig.reader(0).next(), Next::Ended(Ended::Shutdown)));
 }
 
 #[test]
-fn a_gone_source_ends_the_reader_as_gone() {
-    let mut rig = Rig::new(small(), Landing::Whole);
-    rig.push(Item::event(1, TINY));
+fn the_end_reaches_every_reader_whether_following_lapped_or_joining_late() {
+    let mut rig = Rig::new(small(), Landing::Whole, 2);
+    for meta in 0..FLOOD {
+        rig.push(Item::event(meta, TINY));
+        rig.turn();
+        rig.drain(0);
+    }
     rig.push(Item::Gone);
+    rig.settle(&[0]);
+    let late = rig.join();
 
-    assert_eq!(rig.forward(), Forwarded::Ended);
-
-    assert_eq!(rig.drain(), vec![Got::event(1, TINY), Got::Gone]);
+    let got = rig.settle(&[1, late]);
+    let kept = got[0].len() - 2;
+    assert_eq!(got[0][..kept], events(0..kept as u64, |_| TINY));
+    assert_eq!(
+        got[0][kept..],
+        [Got::Lapped(horizon_of(FLOOD - 1)), Got::Gone]
+    );
+    assert_eq!(got[1], [Got::Gone]);
+    assert_eq!(rig.turn(), Turned::Ended);
 }
 
 #[test]
-fn an_event_the_journal_lapped_during_the_copy_is_skipped() {
-    let mut rig = Rig::new(small(), Landing::Whole);
+fn an_event_the_journal_lapped_during_its_only_copy_is_never_sent() {
+    let mut rig = Rig::new(small(), Landing::Whole, 1);
     rig.push(Item::event(1, TINY));
     rig.push(Item::Event {
         meta: 2,
@@ -242,199 +357,285 @@ fn an_event_the_journal_lapped_during_the_copy_is_skipped() {
     });
     rig.push(Item::event(3, TINY));
 
-    rig.forward();
+    let got = rig.settle(&[0]);
 
-    assert_eq!(rig.drain(), vec![Got::event(1, TINY), Got::event(3, TINY)]);
+    assert_eq!(rig.data_lens(0).iter().sum::<usize>(), 2 * tiny_frame());
+    assert_eq!(got, [vec![Got::event(1, TINY), Got::event(3, TINY)]]);
 }
 
 #[test]
 fn a_large_event_goes_out_one_write_per_chunk_with_the_tail_seal_in_the_last() {
-    let mut rig = Rig::new(Shape::offered::<u64>(LARGEST), Landing::Whole);
+    let mut rig = Rig::new(Shape::offered::<u64>(LARGEST), Landing::Whole, 1);
     let len = CHUNKS * CHUNK + 1;
     rig.push(Item::event(1, len));
 
-    rig.forward();
+    rig.settle(&[]);
 
     let head = BODY_AT + event_body::<u64>(0);
     let frame = frame_bytes(event_body::<u64>(len));
     let mut lens = vec![head + CHUNK];
     lens.extend([CHUNK; CHUNKS - 1]);
     lens.push(frame - head - CHUNKS * CHUNK);
-    assert_eq!(rig.write_lens(), lens);
+    assert_eq!(rig.data_lens(0), lens);
     assert!(lens[CHUNKS] > WORD);
-    assert_eq!(rig.drain(), vec![Got::event(1, len)]);
+    assert_eq!(rig.drain(0), vec![Got::event(1, len)]);
 }
 
 #[test]
-fn a_large_event_torn_after_its_first_chunks_were_written_is_stepped_over_whole() {
-    let mut rig = Rig::new(Shape::offered::<u64>(LARGEST), Landing::Halves);
-    rig.push(Item::event(0, TINY));
-    rig.push(Item::Torn {
-        meta: 1,
-        len: CHUNKS * CHUNK,
-        whole_until: 2 * CHUNK,
-    });
-    rig.push(Item::event(2, TINY));
+fn a_large_event_torn_at_any_chunk_is_stepped_over_by_readers_before_inside_and_after_it() {
+    for torn_at in 0..CHUNKS {
+        let mut rig = Rig::new(Shape::offered::<u64>(LARGEST), Landing::Whole, 3);
+        rig.push(Item::event(0, TINY));
+        rig.push(Item::Torn {
+            meta: 1,
+            len: CHUNKS * CHUNK,
+            whole_until: torn_at * CHUNK,
+        });
+        rig.push(Item::event(2, TINY));
+        rig.choke(1);
+        for _ in 0..torn_at {
+            rig.turn();
+        }
+        rig.choke(2);
+        rig.turn();
+        let after = rig.join();
+        rig.unchoke(1);
+        rig.unchoke(2);
 
-    assert_eq!(rig.forward(), Forwarded::Moved);
-    assert_eq!(rig.writes(), 3);
-    rig.land_rest();
-    assert_eq!(rig.drain(), vec![Got::event(0, TINY)]);
+        let got = rig.settle(&[0, 1, 2, after]);
 
-    assert_eq!(rig.forward(), Forwarded::Moved);
-    let tiny = frame_bytes(event_body::<u64>(TINY));
-    assert_eq!(rig.write_lens()[3..], [LINE, tiny]);
-    assert_eq!(rig.drain(), []);
-    rig.land_rest();
-    rig.push(Item::event(3, TINY));
-    rig.forward();
-    rig.land_rest();
-    assert_eq!(rig.drain(), vec![Got::event(2, TINY), Got::event(3, TINY)]);
+        let whole = events([0, 2], |_| TINY);
+        assert_eq!(got[..3], [whole.clone(), whole.clone(), whole], "{torn_at}");
+        assert_eq!(got[3], events([2], |_| TINY), "{torn_at}");
+        let resent = rig
+            .posts(0)
+            .iter()
+            .any(|post| post.sent == Sent::Line(Some(Kind::Skip)));
+        assert_eq!(resent, torn_at > 0, "{torn_at}");
+    }
 }
 
 #[test]
 fn the_consumed_count_moves_only_when_the_next_frame_is_asked_for() {
-    let mut rig = Rig::new(small(), Landing::Whole);
+    let mut rig = Rig::new(small(), Landing::Whole, 1);
     rig.push(Item::event(1, TINY));
     rig.push(Item::event(2, SMALL_PAYLOAD));
-    rig.forward();
-    let first = frame_bytes(event_body::<u64>(TINY)) as u64;
+    rig.turn();
+    let first = (LINE + tiny_frame()) as u64;
     let second = frame_bytes(event_body::<u64>(SMALL_PAYLOAD)) as u64;
 
-    assert!(matches!(rig.reader.next(), Next::Event(_)));
-    assert_eq!(rig.consumed(), 0);
-    assert!(matches!(rig.reader.next(), Next::Event(_)));
-    assert_eq!(rig.consumed(), first);
-    assert!(matches!(rig.reader.next(), Next::Idle));
-    assert_eq!(rig.consumed(), first + second);
+    assert!(matches!(rig.reader(0).next(), Next::Event(_)));
+    assert_eq!(rig.consumed(0), 0);
+    assert!(matches!(rig.reader(0).next(), Next::Event(_)));
+    assert_eq!(rig.consumed(0), first);
+    assert!(matches!(rig.reader(0).next(), Next::Idle));
+    assert_eq!(rig.consumed(0), first + second);
+}
+
+#[test]
+fn every_line_head_the_reader_consumed_is_zero_before_the_consumed_count_moves() {
+    let mut rig = Rig::new(small(), Landing::Whole, 1);
+    for meta in 0..LAPS as u64 * 4 {
+        rig.push(Item::event(meta, small_len(meta)));
+        rig.settle(&[0]);
+        let ring = rig.snapshot(0);
+
+        assert!(
+            ring.chunks(LINE)
+                .all(|line| line[..WORD].iter().all(|byte| *byte == 0)),
+            "after event {meta}"
+        );
+    }
 }
 
 #[test]
 fn a_frame_half_landed_is_not_delivered_and_its_staging_is_kept_until_it_completes() {
-    let mut rig = Rig::new(Shape::offered::<u64>(LARGEST), Landing::Halves);
+    let mut rig = Rig::new(Shape::offered::<u64>(LARGEST), Landing::Halves, 1);
     rig.push(Item::event(1, MEGABYTE));
-
-    assert_eq!(rig.forward(), Forwarded::Moved);
-    assert!(matches!(rig.reader.next(), Next::Idle));
     rig.push(Item::event(2, MEGABYTE));
-    assert_eq!(rig.forward(), Forwarded::Moved);
-    rig.push(Item::event(3, MEGABYTE));
-    assert_eq!(rig.forward(), Forwarded::Withheld);
-    assert!(matches!(rig.reader.next(), Next::Idle));
 
+    rig.settle(&[]);
+    assert!(matches!(rig.reader(0).next(), Next::Idle));
+    rig.set_landing(0, Landing::Whole);
     rig.land_rest();
+
     assert_eq!(
-        rig.drain(),
-        vec![Got::event(1, MEGABYTE), Got::event(2, MEGABYTE)]
+        rig.settle(&[0]),
+        [vec![Got::event(1, MEGABYTE), Got::event(2, MEGABYTE)]]
     );
-    assert_eq!(rig.forward(), Forwarded::Moved);
-    rig.land_rest();
-    assert_eq!(rig.drain(), vec![Got::event(3, MEGABYTE)]);
+}
+
+#[test]
+fn an_earlier_lap_restored_at_any_ring_offset_delivers_nothing() {
+    let mut rig = Rig::new(small(), Landing::Whole, 1);
+    let lapful = (SMALL_RING / tiny_frame()) as u64;
+    for meta in 0..lapful / 2 {
+        rig.push(Item::event(meta, TINY));
+    }
+    rig.turn();
+    let earlier = rig.snapshot(0);
+    for meta in lapful / 2..2 * lapful {
+        rig.push(Item::event(meta, TINY));
+    }
+    rig.settle(&[0]);
+    let current = rig.snapshot(0);
+
+    for offset in (0..SMALL_RING).step_by(LINE) {
+        let mut rotated = earlier.clone();
+        rotated.rotate_right(offset);
+        rig.restore(0, &rotated);
+        assert_eq!(rig.drain(0), [], "offset {offset}");
+    }
+
+    rig.restore(0, &current);
+    rig.push(Item::event(99, TINY));
+    assert_eq!(rig.settle(&[0]), [events([99], |_| TINY)]);
 }
 
 #[test]
 fn a_head_under_another_key_an_absurd_length_or_an_unkeyed_seal_is_never_delivered() {
-    let mut rig: Rig = Rig::new(small(), Landing::Whole);
+    let mut rig: Rig = Rig::new(small(), Landing::Whole, 1);
     let other = Key::from_bits(rig.key.bits() ^ 1).unwrap();
-    let frame = frame_bytes(event_body::<u64>(TINY));
+    let header = Header::word(Kind::Event, event_body::<u64>(TINY));
 
-    rig.plant(
-        0,
-        other.seal(0),
-        Header::word(Kind::Event, event_body::<u64>(TINY)),
-        frame,
-    );
-    assert!(matches!(rig.reader.next(), Next::Idle));
-    rig.plant(
-        0,
-        STALE_SEQ,
-        Header::word(Kind::Event, event_body::<u64>(TINY)),
-        frame,
-    );
-    assert!(matches!(rig.reader.next(), Next::Idle));
-    rig.plant_head(0, rig.key.seal(0), Header::word(Kind::Event, ABSURD_BODY));
-    assert!(matches!(rig.reader.next(), Next::Idle));
-    assert!(matches!(rig.reader.next(), Next::Idle));
+    rig.plant(0, other.seal(0), header, tiny_frame());
+    assert!(matches!(rig.reader(0).next(), Next::Idle));
+    rig.plant(0, STALE_SEQ, header, tiny_frame());
+    assert!(matches!(rig.reader(0).next(), Next::Idle));
+    let seal = rig.key.seal(0);
+    rig.plant_head(0, seal, Header::word(Kind::Event, ABSURD_BODY));
+    assert!(matches!(rig.reader(0).next(), Next::Idle));
+    assert!(matches!(rig.reader(0).next(), Next::Idle));
 }
 
 #[test]
 fn a_sealed_frame_of_an_unknown_kind_or_a_bad_body_ends_the_stream() {
-    let mut rig: Rig = Rig::new(small(), Landing::Whole);
+    let mut rig: Rig = Rig::new(small(), Landing::Whole, 1);
     let header = (u64::from(BAD_KIND) << BODY_BITS) | TINY as u64;
     rig.plant(0, rig.key.seal(0), header, frame_bytes(TINY));
-    assert!(matches!(rig.reader.next(), Next::Gone));
-    assert!(matches!(rig.reader.next(), Next::Gone));
+    assert!(matches!(rig.reader(0).next(), Next::Gone));
+    assert!(matches!(rig.reader(0).next(), Next::Gone));
 
-    let mut rig: Rig = Rig::new(small(), Landing::Whole);
-    rig.plant(
-        0,
-        rig.key.seal(0),
-        Header::word(Kind::Gap, TINY),
-        frame_bytes(TINY),
-    );
-    assert!(matches!(rig.reader.next(), Next::Gone));
+    let mut rig: Rig = Rig::new(small(), Landing::Whole, 1);
+    let seal = rig.key.seal(0);
+    rig.plant(0, seal, Header::word(Kind::Gap, TINY), frame_bytes(TINY));
+    assert!(matches!(rig.reader(0).next(), Next::Gone));
 }
 
 #[test]
-fn a_frame_left_from_an_earlier_lap_is_not_taken_for_the_next_one() {
-    let mut rig = Rig::new(small(), Landing::Whole);
-    let frame = frame_bytes(event_body::<u64>(TINY));
-    rig.push(Item::event(0, TINY));
-    rig.forward();
-    let old = rig.snapshot(0, frame);
-    rig.drain();
-    for meta in 1..(SMALL_RING / frame) as u64 {
-        rig.push(Item::event(meta, TINY));
+fn a_jump_or_lap_that_moves_the_sequence_back_ends_the_stream() {
+    let mut rig: Rig = Rig::new(small(), Landing::Whole, 1);
+    let key = rig.key;
+    rig.put(0, 0, &line(key, 0, Kind::Jump, [LINE as u64, AHEAD_SEQ]));
+    let back = line(key, AHEAD_SEQ, Kind::Lapped, [0, BEHIND_SEQ]);
+    rig.put(0, LINE as u64, &back);
+
+    assert!(matches!(rig.reader(0).next(), Next::Gone));
+}
+
+#[test]
+fn a_ring_of_jumps_returns_idle_after_a_bounded_number_of_steps() {
+    let mut rig: Rig = Rig::new(small(), Landing::Whole, 1);
+    let key = rig.key;
+    for at in (0..SMALL_RING).step_by(LINE) {
+        rig.put(0, at as u64, &line(key, 0, Kind::Jump, [LINE as u64, 0]));
     }
-    assert_eq!(rig.pass().len(), SMALL_RING / frame - 1);
 
-    rig.restore(0, &old);
+    assert!(matches!(rig.reader(0).next(), Next::Idle));
+    assert!(matches!(rig.reader(0).next(), Next::Idle));
+    assert_eq!(
+        rig.consumed(0),
+        (STEPS_PER_NEXT * LINE) as u64,
+        "the second call released the steps of the first"
+    );
+}
 
-    assert!(matches!(rig.reader.next(), Next::Idle));
-    rig.push(Item::event(99, TINY));
-    rig.forward();
-    assert_eq!(rig.drain(), vec![Got::event(99, TINY)]);
+#[test]
+fn fuzzed_ring_bytes_never_panic_the_reader() {
+    let mut random = Random(FUZZ_SEED);
+    let shape = small();
+    for _ in 0..FUZZ_ROUNDS {
+        let mut rig: Rig = Rig::new(shape, Landing::Whole, 1);
+        let noise: Vec<u8> = (0..SMALL_RING).map(|_| random.next() as u8).collect();
+        rig.restore(0, &noise);
+        let body = random.below(shape.largest_frame() as u64 + LINE as u64) as usize;
+        let kind = random.below(FUZZ_KINDS) as u32;
+        let header = (u64::from(kind) << BODY_BITS) | body as u64;
+        let frame = frame_bytes(body);
+        let seal = rig.key.seal(0);
+        match frame <= SMALL_RING {
+            true => rig.plant(0, seal, header, frame),
+            false => rig.plant_head(0, seal, header),
+        }
+        rig.put(0, ADVANCE_AT as u64, &random.word_for_line().to_le_bytes());
+        rig.put(
+            0,
+            NEXT_SEQ_AT as u64,
+            &random.below(LINE as u64).to_le_bytes(),
+        );
+        let reader = rig.reader(0);
+        for _ in 0..FUZZ_NEXTS {
+            let len = match reader.next() {
+                Next::Event(event) => event.len,
+                _ => 0,
+            };
+            let mut out = Vec::new();
+            let end = random.below(len as u64 + 2) as usize;
+            reader.copy_into(0..end, &mut out);
+        }
+    }
+}
+
+#[test]
+fn a_gone_source_ends_the_reader_as_gone() {
+    let mut rig = Rig::new(small(), Landing::Whole, 1);
+    rig.push(Item::event(1, TINY));
+    rig.push(Item::Gone);
+
+    assert_eq!(rig.turn(), Turned::Moved);
+
+    assert_eq!(rig.drain(0), vec![Got::event(1, TINY), Got::Gone]);
 }
 
 #[test]
 fn park_wakes_on_a_landed_frame_and_otherwise_reports_the_liveness() {
-    let mut rig = Rig::new(small(), Landing::Whole);
-    assert_eq!(rig.reader.park(), Parked::TimedOut);
-    rig.push(Item::event(1, TINY));
-    rig.forward();
-    assert_eq!(rig.reader.park(), Parked::Woken);
+    let mut rig: Rig = Rig::new(small(), Landing::Whole, 1);
+    rig.drain(0);
+    assert_eq!(rig.reader(0).park(), Parked::TimedOut);
+    rig.turn();
+    assert_eq!(rig.reader(0).park(), Parked::Woken);
 
     let mut gone: Rig = Rig::new_gone(small());
-    assert_eq!(gone.reader.park(), Parked::Gone);
-    assert!(matches!(gone.reader.next(), Next::Gone));
-    assert_eq!(gone.reader.park(), Parked::Gone);
+    assert_eq!(gone.reader(0).park(), Parked::Gone);
+    assert!(matches!(gone.reader(0).next(), Next::Gone));
+    assert_eq!(gone.reader(0).park(), Parked::Gone);
 }
 
 #[test]
 fn an_idle_reader_asks_the_liveness_only_once_per_run_of_empty_polls() {
     let mut gone: Rig = Rig::new_gone(small());
     let polls = (0..EMPTY_POLLS_PER_LIVENESS_CHECK)
-        .take_while(|_| matches!(gone.reader.next(), Next::Idle))
+        .take_while(|_| matches!(gone.reader(0).next(), Next::Idle))
         .count();
 
     assert_eq!(polls as u32, EMPTY_POLLS_PER_LIVENESS_CHECK - 1);
-    assert!(matches!(gone.reader.next(), Next::Gone));
+    assert!(matches!(gone.reader(0).next(), Next::Gone));
 }
 
 #[test]
 fn the_consumed_count_is_stored_only_when_it_moved() {
-    let mut rig = Rig::new(small(), Landing::Whole);
+    let mut rig: Rig = Rig::new(small(), Landing::Whole, 1);
     rig.push(Item::event(1, TINY));
-    rig.forward();
-    assert!(matches!(rig.reader.next(), Next::Event(_)));
-    assert!(matches!(rig.reader.next(), Next::Idle));
-    let consumed = rig.consumed();
+    rig.turn();
+    assert!(matches!(rig.reader(0).next(), Next::Event(_)));
+    assert!(matches!(rig.reader(0).next(), Next::Idle));
+    let consumed = rig.consumed(0);
 
-    rig.scribble_consumed(STALE_SEQ);
-    assert!(matches!(rig.reader.next(), Next::Idle));
+    rig.scribble_consumed(0, STALE_SEQ);
+    assert!(matches!(rig.reader(0).next(), Next::Idle));
 
     assert!(consumed > 0);
-    assert_eq!(rig.consumed(), STALE_SEQ);
+    assert_eq!(rig.consumed(0), STALE_SEQ);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, SchemaRead, SchemaWrite)]
@@ -458,7 +659,7 @@ unsafe impl hydrant::journal::Plain for Tick {}
 
 #[test]
 fn a_subscriber_over_a_landing_reader_receives_what_was_forwarded() {
-    let mut rig = Rig::<Tick>::new(small(), Landing::Whole);
+    let mut rig = Rig::<Tick>::new(small(), Landing::Whole, 1);
     rig.push(Item::Event {
         meta: Tick { id: 5 },
         len: TINY,
@@ -466,8 +667,8 @@ fn a_subscriber_over_a_landing_reader_receives_what_was_forwarded() {
     });
     rig.push(Item::Gap(Cause::Reconnected, 6));
     rig.push(Item::Ended(Ended::SourceExhausted));
-    rig.forward();
-    let mut subscriber = Subscriber::<Tick, _>::over(rig.reader);
+    rig.turn();
+    let mut subscriber = Subscriber::<Tick, _>::over(rig.into_reader(0));
 
     let Received::Event { header, payload } = subscriber.next() else {
         panic!("an event");
@@ -481,4 +682,26 @@ fn a_subscriber_over_a_landing_reader_receives_what_was_forwarded() {
         }
     ));
     assert!(matches!(subscriber.next(), Received::Ended));
+}
+
+struct Random(u64);
+
+impl Random {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    fn below(&mut self, bound: u64) -> u64 {
+        self.next() % bound.max(1)
+    }
+
+    fn word_for_line(&mut self) -> u64 {
+        match self.next() % 2 {
+            0 => self.below(2 * SMALL_RING as u64 / LINE as u64) * LINE as u64,
+            _ => self.next(),
+        }
+    }
 }

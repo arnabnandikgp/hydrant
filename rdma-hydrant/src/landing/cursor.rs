@@ -1,0 +1,326 @@
+use {
+    super::{
+        Posted, Reader, Turned, Wire,
+        frame::{self, Kind, LINE},
+        stream::{Mark, Room, Run, Stream},
+    },
+    std::{
+        io,
+        ops::{DerefMut, Range},
+    },
+};
+
+const WRITES_IN_FLIGHT: usize = 4;
+const FREE_SLOTS_TO_OFFER: usize = 2;
+const JOIN_SEQ: u64 = 0;
+const ASK_BELOW_FREE_SHARE: u64 = 2;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Standing {
+    Joining { next_seq: u64 },
+    Following,
+    Lapped { expects: u64 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Asked {
+    Idle,
+    Pending,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Observed {
+    Kept,
+    Impossible,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Pinned {
+    From(u64),
+    Nothing,
+    Dead,
+}
+
+pub(super) struct Cursor<P> {
+    reader: Reader,
+    peer: P,
+    standing: Standing,
+    written: u64,
+    sent: u64,
+    consumed: u64,
+    asked: Asked,
+    in_flight: InFlight,
+}
+
+impl<P> Cursor<P> {
+    pub(super) fn new(reader: Reader, peer: P, entry: Mark) -> Self {
+        Self {
+            reader,
+            peer,
+            standing: Standing::Joining {
+                next_seq: entry.seq,
+            },
+            written: 0,
+            sent: entry.at,
+            consumed: 0,
+            asked: Asked::Idle,
+            in_flight: InFlight::default(),
+        }
+    }
+
+    pub(super) fn into_peer(self) -> P {
+        self.peer
+    }
+
+    pub(super) fn retire(&mut self, writes: u32) {
+        self.in_flight.retire(writes as usize);
+    }
+
+    pub(super) fn observe(&mut self, consumed: u64) -> Observed {
+        self.asked = Asked::Idle;
+        if consumed > self.written {
+            return Observed::Impossible;
+        }
+        self.consumed = self.consumed.max(consumed);
+        Observed::Kept
+    }
+
+    pub(super) fn settled<B: DerefMut<Target = [u8]>>(&self, stream: &Stream<B>) -> bool {
+        self.standing == Standing::Following
+            && self.in_flight.is_empty()
+            && stream.settled(self.sent)
+    }
+
+    pub(super) fn pin<B>(&mut self, floor: u64, stream: &Stream<B>) -> Pinned
+    where
+        B: DerefMut<Target = [u8]>,
+    {
+        let pinned = self.in_flight.oldest().unwrap_or(self.sent);
+        match self.standing {
+            Standing::Lapped { .. } => Pinned::Nothing,
+            _ if pinned >= floor => Pinned::From(pinned),
+            _ if !self.in_flight.is_empty() => Pinned::Dead,
+            Standing::Joining { .. } => self.lap(Mark {
+                at: self.sent,
+                seq: JOIN_SEQ,
+            }),
+            Standing::Following => self.lap(stream.boundary(self.sent)),
+        }
+    }
+
+    pub(super) fn resend_head<W: Wire<Peer = P>>(
+        &mut self,
+        wire: &mut W,
+        at: u64,
+        line: [u8; LINE],
+        capacity: u64,
+    ) -> io::Result<()> {
+        if self.standing != Standing::Following || self.sent <= at {
+            return Ok(());
+        }
+        let ring_at = (self.written - (self.sent - at)) % capacity;
+        if wire.line(self.reader, &self.peer, ring_at, line)? == Posted::Full {
+            self.rewind(at);
+        }
+        Ok(())
+    }
+
+    pub(super) fn offer<W: Wire<Peer = P>>(
+        &mut self,
+        wire: &mut W,
+        stream: &Stream<W::Slab>,
+    ) -> io::Result<Turned> {
+        if self.in_flight.free() < FREE_SLOTS_TO_OFFER {
+            return Ok(Turned::Idle);
+        }
+        let restarted = match self.standing {
+            Standing::Joining { next_seq } => self.join(wire, stream, next_seq)?,
+            Standing::Lapped { expects } => self.resume(wire, stream, expects)?,
+            Standing::Following => Turned::Idle,
+        };
+        let followed = match self.standing {
+            Standing::Following => self.follow(wire, stream)?,
+            _ => Turned::Idle,
+        };
+        if self.wants_consumed(stream.capacity()) {
+            self.ask(wire)?;
+        }
+        Ok(restarted.or(followed))
+    }
+
+    fn join<W: Wire<Peer = P>>(
+        &mut self,
+        wire: &mut W,
+        stream: &Stream<W::Slab>,
+        next_seq: u64,
+    ) -> io::Result<Turned> {
+        let line = frame::line(stream.key(), JOIN_SEQ, Kind::Jump, [LINE as u64, next_seq]);
+        Ok(match wire.line(self.reader, &self.peer, 0, line)? {
+            Posted::Sent => {
+                self.written = LINE as u64;
+                self.standing = Standing::Following;
+                Turned::Moved
+            }
+            Posted::Full => Turned::Idle,
+        })
+    }
+
+    fn resume<W: Wire<Peer = P>>(
+        &mut self,
+        wire: &mut W,
+        stream: &Stream<W::Slab>,
+        expects: u64,
+    ) -> io::Result<Turned> {
+        if self.consumed != self.written {
+            return Ok(Turned::Idle);
+        }
+        let entry = stream.entry();
+        let words = [stream.horizon(), entry.seq];
+        let line = frame::line(stream.key(), expects, Kind::Lapped, words);
+        let at = self.written % stream.capacity();
+        Ok(match wire.line(self.reader, &self.peer, at, line)? {
+            Posted::Sent => {
+                self.written += LINE as u64;
+                self.restart(entry);
+                Turned::Moved
+            }
+            Posted::Full => Turned::Idle,
+        })
+    }
+
+    fn follow<W: Wire<Peer = P>>(
+        &mut self,
+        wire: &mut W,
+        stream: &Stream<W::Slab>,
+    ) -> io::Result<Turned> {
+        let mut turned = Turned::Idle;
+        while self.in_flight.free() > 0 {
+            let posted = match stream.run(self.sent, self.room(stream.capacity())) {
+                Run::Idle => break,
+                Run::Blocked => {
+                    self.ask(wire)?;
+                    break;
+                }
+                Run::Jump { next_seq } => self.jump(wire, stream, next_seq)?,
+                Run::Write(range) => self.write(wire, stream, range)?,
+            };
+            if posted == Posted::Full {
+                break;
+            }
+            turned = Turned::Moved;
+        }
+        Ok(turned)
+    }
+
+    fn jump<W: Wire<Peer = P>>(
+        &mut self,
+        wire: &mut W,
+        stream: &Stream<W::Slab>,
+        next_seq: u64,
+    ) -> io::Result<Posted> {
+        let at = self.written % stream.capacity();
+        let advance = stream.capacity() - at;
+        let line = frame::line(stream.key(), next_seq, Kind::Jump, [advance, next_seq]);
+        let posted = wire.line(self.reader, &self.peer, at, line)?;
+        if posted == Posted::Sent {
+            self.written += advance;
+        }
+        Ok(posted)
+    }
+
+    fn write<W: Wire<Peer = P>>(
+        &mut self,
+        wire: &mut W,
+        stream: &Stream<W::Slab>,
+        range: Range<u64>,
+    ) -> io::Result<Posted> {
+        let at = self.written % stream.capacity();
+        let bytes = stream.slab_range(range.clone());
+        let posted = wire.write(self.reader, &self.peer, at, stream.slab(), bytes)?;
+        if posted == Posted::Sent {
+            self.in_flight.push(range.start);
+            self.written += range.end - range.start;
+            self.sent = range.end;
+        }
+        Ok(posted)
+    }
+
+    fn ask<W: Wire<Peer = P>>(&mut self, wire: &mut W) -> io::Result<()> {
+        if self.asked == Asked::Pending {
+            return Ok(());
+        }
+        if wire.read_consumed(self.reader, &self.peer)? == Posted::Sent {
+            self.asked = Asked::Pending;
+        }
+        Ok(())
+    }
+
+    fn wants_consumed(&self, capacity: u64) -> bool {
+        match self.standing {
+            Standing::Joining { .. } => false,
+            Standing::Following => self.free(capacity) < capacity / ASK_BELOW_FREE_SHARE,
+            Standing::Lapped { .. } => self.consumed != self.written,
+        }
+    }
+
+    fn room(&self, capacity: u64) -> Room {
+        Room {
+            to_end: capacity - self.written % capacity,
+            free: self.free(capacity).saturating_sub(LINE as u64),
+        }
+    }
+
+    fn free(&self, capacity: u64) -> u64 {
+        capacity - (self.written - self.consumed)
+    }
+
+    fn restart(&mut self, entry: Mark) {
+        self.sent = entry.at;
+        self.standing = Standing::Following;
+    }
+
+    fn lap(&mut self, boundary: Mark) -> Pinned {
+        self.rewind(boundary.at);
+        self.standing = Standing::Lapped {
+            expects: boundary.seq,
+        };
+        Pinned::Nothing
+    }
+
+    fn rewind(&mut self, to: u64) {
+        self.written -= self.sent - to;
+        self.sent = to;
+    }
+}
+
+#[derive(Default)]
+struct InFlight {
+    starts: [u64; WRITES_IN_FLIGHT],
+    oldest: usize,
+    len: usize,
+}
+
+impl InFlight {
+    fn push(&mut self, start: u64) {
+        self.starts[(self.oldest + self.len) % WRITES_IN_FLIGHT] = start;
+        self.len += 1;
+    }
+
+    fn retire(&mut self, writes: usize) {
+        let retired = writes.min(self.len);
+        self.oldest = (self.oldest + retired) % WRITES_IN_FLIGHT;
+        self.len -= retired;
+    }
+
+    fn oldest(&self) -> Option<u64> {
+        (self.len > 0).then(|| self.starts[self.oldest])
+    }
+
+    fn free(&self) -> usize {
+        WRITES_IN_FLIGHT - self.len
+    }
+
+    fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+}

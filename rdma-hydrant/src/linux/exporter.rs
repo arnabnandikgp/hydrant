@@ -8,7 +8,7 @@ use {
     },
     crate::{
         Pace,
-        landing::{Forwarded, Forwarder, Shape},
+        landing::{Fanout, Shape, Turned},
     },
     hydrant::journal::{Follower, Parked, Plain},
     std::{
@@ -168,11 +168,11 @@ impl Greeting {
     }
 }
 
-type Forwarding<M> = Forwarder<M, Follower<M>, Push>;
+type Forwarding<M> = Fanout<M, Follower<M>, Push>;
 
 struct Connection<M: Plain> {
     stream: TcpStream,
-    forwarder: Forwarding<M>,
+    fanout: Forwarding<M>,
 }
 
 impl<M: Plain> Connection<M> {
@@ -196,8 +196,10 @@ impl<M: Plain> Connection<M> {
         })?;
         let landing = Landing::decode(&greeting.receive()?, admitted.shape)?;
         let wire = Push::new(admitted.pair, &link.domain, landing, admitted.shape)?;
+        let mut fanout = Fanout::new(admitted.follower, wire, admitted.shape, landing.key)?;
+        fanout.adopt(());
         Ok(Self {
-            forwarder: Forwarder::new(admitted.follower, wire, admitted.shape, landing.key)?,
+            fanout,
             stream: greeting.established()?,
         })
     }
@@ -205,10 +207,14 @@ impl<M: Plain> Connection<M> {
     fn run(mut self, pace: Pace) -> io::Result<()> {
         let mut pacer = Pacer::new(pace);
         loop {
-            let round = match self.forwarder.forward()? {
-                Forwarded::Ended => return self.until_hung_up(),
-                Forwarded::Moved => Round::Moved,
-                Forwarded::Idle | Forwarded::Withheld => Round::Idle,
+            let turned = self.fanout.turn()?;
+            if self.fanout.readers() == 0 {
+                return Err(io::ErrorKind::ConnectionReset.into());
+            }
+            let round = match turned {
+                Turned::Ended => return self.until_hung_up(),
+                Turned::Moved => Round::Moved,
+                Turned::Idle => Round::Idle,
             };
             match pacer.after(round) {
                 Turn::Forward => {}
@@ -219,7 +225,7 @@ impl<M: Plain> Connection<M> {
     }
 
     fn park(&mut self) -> io::Result<()> {
-        match self.forwarder.park() {
+        match self.fanout.park() {
             Parked::TimedOut => self.tend(),
             Parked::Woken | Parked::Gone => Ok(()),
         }

@@ -1,10 +1,11 @@
-mod forwarder;
+mod cursor;
+mod fanout;
 mod frame;
 mod key;
 mod reader;
 mod region;
 mod shape;
-mod writer;
+mod stream;
 
 #[cfg(test)]
 mod tests;
@@ -17,8 +18,8 @@ use std::{
     time::Duration,
 };
 pub use {
-    forwarder::{Forwarded, Forwarder},
-    frame::CONTROL_BYTES,
+    fanout::{Fanout, Turned},
+    frame::{CONTROL_BYTES, LINE},
     key::Key,
     reader::LandingReader,
     shape::Shape,
@@ -26,20 +27,59 @@ pub use {
 
 const PARK_FOR: Duration = Duration::from_millis(20);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Reader {
+    slot: u32,
+    generation: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Posted {
+    Sent,
+    Full,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Completion {
+    Written { reader: Reader, writes: u32 },
+    Consumed { reader: Reader, consumed: u64 },
+    Failed { reader: Reader },
+}
+
 pub trait Wire {
     type Slab: DerefMut<Target = [u8]>;
+    type Peer;
 
     /// Staging memory of at least `bytes` bytes that `write` can send from.
     fn slab(&mut self, bytes: usize) -> io::Result<Self::Slab>;
 
-    /// Writes `slab[range]` at `at` in the reader's ring, landing in ascending address order and after every earlier write; the caller keeps those bytes untouched until `completed` counts this write.
-    fn write(&mut self, at: u64, slab: &Self::Slab, range: Range<usize>) -> io::Result<()>;
+    /// Posts one write of `slab[range]` at `at` in the reader's ring without waiting, landing in ascending address order after every earlier post to that reader; the caller keeps those bytes untouched until a `Written` completion counts it.
+    fn write(
+        &mut self,
+        reader: Reader,
+        peer: &Self::Peer,
+        at: u64,
+        slab: &Self::Slab,
+        range: Range<usize>,
+    ) -> io::Result<Posted>;
 
-    /// The number of writes, counted from the first, that no longer read their bytes; writes complete in the order they were made.
-    fn completed(&mut self) -> io::Result<u64>;
+    /// Posts one inline write of `line` at `at` in the reader's ring without waiting, ordered as `write`; it is never counted in `Written`.
+    fn line(
+        &mut self,
+        reader: Reader,
+        peer: &Self::Peer,
+        at: u64,
+        line: [u8; LINE],
+    ) -> io::Result<Posted>;
 
-    /// The reader's consumed count, possibly stale.
-    fn consumed(&mut self) -> io::Result<u64>;
+    /// Posts a read of the reader's consumed count, answered by a `Consumed` completion.
+    fn read_consumed(&mut self, reader: Reader, peer: &Self::Peer) -> io::Result<Posted>;
+
+    /// The next completion, without waiting; writes to one reader complete in the order they were posted.
+    fn poll(&mut self) -> io::Result<Option<Completion>>;
+
+    /// The fan-out no longer serves this reader.
+    fn close(&mut self, peer: Self::Peer);
 }
 
 pub trait Liveness {
