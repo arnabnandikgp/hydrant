@@ -57,3 +57,28 @@ jobs:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
       - run: cargo check --workspace --all-targets --locked
+
+  rdma:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - name: Install the RDMA userspace and the soft-RoCE module
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libibverbs1 ibverbs-utils rdma-core iproute2 "linux-modules-extra-$(uname -r)"
+      - name: Create a soft-RoCE device on the main interface
+        run: |
+          sudo modprobe rdma_rxe
+          iface=$(ip route show default | awk '{for (i = 1; i < NF; i++) if ($i == "dev") {print $(i + 1); exit}}')
+          sudo rdma link add rxe0 type rxe netdev "$iface"
+          rdma link
+          ibv_devinfo
+      - name: Run the RDMA tests
+        # prlimit on this shell: the lifted limit is inherited by cargo and the re-executed test binaries without running the build as root
+        run: |
+          sudo prlimit --pid $$ --memlock=unlimited:unlimited
+          ulimit -l
+          cargo test -p rdma-hydrant --locked -- --include-ignored --test-threads=1
