@@ -22,22 +22,7 @@ With any of the three, the validator spends **3.8x less time per update**: 216 n
 
 With a single gRPC client the plugin's median is 2 µs ahead; hydrant's p99 is lower at every client count.
 
-<details>
-<summary>All the numbers</summary>
-
-| | geyser plugin | hydrant gRPC | hydrant shared ring | hydrant RDMA |
-|---|---|---|---|---|
-| 1 client, p50 / p99 | 17.2 / 320 µs | 19.4 / 203 µs | 8.1 / 121 µs | 11.9 / 206 µs |
-| 16 clients, p50 / p99 | 41.6 / 6,125 µs | 27.6 / 2,036 µs | 12.6 / 322 µs | one reader per machine |
-| 1,000 clients, p50 / p99 | 7.4 / 184 ms | 1.9 / 21 ms | | |
-| validator thread, per update | 826 ns | 216 ns | 216 to 267 ns | 221 ns |
-| serving CPU, 16 clients | 1.36 cores | 0.74 cores | 0.05 cores | 1 core per reader, 0.06 if the exporter parks |
-
-- Same machine and same load for every column; latency runs from the validator's publish to the client.
-- The 1 and 16 client rows are a synthetic Solana mainnet shape, about 9,300 updates a second. The 1,000 client row is a local validator cluster at about 800 updates a second, on an earlier build.
-- RDMA is measured through the loopback of one NIC, with no second machine.
-
-</details>
+All the numbers and how they were measured: [`solana-hydrant`](solana-hydrant/README.md#against-the-geyser-plugin).
 
 ## Features
 
