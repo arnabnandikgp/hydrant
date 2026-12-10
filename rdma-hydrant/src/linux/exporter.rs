@@ -26,6 +26,7 @@ use {
 const SPIN_BEFORE_PARK: Duration = Duration::from_micros(12);
 const ROUNDS_PER_TENDING: u32 = 1 << 16;
 const PROBED_BYTE: usize = 1;
+const PAUSE_AFTER_FAILED_ACCEPT: Duration = Duration::from_millis(100);
 
 pub struct Exporter<M: Plain> {
     listener: TcpListener,
@@ -58,17 +59,21 @@ impl<M: Plain> Exporter<M> {
         loop {
             let accepted = self.listener.accept();
             self.reap();
-            if let Ok((stream, _)) = accepted {
-                self.spawn(stream, pace);
+            match accepted {
+                Ok((stream, peer)) => self.spawn(stream, peer, pace),
+                Err(_) => thread::sleep(PAUSE_AFTER_FAILED_ACCEPT),
             }
         }
     }
 
-    fn spawn(&mut self, stream: TcpStream, pace: Pace) {
+    fn spawn(&mut self, stream: TcpStream, peer: SocketAddr, pace: Pace) {
         let link = Arc::clone(&self.link);
         let spawned = thread::Builder::new().spawn(move || {
-            let _ =
+            let served =
                 Connection::<M>::admit(stream, &link).and_then(|connection| connection.run(pace));
+            if let Err(error) = served {
+                eprintln!("error: the reader at {peer} ended: {error}");
+            }
         });
         self.served.extend(spawned.ok());
     }
