@@ -61,6 +61,7 @@ A first measurement was wrong: a test-harness helper ran once a second on any CP
 
 - The plugin serves from inside the validator, so its serving CPU is part of the validator's; hydrant's is a separate process.
 - Memory per client: about 81 KB in hydrant's daemon, against 408 KB in the validator for the plugin.
+- RDMA was not run on this load. The READMEs give 7 µs as an estimate for readers on separate machines: the shared ring measured 2.2 µs at the median on this load, and RDMA measured 4.3 µs above the shared ring on the heavier one. An exporter takes at most 64 readers.
 
 ## What causes each figure
 
