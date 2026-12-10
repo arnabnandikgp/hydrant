@@ -1,4 +1,4 @@
-use std::{fmt, fs, io, path::Path};
+use std::{fmt, fs, io, path::Path, ptr};
 
 const HEX_RADIX: u32 = 16;
 const NIBBLE_BITS: u32 = 4;
@@ -52,6 +52,15 @@ fn digit(character: u8) -> Option<u8> {
     char::from(character)
         .to_digit(HEX_RADIX)
         .and_then(|digit| u8::try_from(digit).ok())
+}
+
+impl Drop for Secret {
+    fn drop(&mut self) {
+        for byte in &mut self.0 {
+            // SAFETY: the byte is a live, exclusively borrowed element; the volatile write keeps the wipe from being optimised away
+            unsafe { ptr::write_volatile(byte, 0) };
+        }
+    }
 }
 
 impl fmt::Debug for Secret {
