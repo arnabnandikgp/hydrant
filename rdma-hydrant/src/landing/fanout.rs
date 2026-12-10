@@ -140,7 +140,7 @@ impl<M: Plain, S: Source<M>, W: Wire> Fanout<M, S, W> {
             return 0;
         }
         self.stream.note_horizon(event.horizon);
-        event.encode(self.open(Kind::Event, body));
+        event.encode(self.open(Kind::Event, body, event.position));
         self.copying = Some(Copying {
             body,
             len: event.len,
@@ -198,7 +198,7 @@ impl<M: Plain, S: Source<M>, W: Wire> Fanout<M, S, W> {
     }
 
     fn stage_gap(&mut self, cause: Cause, resume: u64) -> usize {
-        let frame = self.open(Kind::Gap, GAP_BODY);
+        let frame = self.open(Kind::Gap, GAP_BODY, resume);
         let words = CauseWords::from(cause);
         put(frame, RESUME_AT, &resume.to_le_bytes());
         put(frame, CAUSE_AT, &words.index.to_le_bytes());
@@ -209,7 +209,7 @@ impl<M: Plain, S: Source<M>, W: Wire> Fanout<M, S, W> {
     }
 
     fn stage_lapped(&mut self, resume: u64) -> usize {
-        let frame = self.open(Kind::Lapped, LAPPED_BODY);
+        let frame = self.open(Kind::Lapped, LAPPED_BODY, resume);
         put(frame, RESUME_AT, &resume.to_le_bytes());
         let next_seq = self.stream.next_seq();
         put(
@@ -222,16 +222,17 @@ impl<M: Plain, S: Source<M>, W: Wire> Fanout<M, S, W> {
     }
 
     fn stage_finish(&mut self, finish: Finish) -> usize {
-        let frame = self.open(Kind::Ended, FINISH_BODY);
+        let horizon = self.stream.horizon();
+        let frame = self.open(Kind::Ended, FINISH_BODY, horizon);
         put(frame, FINISH_AT, &finish.code().to_le_bytes());
         self.stream.commit_last();
         self.flow = Flow::Ended;
         frame_bytes(FINISH_BODY)
     }
 
-    fn open(&mut self, kind: Kind, body: usize) -> &mut [u8] {
+    fn open(&mut self, kind: Kind, body: usize, position: u64) -> &mut [u8] {
         self.make_room(frame_bytes(body));
-        self.stream.open(kind, body)
+        self.stream.open(kind, body, position)
     }
 
     fn make_room(&mut self, bytes: usize) {

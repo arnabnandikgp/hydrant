@@ -15,7 +15,7 @@ use {
         journal::{Cause, Copied, Ended, Next, Parked, Source},
         wincode::{SchemaRead, SchemaWrite},
     },
-    rig::{Got, Item, Landing, Rig, Sent, horizon_of, pattern},
+    rig::{Got, Item, Landing, Rig, Sent, horizon_of, pattern, position_of},
 };
 
 const SIZES: [usize; 6] = [0, 1, 200, 4096, 65_536, 3 << 20];
@@ -171,10 +171,43 @@ fn a_reader_that_never_consumes_delays_no_other_reader_and_is_told_lapped_when_i
     assert!(kept > 0 && kept < (SMALL_RING / tiny_frame()));
     assert_eq!(stalled, events(0..kept as u64, |_| TINY));
     rig.settle(&[0]);
-    assert_eq!(rig.drain(1), [Got::Lapped(horizon_of(FLOOD - 1))]);
+    assert_eq!(
+        rig.drain(1),
+        [
+            Got::Lapped(position_of(FLOOD - 1)),
+            Got::event(FLOOD - 1, TINY)
+        ]
+    );
     rig.push(Item::event(FLOOD, TINY));
     let got = rig.settle(&[0, 1]);
     assert_eq!(got, [events([FLOOD], |_| TINY), events([FLOOD], |_| TINY)]);
+}
+
+#[test]
+fn a_lapped_reader_restarts_at_an_event_whose_position_its_lap_carries() {
+    let mut rig = Rig::new(small(), Landing::Whole, 2);
+    for meta in 0..FLOOD {
+        rig.push(Item::event(meta, TINY));
+        rig.turn();
+        rig.drain(0);
+    }
+    let kept = rig.drain(1).len();
+    rig.settle(&[0]);
+    for meta in FLOOD..2 * FLOOD {
+        rig.push(Item::event(meta, TINY));
+        rig.turn();
+        rig.drain(0);
+    }
+    rig.settle(&[0]);
+
+    let got = rig.drain(1);
+    let Got::Lapped(resume) = got[0] else {
+        panic!("a lap first, after {kept} events: {got:?}");
+    };
+    let Got::Event { position, .. } = got[1] else {
+        panic!("an event after the lap: {got:?}");
+    };
+    assert_eq!(resume, position);
 }
 
 #[test]

@@ -18,6 +18,12 @@ pub(super) struct Mark {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Restart {
+    pub(super) mark: Mark,
+    pub(super) position: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Room {
     pub(super) to_end: u64,
     pub(super) free: u64,
@@ -36,11 +42,23 @@ struct Staged {
     at: u64,
     bytes: u64,
     seq: u64,
+    kind: Kind,
+    position: u64,
 }
 
 impl Staged {
     fn end(&self) -> u64 {
         self.at + self.bytes
+    }
+
+    fn restart(&self) -> Restart {
+        Restart {
+            mark: Mark {
+                at: self.at,
+                seq: self.seq,
+            },
+            position: self.position,
+        }
     }
 }
 
@@ -121,7 +139,7 @@ impl<B: DerefMut<Target = [u8]>> Stream<B> {
         }
     }
 
-    pub(super) fn open(&mut self, kind: Kind, body: usize) -> &mut [u8] {
+    pub(super) fn open(&mut self, kind: Kind, body: usize, position: u64) -> &mut [u8] {
         let bytes = frame_bytes(body);
         let at = self.placed(bytes as u64);
         let seq = self.seq;
@@ -130,6 +148,8 @@ impl<B: DerefMut<Target = [u8]>> Stream<B> {
             at,
             bytes: bytes as u64,
             seq,
+            kind,
+            position,
         });
         self.head = at + bytes as u64;
         self.ready = at;
@@ -186,6 +206,9 @@ impl<B: DerefMut<Target = [u8]>> Stream<B> {
         let word = self.slab[at..][..WORD].try_into().unwrap_or_default();
         let body = Header::of(u64::from_le_bytes(word)).body;
         self.slab[at..][..WORD].copy_from_slice(&Header::word(Kind::Skip, body).to_le_bytes());
+        if let Some(last) = self.frames.back_mut() {
+            last.kind = Kind::Skip;
+        }
         self.commit();
         self.last().at
     }
@@ -233,6 +256,16 @@ impl<B: DerefMut<Target = [u8]>> Stream<B> {
                 seq: self.seq,
             },
         }
+    }
+
+    pub(super) fn latest(&self) -> Option<Restart> {
+        self.frames
+            .iter()
+            .rev()
+            .skip_while(|frame| frame.end() > self.ready)
+            .take_while(|frame| frame.at >= self.floor)
+            .find(|frame| frame.kind != Kind::Skip)
+            .map(Staged::restart)
     }
 
     pub(super) fn settled(&self, sent: u64) -> bool {

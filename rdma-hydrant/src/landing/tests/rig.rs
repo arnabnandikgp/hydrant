@@ -112,6 +112,10 @@ pub(super) fn horizon_of(meta: u64) -> u64 {
     meta + HORIZON_STEP
 }
 
+pub(super) fn position_of(meta: u64) -> u64 {
+    meta + POSITION_STEP
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Sent {
     Data,

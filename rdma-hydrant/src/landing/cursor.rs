@@ -171,17 +171,17 @@ impl<P> Cursor<P> {
         stream: &Stream<W::Slab>,
         expects: u64,
     ) -> io::Result<Turned> {
-        if self.consumed != self.written {
-            return Ok(Turned::Idle);
-        }
-        let entry = stream.entry();
-        let words = [stream.horizon(), entry.seq];
+        let restart = match stream.latest() {
+            Some(restart) if self.consumed == self.written => restart,
+            _ => return Ok(Turned::Idle),
+        };
+        let words = [restart.position, restart.mark.seq];
         let line = frame::line(stream.key(), expects, Kind::Lapped, words);
         let at = self.written % stream.capacity();
         Ok(match wire.line(self.reader, &self.peer, at, line)? {
             Posted::Sent => {
                 self.written += LINE as u64;
-                self.restart(entry);
+                self.restart(restart.mark);
                 Turned::Moved
             }
             Posted::Full => Turned::Idle,
@@ -274,8 +274,8 @@ impl<P> Cursor<P> {
         capacity - (self.written - self.consumed)
     }
 
-    fn restart(&mut self, entry: Mark) {
-        self.sent = entry.at;
+    fn restart(&mut self, from: Mark) {
+        self.sent = from.at;
         self.standing = Standing::Following;
     }
 
