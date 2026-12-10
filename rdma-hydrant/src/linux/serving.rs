@@ -54,6 +54,7 @@ pub(super) struct Serving<M: Plain> {
     seats: HashMap<Ticket, Reader>,
     own: Vec<Own<M>>,
     retired: Tally,
+    published: Snapshot,
 }
 
 impl<M: Plain> Serving<M> {
@@ -76,6 +77,7 @@ impl<M: Plain> Serving<M> {
             seats: HashMap::new(),
             own: Vec::new(),
             retired: Tally::default(),
+            published: Snapshot::default(),
         }
     }
 
@@ -232,7 +234,7 @@ impl<M: Plain> Serving<M> {
         }
     }
 
-    fn publish(&self) {
+    fn publish(&mut self) {
         let shared = self.shared.as_ref().map(|shared| &shared.fanout);
         let fanouts = shared
             .into_iter()
@@ -240,13 +242,17 @@ impl<M: Plain> Serving<M> {
         let (readers, tally) = fanouts.fold((0, self.retired), |(readers, tally), fanout| {
             (readers + fanout.readers(), tally.plus(fanout.tally()))
         });
-        self.counters.publish(Snapshot {
+        let snapshot = Snapshot {
             readers: readers as u64,
             events: tally.events,
             bytes: tally.bytes,
             lapped: tally.lapped,
             dropped: tally.dropped,
-        });
+        };
+        if snapshot != self.published {
+            self.published = snapshot;
+            self.counters.publish(snapshot);
+        }
     }
 
     fn shut(mut self) -> io::Result<()> {
