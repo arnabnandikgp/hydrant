@@ -2,6 +2,7 @@ use std::{
     fs, io,
     net::{IpAddr, Ipv6Addr},
     path::Path,
+    str::FromStr,
 };
 
 const DEVICES: &str = "/sys/class/infiniband";
@@ -19,6 +20,33 @@ pub(super) struct Port {
     pub(super) gid: Ipv6Addr,
 }
 
+struct Listed {
+    device: String,
+    number: u8,
+    index: u32,
+    gid: Ipv6Addr,
+}
+
+impl Listed {
+    fn into_port(self) -> io::Result<Port> {
+        let gid_index = u8::try_from(self.index).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::Unsupported,
+                format!(
+                    "the GID {} is at index {}, past what an address handle can name",
+                    self.gid, self.index
+                ),
+            )
+        })?;
+        Ok(Port {
+            device: self.device,
+            number: self.number,
+            gid_index,
+            gid: self.gid,
+        })
+    }
+}
+
 enum Wanted {
     Exactly(Ipv6Addr),
     AnyIpv4,
@@ -26,7 +54,7 @@ enum Wanted {
 
 impl Wanted {
     fn of(address: IpAddr) -> Self {
-        match address {
+        match address.to_canonical() {
             IpAddr::V4(v4) if v4.is_loopback() => Self::AnyIpv4,
             IpAddr::V6(v6) if v6.is_loopback() => Self::AnyIpv4,
             IpAddr::V4(v4) => Self::Exactly(v4.to_ipv6_mapped()),
@@ -47,26 +75,27 @@ impl Port {
         let wanted = Wanted::of(address);
         Self::all_roce_v2()?
             .into_iter()
-            .find(|port| wanted.admits(port.gid))
+            .find(|listed| wanted.admits(listed.gid))
             .ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::NotFound,
                     format!("no active RoCE v2 port carries {address}"),
                 )
-            })
+            })?
+            .into_port()
     }
 
-    fn all_roce_v2() -> io::Result<Vec<Self>> {
+    fn all_roce_v2() -> io::Result<Vec<Listed>> {
         let mut found = Vec::new();
         for device in sorted_names(Path::new(DEVICES))? {
             let ports = Path::new(DEVICES).join(&device).join(PORTS);
-            for number in sorted_numbers(&ports)? {
+            for number in sorted_numbers::<u8>(&ports)? {
                 let port = ports.join(number.to_string());
                 if is_active(&port) {
-                    found.extend(roce_v2_gids(&port).map(|(gid_index, gid)| Self {
+                    found.extend(roce_v2_gids(&port).map(|(index, gid)| Listed {
                         device: device.clone(),
                         number,
-                        gid_index,
+                        index,
                         gid,
                     }));
                 }
@@ -80,9 +109,9 @@ fn is_active(port: &Path) -> bool {
     fs::read_to_string(port.join(STATE)).is_ok_and(|state| state.trim_end().ends_with(ACTIVE))
 }
 
-fn roce_v2_gids(port: &Path) -> impl Iterator<Item = (u8, Ipv6Addr)> {
+fn roce_v2_gids(port: &Path) -> impl Iterator<Item = (u32, Ipv6Addr)> {
     let (gids, types) = (port.join(GIDS), port.join(GID_TYPES));
-    sorted_numbers(&gids)
+    sorted_numbers::<u32>(&gids)
         .unwrap_or_default()
         .into_iter()
         .filter_map(move |index| {
@@ -106,11 +135,84 @@ fn sorted_names(dir: &Path) -> io::Result<Vec<String>> {
     Ok(names)
 }
 
-fn sorted_numbers(dir: &Path) -> io::Result<Vec<u8>> {
+fn sorted_numbers<N: FromStr + Ord>(dir: &Path) -> io::Result<Vec<N>> {
     let mut numbers = sorted_names(dir)?
         .iter()
         .filter_map(|name| name.parse().ok())
-        .collect::<Vec<u8>>();
+        .collect::<Vec<N>>();
     numbers.sort_unstable();
     Ok(numbers)
+}
+
+#[cfg(test)]
+mod tests {
+    use {super::*, std::net::Ipv4Addr};
+
+    const HOST: Ipv4Addr = Ipv4Addr::new(10, 0, 0, 1);
+    const OTHER_HOST: Ipv4Addr = Ipv4Addr::new(10, 0, 0, 2);
+    const LINK_LOCAL: Ipv6Addr = Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 1);
+    const LAST_NAMEABLE_INDEX: u32 = u8::MAX as u32;
+
+    fn listed(index: u32) -> Listed {
+        Listed {
+            device: String::new(),
+            number: 1,
+            index,
+            gid: HOST.to_ipv6_mapped(),
+        }
+    }
+
+    #[test]
+    fn an_ipv4_address_wants_exactly_its_mapped_gid() {
+        let wanted = Wanted::of(IpAddr::V4(HOST));
+
+        assert!(wanted.admits(HOST.to_ipv6_mapped()));
+        assert!(!wanted.admits(OTHER_HOST.to_ipv6_mapped()));
+        assert!(!wanted.admits(LINK_LOCAL));
+    }
+
+    #[test]
+    fn a_mapped_ipv6_address_wants_what_its_ipv4_address_does() {
+        let wanted = Wanted::of(IpAddr::V6(HOST.to_ipv6_mapped()));
+
+        assert!(wanted.admits(HOST.to_ipv6_mapped()));
+        assert!(!wanted.admits(OTHER_HOST.to_ipv6_mapped()));
+    }
+
+    #[test]
+    fn an_ipv6_address_wants_exactly_its_gid() {
+        let wanted = Wanted::of(IpAddr::V6(LINK_LOCAL));
+
+        assert!(wanted.admits(LINK_LOCAL));
+        assert!(!wanted.admits(HOST.to_ipv6_mapped()));
+    }
+
+    #[test]
+    fn every_loopback_address_wants_any_ipv4_gid() {
+        let loopbacks = [
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            IpAddr::V6(Ipv6Addr::LOCALHOST),
+            IpAddr::V6(Ipv4Addr::LOCALHOST.to_ipv6_mapped()),
+        ];
+        for loopback in loopbacks {
+            let wanted = Wanted::of(loopback);
+
+            assert!(wanted.admits(HOST.to_ipv6_mapped()), "{loopback}");
+            assert!(!wanted.admits(LINK_LOCAL), "{loopback}");
+        }
+    }
+
+    #[test]
+    fn a_gid_an_address_handle_can_name_becomes_a_port() {
+        let port = listed(LAST_NAMEABLE_INDEX).into_port().unwrap();
+
+        assert_eq!(port.gid_index, u8::MAX);
+    }
+
+    #[test]
+    fn a_gid_past_what_an_address_handle_can_name_is_refused() {
+        let refused = listed(LAST_NAMEABLE_INDEX + 1).into_port();
+
+        assert_eq!(refused.err().unwrap().kind(), io::ErrorKind::Unsupported);
+    }
 }
