@@ -6,9 +6,10 @@ use {
     clap::Parser,
     event::Message,
     hydrant::Pumped,
-    rdma_hydrant::{Exporter, Pace},
+    rdma_hydrant::{Exporter, Pace, Secret},
     std::{
         error::Error,
+        io,
         net::SocketAddr,
         path::{Path, PathBuf},
     },
@@ -40,11 +41,17 @@ enum Command {
         /// Spin for the lowest latency, or park when idle to give the core up
         #[arg(value_name = "spin|park", default_value = "park")]
         pace: Pace,
+        /// File of 64 hex characters or 32 bytes that every reader must prove it holds
+        #[arg(long)]
+        secret_file: Option<PathBuf>,
     },
     /// Connect to an exporter and print every message
     Receive {
         /// Address of the exporter
         server: SocketAddr,
+        /// File of the secret the exporter was given, to prove it and to make the exporter prove it
+        #[arg(long)]
+        secret_file: Option<PathBuf>,
     },
 }
 
@@ -57,8 +64,12 @@ impl Command {
                 share,
                 listen,
                 pace,
-            } => serve(&events, &share, listen, pace),
-            Self::Receive { server } => receive::receive(server),
+                secret_file,
+            } => serve(&events, &share, listen, pace, secret(secret_file)?),
+            Self::Receive {
+                server,
+                secret_file,
+            } => receive::receive(server, secret(secret_file)?),
         }
     }
 }
@@ -68,8 +79,17 @@ fn serve(
     share: &Path,
     listen: SocketAddr,
     pace: Pace,
+    secret: Option<Secret>,
 ) -> Result<(), Box<dyn Error>> {
     let _pumped = Pumped::shared::<Message>(events, share)?;
-    Exporter::<Message>::bind(share, listen)?.serve(pace)?;
+    let mut binding = Exporter::<Message>::binding(share);
+    if let Some(secret) = &secret {
+        binding = binding.secret(secret);
+    }
+    binding.bind(listen)?.serve(pace)?;
     Ok(())
+}
+
+fn secret(file: Option<PathBuf>) -> io::Result<Option<Secret>> {
+    file.map(Secret::from_file).transpose()
 }

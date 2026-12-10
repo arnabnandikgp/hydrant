@@ -7,6 +7,7 @@ use {
 pub enum ConnectError {
     NotServing,
     Mismatch(Why),
+    Unauthenticated,
     Io(io::Error),
 }
 
@@ -19,6 +20,9 @@ impl fmt::Display for ConnectError {
                     out,
                     "the exported journal is not one this reader can read: {why}"
                 )
+            }
+            Self::Unauthenticated => {
+                out.write_str("the exporter and this reader did not prove the same secret")
             }
             Self::Io(error) => write!(out, "the exporter cannot be followed: {error}"),
         }

@@ -1,21 +1,20 @@
 use {
-    super::ffi,
+    super::{
+        ffi,
+        proof::{NONCE, Nonce, Pact, Role, TAG},
+    },
     crate::{
         ConnectError,
         landing::{CONTROL_BYTES, Key, Shape},
     },
     hydrant::journal::{AttachError, Incomplete, Why},
-    std::{
-        io::{self, Read, Write},
-        net::Ipv6Addr,
-        time::Duration,
-    },
+    std::{io, net::Ipv6Addr, time::Duration},
 };
 
 pub(super) const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(5);
 
 const MAGIC: [u8; 8] = *b"HYDRRDMA";
-const VERSION: u32 = 7;
+const VERSION: u32 = 8;
 const HALF: usize = size_of::<u32>();
 const WORD: usize = size_of::<u64>();
 const GID: usize = size_of::<Ipv6Addr>();
@@ -26,6 +25,7 @@ const VERDICT: usize = HALF + WORD;
 const SHAPE: usize = 2 * WORD;
 const KEY: usize = WORD;
 const LANDING: usize = 2 * WORD + 2 * HALF;
+const PROOF: usize = HALF + NONCE;
 const FROM_HEAD: u32 = 0;
 const FROM_SLOT: u32 = 1;
 const NO_SLOT: u64 = 0;
@@ -34,8 +34,14 @@ const NOT_SERVING: u32 = 1;
 const MISMATCH: u32 = 2;
 const INCOMPLETE: u32 = 3;
 const FAILED: u32 = 4;
+const UNAUTHENTICATED: u32 = 5;
+const PLAIN: u32 = 0;
+const PROVEN: u32 = 1;
+const NO_NONCE: Nonce = [0; NONCE];
+const NO_PAD: u64 = 0;
 const NO_DETAIL: u64 = 0;
 const NO_FLOOR: u64 = 0;
+const UNPROVEN: &str = "handshake: the reader did not prove the secret";
 const REASONS: [Why; 8] = [
     Why::Magic,
     Why::Version,
@@ -65,6 +71,7 @@ pub(super) struct Hello {
     pub(super) schema: u64,
     pub(super) endpoint: Endpoint,
     pub(super) start: Start,
+    pub(super) nonce: Option<Nonce>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -72,6 +79,7 @@ pub(super) enum Refusal {
     NotServing,
     Mismatch(Why),
     Incomplete(Incomplete),
+    Unauthenticated,
     Failed,
 }
 
@@ -93,9 +101,9 @@ pub(super) struct Landing {
 }
 
 impl Hello {
-    pub(super) const FRAME: usize = PREAMBLE + WORD + ENDPOINT + START;
+    pub(super) const FRAME: usize = PREAMBLE + WORD + ENDPOINT + START + PROOF;
 
-    pub(super) fn send(&self, to: &mut impl Write) -> io::Result<()> {
+    pub(super) fn frame(&self) -> Vec<u8> {
         let mut frame = Frame::new();
         frame.wide(self.schema);
         self.endpoint.put(&mut frame);
@@ -105,7 +113,13 @@ impl Hello {
         };
         frame.word(kind);
         frame.wide(slot);
-        frame.send(to)
+        let (proof, nonce) = match &self.nonce {
+            None => (PLAIN, &NO_NONCE),
+            Some(nonce) => (PROVEN, nonce),
+        };
+        frame.word(proof);
+        frame.0.extend_from_slice(nonce);
+        frame.0
     }
 
     pub(super) fn decode(frame: &[u8; Self::FRAME]) -> io::Result<Self> {
@@ -114,14 +128,47 @@ impl Hello {
             schema: fields.wide()?,
             endpoint: fields.endpoint()?,
             start: fields.start()?,
+            nonce: fields.proof()?,
         })
     }
 }
 
 impl Offer {
-    const FRAME: usize = PREAMBLE + VERDICT + ENDPOINT + SHAPE + KEY;
+    const HEAD: usize = PREAMBLE + VERDICT + ENDPOINT + SHAPE + KEY;
+    pub(super) const FRAME: usize = Self::HEAD + NONCE + TAG;
 
-    pub(super) fn send(&self, to: &mut impl Write) -> io::Result<()> {
+    pub(super) fn frame(&self, pact: Option<&mut Pact>) -> Vec<u8> {
+        match pact {
+            None => {
+                let mut frame = self.head(NO_PAD);
+                frame.resize(Self::FRAME, 0);
+                frame
+            }
+            Some(pact) => {
+                let mut frame = self.head(pact.pad());
+                frame.extend_from_slice(pact.exporter_nonce());
+                pact.sign(Role::Exporter, frame)
+            }
+        }
+    }
+
+    pub(super) fn nonce(frame: &[u8; Self::FRAME]) -> Nonce {
+        let mut nonce = NO_NONCE;
+        nonce.copy_from_slice(&frame[Self::HEAD..][..NONCE]);
+        nonce
+    }
+
+    pub(super) fn read(frame: &[u8; Self::FRAME], pact: Option<&mut Pact>) -> io::Result<Self> {
+        let Some(pact) = pact else {
+            return Self::decode(&frame[..Self::HEAD], NO_PAD);
+        };
+        match pact.check(Role::Exporter, frame) {
+            Some(body) => Self::decode(&body[..Self::HEAD], pact.pad()),
+            None => Ok(Self::Refused(Refusal::Unauthenticated)),
+        }
+    }
+
+    fn head(&self, pad: u64) -> Vec<u8> {
         let mut frame = Frame::new();
         match self {
             Self::Admitted {
@@ -134,28 +181,26 @@ impl Offer {
                 endpoint.put(&mut frame);
                 frame.wide(shape.capacity() as u64);
                 frame.wide(shape.largest_frame() as u64);
-                frame.wide(key.bits());
+                frame.wide(key.bits() ^ pad);
             }
             Self::Refused(refusal) => {
                 let (verdict, detail) = refusal.code();
                 frame.word(verdict);
                 frame.wide(detail);
-                frame.0.resize(Self::FRAME, 0);
+                frame.0.resize(Self::HEAD, 0);
             }
         }
-        frame.send(to)
+        frame.0
     }
 
-    pub(super) fn receive(from: &mut impl Read) -> io::Result<Self> {
-        let mut frame = [0; Self::FRAME];
-        from.read_exact(&mut frame)?;
-        let mut fields = Fields::after_preamble(&frame)?;
+    fn decode(head: &[u8], pad: u64) -> io::Result<Self> {
+        let mut fields = Fields::after_preamble(head)?;
         let (verdict, detail) = (fields.word()?, fields.wide()?);
         match verdict {
             ADMITTED => Ok(Self::Admitted {
                 endpoint: fields.endpoint()?,
                 shape: fields.shape()?,
-                key: fields.key()?,
+                key: fields.key(pad)?,
             }),
             refused => Refusal::of(refused, detail).map(Self::Refused),
         }
@@ -173,6 +218,7 @@ impl Refusal {
             Self::Incomplete(incomplete) => {
                 (INCOMPLETE, incomplete.complete_from.unwrap_or(NO_FLOOR))
             }
+            Self::Unauthenticated => (UNAUTHENTICATED, NO_DETAIL),
             Self::Failed => (FAILED, NO_DETAIL),
         }
     }
@@ -188,6 +234,7 @@ impl Refusal {
             INCOMPLETE => Ok(Self::Incomplete(Incomplete {
                 complete_from: Some(detail).filter(|floor| *floor != NO_FLOOR),
             })),
+            UNAUTHENTICATED => Ok(Self::Unauthenticated),
             FAILED => Ok(Self::Failed),
             _ => Err(malformed("an unknown verdict")),
         }
@@ -215,6 +262,7 @@ impl From<Refusal> for ConnectError {
         match refusal {
             Refusal::NotServing => Self::NotServing,
             Refusal::Mismatch(why) => Self::Mismatch(why),
+            Refusal::Unauthenticated => Self::Unauthenticated,
             Refusal::Incomplete(_) | Refusal::Failed => {
                 Self::Io(io::Error::other("the exporter could not attach"))
             }
@@ -223,19 +271,40 @@ impl From<Refusal> for ConnectError {
 }
 
 impl Landing {
-    pub(super) const FRAME: usize = PREAMBLE + LANDING;
+    const BODY: usize = PREAMBLE + LANDING;
+    pub(super) const FRAME: usize = Self::BODY + TAG;
 
-    pub(super) fn send(&self, to: &mut impl Write) -> io::Result<()> {
+    pub(super) fn frame(&self, pact: Option<&mut Pact>) -> Vec<u8> {
         let mut frame = Frame::new();
         frame.wide(self.control_at);
         frame.word(self.control_rkey);
         frame.wide(self.ring_at);
         frame.word(self.ring_rkey);
-        frame.send(to)
+        match pact {
+            None => {
+                frame.0.resize(Self::FRAME, 0);
+                frame.0
+            }
+            Some(pact) => pact.sign(Role::Reader, frame.0),
+        }
     }
 
-    pub(super) fn decode(frame: &[u8; Self::FRAME], shape: Shape) -> io::Result<Self> {
-        let mut fields = Fields::after_preamble(frame)?;
+    pub(super) fn read(
+        frame: &[u8; Self::FRAME],
+        shape: Shape,
+        pact: Option<&mut Pact>,
+    ) -> io::Result<Self> {
+        let body = match pact {
+            None => &frame[..Self::BODY],
+            Some(pact) => pact
+                .check(Role::Reader, frame)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::PermissionDenied, UNPROVEN))?,
+        };
+        Self::decode(body, shape)
+    }
+
+    fn decode(body: &[u8], shape: Shape) -> io::Result<Self> {
+        let mut fields = Fields::after_preamble(body)?;
         let landing = Self {
             control_at: fields.wide()?,
             control_rkey: fields.word()?,
@@ -279,10 +348,6 @@ impl Frame {
 
     fn wide(&mut self, value: u64) {
         self.0.extend_from_slice(&value.to_le_bytes());
-    }
-
-    fn send(&self, to: &mut impl Write) -> io::Result<()> {
-        to.write_all(&self.0)
     }
 }
 
@@ -334,8 +399,16 @@ impl<'f> Fields<'f> {
             .ok_or_else(|| malformed("a ring that cannot hold its largest frame"))
     }
 
-    fn key(&mut self) -> io::Result<Key> {
-        Key::from_bits(self.wide()?).ok_or_else(|| malformed("an unmarked key"))
+    fn key(&mut self, pad: u64) -> io::Result<Key> {
+        Key::from_bits(self.wide()? ^ pad).ok_or_else(|| malformed("an unmarked key"))
+    }
+
+    fn proof(&mut self) -> io::Result<Option<Nonce>> {
+        match (self.word()?, self.take::<NONCE>()?) {
+            (PLAIN, NO_NONCE) => Ok(None),
+            (PROVEN, nonce) => Ok(Some(nonce)),
+            _ => Err(malformed("an unknown proof")),
+        }
     }
 
     fn word(&mut self) -> io::Result<u32> {
@@ -362,7 +435,10 @@ fn malformed(why: &str) -> io::Error {
 
 #[cfg(test)]
 mod tests {
-    use {super::*, std::io::Cursor};
+    use {
+        super::{super::proof, *},
+        crate::Secret,
+    };
 
     const LARGEST_PAYLOAD: usize = 4096;
     const ADDRESS: u64 = 1 << 20;
@@ -372,6 +448,89 @@ mod tests {
     const PAST_THE_LARGEST_RING: u64 = 1 << 62;
     const MTU: u32 = 3;
     const ILLEGAL_MTU: u32 = 6;
+    const SECRET_BYTE: u8 = 0x5a;
+    const WRONG_BYTE: u8 = 0xa5;
+    const FLIPPED_BIT: u8 = 1;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Message {
+        Hello,
+        Offer,
+        Landing,
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum Ended {
+        Joined,
+        Refused(Refusal),
+        Unproven,
+        Malformed,
+        WrongKey,
+    }
+
+    fn secret(byte: u8) -> Secret {
+        Secret::from_bytes([byte; Secret::BYTES])
+    }
+
+    fn tampered(mut frame: Vec<u8>, message: Message, tamper: Option<(Message, usize)>) -> Vec<u8> {
+        if let Some((tampered, at)) = tamper
+            && tampered == message
+        {
+            frame[at] ^= FLIPPED_BIT;
+        }
+        frame
+    }
+
+    fn handshake(
+        reader: Option<&Secret>,
+        exporter: Option<&Secret>,
+        tamper: Option<(Message, usize)>,
+    ) -> Ended {
+        let key = Key::random();
+        let nonce = proof::claim(reader).unwrap();
+        let hello = Hello {
+            schema: SLOT,
+            endpoint: endpoint(),
+            start: Start::Head,
+            nonce,
+        }
+        .frame();
+        let heard = tampered(hello.clone(), Message::Hello, tamper);
+        let Ok(decoded) = Hello::decode(heard.as_slice().try_into().unwrap()) else {
+            return Ended::Malformed;
+        };
+        let (offer, mut exporter_pact) = match Pact::answering(exporter, decoded.nonce, &heard) {
+            Ok(mut pact) => (admitting(key).frame(pact.as_mut()), pact),
+            Err(refusal) => (Offer::Refused(refusal).frame(None), None),
+        };
+        let offer: [u8; Offer::FRAME] = tampered(offer, Message::Offer, tamper).try_into().unwrap();
+        let mut reader_pact = Pact::reading(reader, nonce, &Offer::nonce(&offer), &hello);
+        let got = match Offer::read(&offer, reader_pact.as_mut()) {
+            Ok(Offer::Admitted { key, .. }) => key,
+            Ok(Offer::Refused(refusal)) => return Ended::Refused(refusal),
+            Err(_) => return Ended::Malformed,
+        };
+        let sent = landing(ADDRESS, ADDRESS + CONTROL_BYTES as u64).frame(reader_pact.as_mut());
+        let sent = tampered(sent, Message::Landing, tamper);
+        match Landing::read(
+            sent.as_slice().try_into().unwrap(),
+            shape(),
+            exporter_pact.as_mut(),
+        ) {
+            Ok(_) if got == key => Ended::Joined,
+            Ok(_) => Ended::WrongKey,
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => Ended::Unproven,
+            Err(_) => Ended::Malformed,
+        }
+    }
+
+    fn admitting(key: Key) -> Offer {
+        Offer::Admitted {
+            endpoint: endpoint(),
+            shape: shape(),
+            key,
+        }
+    }
 
     fn endpoint() -> Endpoint {
         Endpoint {
@@ -396,28 +555,31 @@ mod tests {
     }
 
     fn landing_round_trip(landing: Landing) -> io::Result<Landing> {
-        let mut wire = Vec::new();
-        landing.send(&mut wire)?;
-        let frame = wire.as_slice().try_into().unwrap();
-        Landing::decode(frame, shape())
+        let wire = landing.frame(None);
+        Landing::read(wire.as_slice().try_into().unwrap(), shape(), None)
     }
 
     fn offer_round_trip(offer: &Offer) -> io::Result<Offer> {
-        let mut wire = Vec::new();
-        offer.send(&mut wire)?;
+        let wire = offer.frame(None);
         assert_eq!(wire.len(), Offer::FRAME);
-        Offer::receive(&mut Cursor::new(wire))
+        Offer::read(wire.as_slice().try_into().unwrap(), None)
+    }
+
+    fn offer_with_capacity(capacity: u64) -> io::Result<Offer> {
+        let mut wire = admitting(Key::random()).frame(None);
+        let capacity_at = Offer::HEAD - KEY - SHAPE;
+        wire[capacity_at..][..WORD].copy_from_slice(&capacity.to_le_bytes());
+        Offer::read(wire.as_slice().try_into().unwrap(), None)
     }
 
     fn hello_wire(endpoint: Endpoint, start: Start) -> Vec<u8> {
-        let hello = Hello {
+        Hello {
             schema: SLOT,
             endpoint,
             start,
-        };
-        let mut wire = Vec::new();
-        hello.send(&mut wire).unwrap();
-        wire
+            nonce: None,
+        }
+        .frame()
     }
 
     fn hello_decoded(wire: &[u8]) -> io::Result<Hello> {
@@ -458,17 +620,12 @@ mod tests {
     #[test]
     fn an_admitting_offer_carries_its_shape() {
         let key = Key::random();
-        let offer = Offer::Admitted {
-            endpoint: endpoint(),
-            shape: shape(),
-            key,
-        };
 
         let Offer::Admitted {
             shape: got,
             endpoint,
             key: got_key,
-        } = offer_round_trip(&offer).unwrap()
+        } = offer_round_trip(&admitting(key)).unwrap()
         else {
             panic!("an admission");
         };
@@ -488,6 +645,7 @@ mod tests {
             Refusal::Incomplete(Incomplete {
                 complete_from: None,
             }),
+            Refusal::Unauthenticated,
             Refusal::Failed,
         ];
         for refusal in refusals {
@@ -502,36 +660,14 @@ mod tests {
 
     #[test]
     fn an_offered_ring_too_small_for_its_frame_is_refused() {
-        let mut wire = Vec::new();
-        Offer::Admitted {
-            endpoint: endpoint(),
-            shape: shape(),
-            key: Key::random(),
-        }
-        .send(&mut wire)
-        .unwrap();
-        let capacity_at = Offer::FRAME - KEY - SHAPE;
-        wire[capacity_at..][..WORD].copy_from_slice(&(WORD as u64).to_le_bytes());
-
-        let refused = Offer::receive(&mut Cursor::new(wire));
+        let refused = offer_with_capacity(WORD as u64);
 
         assert_eq!(refused.err().unwrap().kind(), io::ErrorKind::InvalidData);
     }
 
     #[test]
     fn an_offered_ring_above_the_largest_is_refused() {
-        let mut wire = Vec::new();
-        Offer::Admitted {
-            endpoint: endpoint(),
-            shape: shape(),
-            key: Key::random(),
-        }
-        .send(&mut wire)
-        .unwrap();
-        let capacity_at = Offer::FRAME - KEY - SHAPE;
-        wire[capacity_at..][..WORD].copy_from_slice(&PAST_THE_LARGEST_RING.to_le_bytes());
-
-        let refused = Offer::receive(&mut Cursor::new(wire));
+        let refused = offer_with_capacity(PAST_THE_LARGEST_RING);
 
         assert_eq!(refused.err().unwrap().kind(), io::ErrorKind::InvalidData);
     }
@@ -565,7 +701,96 @@ mod tests {
             Refusal::Incomplete(incomplete) => Refusal::Incomplete(Incomplete {
                 complete_from: incomplete.complete_from,
             }),
+            Refusal::Unauthenticated => Refusal::Unauthenticated,
             Refusal::Failed => Refusal::Failed,
         }
+    }
+
+    #[test]
+    fn peers_holding_the_same_secret_or_none_join_with_the_exporters_key() {
+        let shared = secret(SECRET_BYTE);
+
+        assert_eq!(handshake(Some(&shared), Some(&shared), None), Ended::Joined);
+        assert_eq!(handshake(None, None, None), Ended::Joined);
+    }
+
+    #[test]
+    fn a_reader_with_a_wrong_secret_refuses_the_exporter_that_cannot_prove_its_own() {
+        let ended = handshake(Some(&secret(WRONG_BYTE)), Some(&secret(SECRET_BYTE)), None);
+
+        assert_eq!(ended, Ended::Refused(Refusal::Unauthenticated));
+    }
+
+    #[test]
+    fn an_exporter_with_a_secret_refuses_a_reader_without_one() {
+        let ended = handshake(None, Some(&secret(SECRET_BYTE)), None);
+
+        assert_eq!(ended, Ended::Refused(Refusal::Unauthenticated));
+        assert!(matches!(
+            ConnectError::from(Refusal::Unauthenticated),
+            ConnectError::Unauthenticated
+        ));
+    }
+
+    #[test]
+    fn a_reader_with_a_secret_refuses_an_exporter_without_one() {
+        let ended = handshake(Some(&secret(SECRET_BYTE)), None, None);
+
+        assert_eq!(ended, Ended::Refused(Refusal::Unauthenticated));
+    }
+
+    #[test]
+    fn a_flipped_bit_anywhere_in_any_message_fails_the_handshake() {
+        let shared = secret(SECRET_BYTE);
+        let messages = [
+            (Message::Hello, Hello::FRAME),
+            (Message::Offer, Offer::FRAME),
+            (Message::Landing, Landing::FRAME),
+        ];
+        for (message, len) in messages {
+            for at in 0..len {
+                let ended = handshake(Some(&shared), Some(&shared), Some((message, at)));
+
+                assert_ne!(ended, Ended::Joined, "byte {at} of the {message:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_tampered_landing_is_refused_as_unproven() {
+        let shared = secret(SECRET_BYTE);
+        let ended = handshake(
+            Some(&shared),
+            Some(&shared),
+            Some((Message::Landing, PREAMBLE)),
+        );
+
+        assert_eq!(ended, Ended::Unproven);
+    }
+
+    #[test]
+    fn the_seal_key_never_crosses_in_clear_once_a_secret_is_set() {
+        let shared = secret(SECRET_BYTE);
+        let key = Key::random();
+        let hello = Hello {
+            schema: SLOT,
+            endpoint: endpoint(),
+            start: Start::Head,
+            nonce: proof::claim(Some(&shared)).unwrap(),
+        }
+        .frame();
+        let mut pact = Pact::answering(
+            Some(&shared),
+            Hello::decode(hello.as_slice().try_into().unwrap())
+                .unwrap()
+                .nonce,
+            &hello,
+        )
+        .unwrap();
+
+        let wire = admitting(key).frame(pact.as_mut());
+
+        let key_at = Offer::HEAD - KEY;
+        assert_ne!(wire[key_at..][..KEY], key.bits().to_le_bytes());
     }
 }

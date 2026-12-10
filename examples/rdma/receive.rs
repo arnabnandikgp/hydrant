@@ -1,12 +1,16 @@
 use {
     crate::event::Message,
     hydrant::{Received, Subscriber},
-    rdma_hydrant::Remote,
+    rdma_hydrant::{Remote, Secret},
     std::{error::Error, net::SocketAddr},
 };
 
-pub fn receive(server: SocketAddr) -> Result<(), Box<dyn Error>> {
-    let mut subscriber = Subscriber::over(Remote::<Message>::connect(server)?);
+pub fn receive(server: SocketAddr, secret: Option<Secret>) -> Result<(), Box<dyn Error>> {
+    let mut dialing = Remote::<Message>::dialing(server);
+    if let Some(secret) = &secret {
+        dialing = dialing.secret(secret);
+    }
+    let mut subscriber = Subscriber::over(dialing.connect()?);
     loop {
         match subscriber.next() {
             Received::Event { header, payload } => {

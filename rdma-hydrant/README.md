@@ -46,6 +46,16 @@ loop {
 
 The reader `connect` returns copies each payload out of its ring. `unsafe { Remote::connect_trusting(addr) }` lends the payload straight from the ring instead, with no copy. It is `unsafe` because the payload stays intact only while the exporter keeps its promise never to write over bytes the reader has not consumed.
 
+To admit only readers that hold a shared secret, give the same `Secret` to both sides:
+
+```rust
+let secret = Secret::from_file("/etc/hydrant/rdma.secret")?;
+Exporter::<Message>::binding(Path::new("/tmp/share")).secret(&secret).bind("192.168.1.5:9100")?.serve(Pace::Spinning)?;
+let remote = Remote::<Message>::dialing("192.168.1.5:9100").secret(&secret).connect()?;
+```
+
+The file holds 64 hex characters or 32 raw bytes. `bind` and `connect` are the same builders without a secret, and `connect_trusting` is `dialing` with the unsafe `trusting()`.
+
 [`examples/rdma`](../examples/rdma) shares a stream of messages, exports it and prints it on another machine. Both example exporters park unless given `spin` after the address:
 
 ```
@@ -53,6 +63,8 @@ cargo run --release --example rdma -- publish /tmp/events
 cargo run --release --example rdma -- serve /tmp/events /tmp/share 192.168.1.5:9100
 cargo run --release --example rdma -- receive 192.168.1.5:9100
 ```
+
+Both examples take `--secret-file PATH` on the exporting and the receiving command.
 
 [`solana-hydrant/examples/rdma.rs`](../solana-hydrant/examples/rdma.rs) exports the journal of a running `solana-hydrant` daemon and prints its accounts on another machine:
 
@@ -94,9 +106,19 @@ One write of a 4 KiB frame is visible to the reader 1.9 µs after it is posted. 
 - One serving thread serves every reader, whatever their number. A reader that starts from a slot gets its own follower and staging buffer on that same thread for as long as it stays connected, so starting from a slot costs more than starting at the head.
 - A slow reader is lapped instead of slowing the others, so a reader can miss events. `Next::Lapped` says where it resumes.
 - `park` on a remote reader spins for up to 20 ms instead of sleeping, because nothing wakes a reader when its ring is written, so a reader holds its core either way.
-- Anyone who can connect to the exporter's address can read the whole stream. There is no authentication and no encryption: use it on a trusted network.
+- Without a secret, anyone who can connect to the exporter's address can read the whole stream. See [Security](#security).
 - The reader trusts the exporter it connects to: the exporter writes straight into the reader's memory, so a faulty exporter can corrupt what the reader is reading.
 - The default reader copies each payload out of its ring. `connect_trusting` lends it instead and is `unsafe` because it relies on the exporter.
+
+## Security
+
+Without a secret, anyone who can reach the exporter's port can attach and read the whole stream.
+
+With a secret, each side sends a fresh random nonce, and each proves it holds the secret with an HMAC-SHA-256 over both nonces and every handshake field sent or received so far. An exporter refuses a reader that cannot prove it, and the reader reports `ConnectError::Unauthenticated`; a reader refuses an exporter that cannot prove it in the same way. A machine in the middle cannot change the endpoints, the ring shape, the landing addresses or any other handshake field without failing the proof. The key that seals each frame never crosses the network in clear: it is masked with a value both sides derive from the secret and the two nonces. The seals themselves travel with the data, so someone who watches the data path can still work the key out; it protects frames from being mistaken, not from being read.
+
+The event data on the wire is never encrypted. RoCE carries it in clear and anyone who can watch the data path can read it, so keep the data path on a trusted network.
+
+The default reader trusts nothing it reads from its ring before both seals of a frame match. `connect_trusting` also trusts the exporter never to write over bytes the reader has not consumed.
 
 ## License
 

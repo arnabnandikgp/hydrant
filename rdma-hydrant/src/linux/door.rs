@@ -2,12 +2,13 @@ use {
     super::{
         handshake::{Endpoint, HANDSHAKE_DEADLINE, Hello, Landing, Offer, Refusal, Start},
         port::Port,
+        proof::Pact,
         push::Lane,
         socket::Watched,
         verbs::{AckTimeout, Admits, Block, Domain, QueuePair},
     },
     crate::{
-        Stop,
+        Secret, Stop,
         landing::{Key, Shape},
     },
     hydrant::journal::{Follower, Plain},
@@ -75,6 +76,7 @@ impl<M: Plain> Door<M> {
         listener: TcpListener,
         share: PathBuf,
         key: Key,
+        secret: Option<Secret>,
         stop: Stop,
         arrivals: Sender<Arrival<M>>,
         gone: Receiver<Ticket>,
@@ -84,6 +86,7 @@ impl<M: Plain> Door<M> {
             admission: Admission {
                 share,
                 key,
+                secret,
                 devices: Vec::new(),
                 shared: Sharing::Unsent,
                 meta: PhantomData,
@@ -392,8 +395,9 @@ impl<M: Plain> Step<M> {
             Self::Hello(mut inbox) => match inbox.fill(stream)? {
                 Filled::Partly => Ok(Stepped::Wait(Self::Hello(inbox))),
                 Filled::Whole => {
-                    let hello = Hello::decode(inbox.frame()?)?;
-                    Ok(Stepped::Next(admission.answer(&hello, stream)?))
+                    let heard = inbox.frame()?;
+                    let hello = Hello::decode(heard)?;
+                    Ok(Stepped::Next(admission.answer(&hello, heard, stream)))
                 }
             },
             Self::Offering { mut outbox, answer } => match (outbox.flush(stream)?, answer) {
@@ -406,11 +410,12 @@ impl<M: Plain> Step<M> {
             },
             Self::Landing {
                 mut inbox,
-                admitted,
+                mut admitted,
             } => match inbox.fill(stream)? {
                 Filled::Partly => Ok(Stepped::Wait(Self::Landing { inbox, admitted })),
                 Filled::Whole => {
-                    let landing = Landing::decode(inbox.frame()?, admitted.shape)?;
+                    let landing =
+                        Landing::read(inbox.frame()?, admitted.shape, admitted.pact.as_mut())?;
                     Ok(Stepped::Admitted(admitted, landing))
                 }
             },
@@ -466,10 +471,8 @@ struct Outbox {
 }
 
 impl Outbox {
-    fn of(offer: &Offer) -> io::Result<Self> {
-        let mut bytes = Vec::new();
-        offer.send(&mut bytes)?;
-        Ok(Self { bytes, sent: 0 })
+    fn of(bytes: Vec<u8>) -> Self {
+        Self { bytes, sent: 0 }
     }
 
     fn flush(&mut self, stream: &mut TcpStream) -> io::Result<Filled> {
@@ -495,6 +498,7 @@ struct Admitted<M: Plain> {
     timeout: AckTimeout,
     endpoint: Endpoint,
     shape: Shape,
+    pact: Option<Pact>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -514,31 +518,45 @@ impl Sharing {
 struct Admission<M: Plain> {
     share: PathBuf,
     key: Key,
+    secret: Option<Secret>,
     devices: Vec<Device>,
     shared: Sharing,
     meta: PhantomData<fn() -> M>,
 }
 
 impl<M: Plain> Admission<M> {
-    fn answer(&mut self, hello: &Hello, stream: &TcpStream) -> io::Result<Step<M>> {
-        let (offer, answer) = match self.admit(hello, stream) {
+    fn answer(&mut self, hello: &Hello, heard: &[u8], stream: &TcpStream) -> Step<M> {
+        let (offer, answer) = match Pact::answering(self.secret.as_ref(), hello.nonce, heard) {
+            Ok(pact) => self.offer(hello, stream, pact),
+            Err(refusal) => refused(refusal, None),
+        };
+        Step::Offering {
+            outbox: Outbox::of(offer),
+            answer,
+        }
+    }
+
+    fn offer(
+        &mut self,
+        hello: &Hello,
+        stream: &TcpStream,
+        mut pact: Option<Pact>,
+    ) -> (Vec<u8>, Answer<M>) {
+        match self.admit(hello, stream) {
             Ok(admitted) => {
                 let offer = Offer::Admitted {
                     endpoint: admitted.endpoint,
                     shape: admitted.shape,
                     key: self.key,
                 };
-                (offer, Answer::Admitted(Box::new(admitted)))
+                let frame = offer.frame(pact.as_mut());
+                (
+                    frame,
+                    Answer::Admitted(Box::new(Admitted { pact, ..admitted })),
+                )
             }
-            Err(refusal) => {
-                let why = format!("{refusal:?}");
-                (Offer::Refused(refusal), Answer::Refused(why))
-            }
-        };
-        Ok(Step::Offering {
-            outbox: Outbox::of(&offer)?,
-            answer,
-        })
+            Err(refusal) => refused(refusal, pact),
+        }
     }
 
     fn admit(&mut self, hello: &Hello, stream: &TcpStream) -> Result<Admitted<M>, Refusal> {
@@ -557,6 +575,7 @@ impl<M: Plain> Admission<M> {
             start: hello.start,
             pair,
             timeout,
+            pact: None,
         })
     }
 
@@ -617,6 +636,14 @@ impl Device {
     fn own_pair(&self, index: usize, mtu: u32) -> io::Result<QueuePair> {
         fresh_pair(&Block::open(&self.domain, index)?, mtu)
     }
+}
+
+fn refused<M: Plain>(refusal: Refusal, mut pact: Option<Pact>) -> (Vec<u8>, Answer<M>) {
+    let why = format!("{refusal:?}");
+    (
+        Offer::Refused(refusal).frame(pact.as_mut()),
+        Answer::Refused(why),
+    )
 }
 
 fn fresh_pair(block: &Arc<Block>, mtu: u32) -> io::Result<QueuePair> {

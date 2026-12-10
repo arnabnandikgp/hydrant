@@ -5,7 +5,7 @@ use {
         Copied, Ended, Follower, Incomplete, JournalConfig, Next, Opened, Plain, Schema, Source,
         SweepStats, open,
     },
-    rdma_hydrant::{Counters, Exporter, Pace, Remote, Snapshot, Stop},
+    rdma_hydrant::{ConnectError, Counters, Exporter, Pace, Remote, Secret, Snapshot, Stop},
     std::{
         env, fs, io,
         io::{BufRead, BufReader, Read, Write},
@@ -77,6 +77,9 @@ const LATE: &str = "late";
 const COUNTED: &str = "counted";
 const STOPPED: &str = "stopped";
 const STEADY: &str = "steady";
+const GUARDED: &str = "guarded";
+const SECRET_BYTE: u8 = 0x5a;
+const WRONG_BYTE: u8 = 0xa5;
 
 #[derive(Clone, Copy, Debug)]
 #[repr(C)]
@@ -368,6 +371,41 @@ fn readers_that_vanish_together_hold_the_one_left_for_less_than_one_ack_timeout(
 }
 
 #[test]
+#[ignore = "needs an RDMA device"]
+fn only_a_reader_holding_the_exporters_secret_is_admitted() {
+    let dir = scratch(GUARDED);
+    let mut daemon = Spawned::daemon(&dir, FLEET);
+    let _same_box = Follower::<Id>::attach_when_serving(&dir, SCHEMA).unwrap();
+    let secret = Secret::from_bytes([SECRET_BYTE; Secret::BYTES]);
+    let wrong = Secret::from_bytes([WRONG_BYTE; Secret::BYTES]);
+    let mut exporter = Serving::guarded(&dir, &secret);
+    let admitted = Remote::<Id>::dialing(exporter.addr)
+        .secret(&secret)
+        .connect()
+        .unwrap();
+    let with_a_wrong_secret = Remote::<Id>::dialing(exporter.addr)
+        .secret(&wrong)
+        .connect();
+    let without_a_secret = Remote::<Id>::connect(exporter.addr);
+
+    daemon.go();
+    let followed = follow_on_threads(tracked(vec![admitted]), FLEET_EVENTS - 1, fleet_payload);
+
+    assert!(matches!(
+        with_a_wrong_secret,
+        Err(ConnectError::Unauthenticated)
+    ));
+    assert!(matches!(
+        without_a_secret,
+        Err(ConnectError::Unauthenticated)
+    ));
+    assert_eq!(followed[0].ids, (0..FLEET_EVENTS).collect::<Vec<_>>());
+    assert!(followed[0].intact);
+    exporter.stop().unwrap();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 #[ignore = "spawned as the daemon of the end-to-end tests"]
 fn daemon() {
     let (Ok(dir), Ok(plan)) = (env::var(DIR), env::var(PLAN)) else {
@@ -423,7 +461,18 @@ struct Serving {
 
 impl Serving {
     fn start(dir: &Path, pace: Pace) -> Self {
-        let exporter = Exporter::<Id>::bind(dir, WILDCARD).unwrap();
+        Self::over(Exporter::<Id>::bind(dir, WILDCARD).unwrap(), pace)
+    }
+
+    fn guarded(dir: &Path, secret: &Secret) -> Self {
+        let exporter = Exporter::<Id>::binding(dir)
+            .secret(secret)
+            .bind(WILDCARD)
+            .unwrap();
+        Self::over(exporter, Pace::Parking)
+    }
+
+    fn over(exporter: Exporter<Id>, pace: Pace) -> Self {
         let port = exporter.local_addr().unwrap().port();
         let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
         let (stop, counters) = (exporter.stopper(), exporter.counters());

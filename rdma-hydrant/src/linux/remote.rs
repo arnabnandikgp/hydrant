@@ -1,17 +1,19 @@
 use {
     super::{
-        handshake::{HANDSHAKE_DEADLINE, Hello, Landing, Offer, Refusal, Start},
+        handshake::{Endpoint, HANDSHAKE_DEADLINE, Hello, Landing, Offer, Refusal, Start},
         port::Port,
+        proof::{self, Pact},
         socket::{self, Watched},
         verbs::{Access, AckTimeout, Admits, Block, Domain, QueuePair, Region},
     },
     crate::{
-        ConnectError,
-        landing::{CONTROL_BYTES, LandingReader, Liveness, Payloads},
+        ConnectError, Secret,
+        landing::{CONTROL_BYTES, Key, LandingReader, Liveness, Payloads, Shape},
     },
     hydrant::journal::{Copied, Incomplete, Next, Parked, Schema, Source},
     std::{
-        io,
+        io::{self, Read, Write},
+        marker::PhantomData,
         net::{SocketAddr, TcpStream, ToSocketAddrs},
         ops::Range,
         os::fd::AsRawFd,
@@ -21,8 +23,44 @@ use {
 const PEEKED_BYTE: usize = 1;
 const ONLY_DEVICE: usize = 0;
 
+pub struct Dialing<M: Schema, A> {
+    addr: A,
+    secret: Option<Secret>,
+    payloads: Payloads,
+    meta: PhantomData<fn() -> M>,
+}
+
+impl<M: Schema, A: ToSocketAddrs> Dialing<M, A> {
+    pub fn secret(self, secret: &Secret) -> Self {
+        Self {
+            secret: Some(secret.clone()),
+            ..self
+        }
+    }
+
+    /// # Safety
+    ///
+    /// The exporter must be trusted to honour flow control: never to write over bytes of the ring this reader has not consumed. A faulty or hostile exporter could otherwise change the bytes behind a lent payload.
+    pub unsafe fn trusting(self) -> Self {
+        Self {
+            payloads: Payloads::Lent,
+            ..self
+        }
+    }
+
+    pub fn connect(self) -> Result<Remote<M>, ConnectError> {
+        Ok(Remote::start(
+            self.addr,
+            Start::Head,
+            self.payloads,
+            self.secret,
+        )?)
+    }
+}
+
 pub struct Remote<M: Schema> {
     addr: SocketAddr,
+    secret: Option<Secret>,
     _pair: QueuePair,
     _control: Region,
     _ring: Region,
@@ -30,21 +68,32 @@ pub struct Remote<M: Schema> {
 }
 
 impl<M: Schema> Remote<M> {
+    pub fn dialing<A: ToSocketAddrs>(addr: A) -> Dialing<M, A> {
+        Dialing {
+            addr,
+            secret: None,
+            payloads: Payloads::Copied,
+            meta: PhantomData,
+        }
+    }
+
     pub fn connect(addr: impl ToSocketAddrs) -> Result<Self, ConnectError> {
-        Ok(Self::start(addr, Start::Head, Payloads::Copied)?)
+        Self::dialing(addr).connect()
     }
 
     /// # Safety
     ///
     /// The exporter at `addr` must be trusted to honour flow control: never to write over bytes of the ring this reader has not consumed. A faulty or hostile exporter could otherwise change the bytes behind a lent payload.
     pub unsafe fn connect_trusting(addr: impl ToSocketAddrs) -> Result<Self, ConnectError> {
-        Ok(Self::start(addr, Start::Head, Payloads::Lent)?)
+        // SAFETY: the caller upholds `trusting`'s contract, which is this function's
+        unsafe { Self::dialing(addr).trusting() }.connect()
     }
 
     fn start(
         addr: impl ToSocketAddrs,
         start: Start,
         payloads: Payloads,
+        secret: Option<Secret>,
     ) -> Result<Self, Unstarted> {
         let mut stream = socket::dial(addr, HANDSHAKE_DEADLINE)?;
         let addr = stream.peer_addr()?;
@@ -57,30 +106,29 @@ impl<M: Schema> Remote<M> {
             schema: M::SCHEMA,
             endpoint: pair.endpoint(&port),
             start,
+            nonce: proof::claim(secret.as_ref())?,
         };
-        hello.send(&mut stream)?;
-        let (endpoint, shape, key) = match Offer::receive(&mut stream)? {
-            Offer::Admitted {
-                endpoint,
-                shape,
-                key,
-            } => (endpoint, shape, key),
-            Offer::Refused(refusal) => return Err(refusal.into()),
-        };
+        let Offered {
+            endpoint,
+            shape,
+            key,
+            mut pact,
+        } = offer(&mut stream, &hello, secret.as_ref())?;
         let reader = LandingReader::new(shape, key, Peer(stream.try_clone()?), payloads)?;
         let control = domain.register(reader.control_at(), CONTROL_BYTES, Access::Control)?;
         let ring = domain.register(reader.ring_at(), reader.capacity(), Access::Ring)?;
         let timeout = AckTimeout::after(stream.round_trip()?);
         pair.connect(&port, &endpoint, Admits::WritesAndReads, timeout)?;
-        Landing {
+        let landing = Landing {
             control_at: reader.control_at().as_ptr() as u64,
             control_rkey: control.rkey(),
             ring_at: reader.ring_at().as_ptr() as u64,
             ring_rkey: ring.rkey(),
-        }
-        .send(&mut stream)?;
+        };
+        stream.write_all(&landing.frame(pact.as_mut()))?;
         Ok(Self {
             addr,
+            secret,
             _pair: pair,
             _control: control,
             _ring: ring,
@@ -111,8 +159,45 @@ impl<M: Schema> Source<M> for Remote<M> {
     }
 
     fn seek(&mut self, slot: u64) -> Result<(), Incomplete> {
-        *self = Self::start(self.addr, Start::Slot(slot), self.reader.payloads())?;
+        *self = Self::start(
+            self.addr,
+            Start::Slot(slot),
+            self.reader.payloads(),
+            self.secret.clone(),
+        )?;
         Ok(())
+    }
+}
+
+struct Offered {
+    endpoint: Endpoint,
+    shape: Shape,
+    key: Key,
+    pact: Option<Pact>,
+}
+
+fn offer(
+    stream: &mut TcpStream,
+    hello: &Hello,
+    secret: Option<&Secret>,
+) -> Result<Offered, Unstarted> {
+    let said = hello.frame();
+    stream.write_all(&said)?;
+    let mut heard = [0; Offer::FRAME];
+    stream.read_exact(&mut heard)?;
+    let mut pact = Pact::reading(secret, hello.nonce, &Offer::nonce(&heard), &said);
+    match Offer::read(&heard, pact.as_mut())? {
+        Offer::Admitted {
+            endpoint,
+            shape,
+            key,
+        } => Ok(Offered {
+            endpoint,
+            shape,
+            key,
+            pact,
+        }),
+        Offer::Refused(refusal) => Err(refusal.into()),
     }
 }
 

@@ -1,6 +1,6 @@
 use {
     super::{door::Door, reaper::Reaper, serving::Serving},
-    crate::{Counters, Pace, Stop, landing::Key},
+    crate::{Counters, Pace, Secret, Stop, landing::Key},
     hydrant::journal::Plain,
     std::{
         io,
@@ -15,25 +15,54 @@ use {
 const DOOR_THREAD: &str = "rdma-hydrant-door";
 const REAPER_THREAD: &str = "rdma-hydrant-reaper";
 
+pub struct Binding<M: Plain> {
+    share: PathBuf,
+    secret: Option<Secret>,
+    meta: PhantomData<fn() -> M>,
+}
+
+impl<M: Plain> Binding<M> {
+    pub fn secret(self, secret: &Secret) -> Self {
+        Self {
+            secret: Some(secret.clone()),
+            ..self
+        }
+    }
+
+    pub fn bind(self, addr: impl ToSocketAddrs) -> io::Result<Exporter<M>> {
+        let listener = TcpListener::bind(addr)?;
+        listener.set_nonblocking(true)?;
+        Ok(Exporter {
+            listener,
+            share: self.share,
+            secret: self.secret,
+            stop: Stop::default(),
+            counters: Counters::default(),
+            meta: PhantomData,
+        })
+    }
+}
+
 pub struct Exporter<M: Plain> {
     listener: TcpListener,
     share: PathBuf,
+    secret: Option<Secret>,
     stop: Stop,
     counters: Counters,
     meta: PhantomData<fn() -> M>,
 }
 
 impl<M: Plain> Exporter<M> {
-    pub fn bind(dir: &Path, addr: impl ToSocketAddrs) -> io::Result<Self> {
-        let listener = TcpListener::bind(addr)?;
-        listener.set_nonblocking(true)?;
-        Ok(Self {
-            listener,
+    pub fn binding(dir: &Path) -> Binding<M> {
+        Binding {
             share: dir.to_path_buf(),
-            stop: Stop::default(),
-            counters: Counters::default(),
+            secret: None,
             meta: PhantomData,
-        })
+        }
+    }
+
+    pub fn bind(dir: &Path, addr: impl ToSocketAddrs) -> io::Result<Self> {
+        Self::binding(dir).bind(addr)
     }
 
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
@@ -58,6 +87,7 @@ impl<M: Plain> Exporter<M> {
             self.listener,
             self.share,
             key,
+            self.secret,
             self.stop.clone(),
             arrive,
             heard,
