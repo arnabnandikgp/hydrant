@@ -17,7 +17,7 @@ use {
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Op {
+pub(crate) enum Op {
     Load(usize),
     Copy { at: u64, len: usize },
     Park(u64),
@@ -25,7 +25,7 @@ pub(super) enum Op {
 
 type Hook = Box<dyn FnMut(Op)>;
 
-pub(super) struct Memory<M> {
+pub(crate) struct Memory<M> {
     journal: Arc<Journal<M>>,
     hook: RefCell<Option<Hook>>,
     parks: RefCell<VecDeque<Parked>>,
@@ -34,7 +34,7 @@ pub(super) struct Memory<M> {
 }
 
 impl<M> Memory<M> {
-    pub(super) fn of(observer: &Observer<M>) -> Self {
+    pub(crate) fn of(observer: &Observer<M>) -> Self {
         Self {
             journal: Arc::clone(&observer.journal),
             hook: RefCell::new(None),
@@ -44,7 +44,7 @@ impl<M> Memory<M> {
         }
     }
 
-    pub(super) fn after_each(&self, hook: impl FnMut(Op) + 'static) {
+    pub(crate) fn after_each(&self, hook: impl FnMut(Op) + 'static) {
         *self.hook.borrow_mut() = Some(Box::new(hook));
     }
 

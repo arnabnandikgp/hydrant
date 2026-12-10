@@ -4,7 +4,7 @@ mod seek;
 mod transport;
 
 #[cfg(test)]
-mod memory;
+pub(crate) mod memory;
 #[cfg(test)]
 mod tests;
 
@@ -44,6 +44,7 @@ const INLINE_TAG: u32 = 0;
 const LARGE_TAG: u32 = 1;
 const EVENT_TAG: u32 = 0;
 const GAP_TAG: u32 = 1;
+const LARGEST_RECORDED: u64 = u32::MAX as u64;
 
 const _: () = {
     assert!(offset_of!(Record<[u64; 10]>, payload) == PAYLOAD_TAG_AT);
@@ -53,6 +54,11 @@ const _: () = {
 /// An implementor promises that the type is `#[repr(C)]`, holds no pointer and is valid for every bit pattern, and changes the schema tag with its layout.
 #[allow(clippy::missing_safety_doc)]
 pub unsafe trait Plain: Meta {}
+
+pub trait Schema: Plain {
+    /// The tag a journal of this record is shared under; it changes with the layout.
+    const SCHEMA: u64;
+}
 
 macro_rules! plain {
     ($($type:ty),*) => {
@@ -313,6 +319,12 @@ impl<M: Plain, T: Transport> Follower<M, T> {
 
     pub fn held_seq(&self) -> Option<u64> {
         self.held.map(|held| held.seq)
+    }
+
+    pub fn largest_payload(&self) -> usize {
+        let geometry = &self.geometry;
+        let large = geometry.large.as_ref().map_or(0, |_| geometry.large_slot);
+        large.max(geometry.segment_bytes).min(LARGEST_RECORDED) as usize
     }
 
     fn reach(&self, range: &Range<usize>) -> Option<(Held, u64)> {

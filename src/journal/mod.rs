@@ -13,10 +13,13 @@ mod record;
 mod region;
 mod segment;
 mod share;
+mod source;
 mod stats;
 mod wake;
 mod writer;
 
+#[cfg(test)]
+pub(crate) use follower::memory::{Memory, Op};
 pub(crate) use stats::CAUSES;
 use {
     bell::Bell,
@@ -33,10 +36,11 @@ use {
 pub use {
     config::{ConfigError, JournalConfig, Share},
     draft::{Draft, FrameMut, Room, Sealed},
-    follower::{AttachError, Copied, Followed, Follower, Next, Parked, Plain, Why},
+    follower::{AttachError, Copied, Followed, Follower, Next, Parked, Plain, Schema, Why},
     observer::Observer,
     port::{Cursor, Incomplete, Lookup, Port, Read, Watched},
     record::{Cause, Ended, EventRef, KindRef, Large, Lost, Meta, PayloadRef, RecordRef},
+    source::Source,
     stats::{PortStats, PumpStats},
     writer::{SweepStats, Writer},
 };

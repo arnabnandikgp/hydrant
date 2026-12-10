@@ -1,6 +1,13 @@
+mod schema;
+mod subscriber;
+
+pub use subscriber::Subscriber;
 use {
     crate::{
-        journal::{Cause, ConfigError, Cursor, JournalConfig, KindRef, Port, Read, Watched, open},
+        journal::{
+            Cause, ConfigError, Cursor, JournalConfig, KindRef, Plain, Port, Read, Schema, Watched,
+            open,
+        },
         pump::{Pump, PumpReport, Source},
         ring::{
             ConnectError, Envelope, Lane, PublishError, PublishedStream, RingDirs, RingPlan, live,
@@ -21,6 +28,8 @@ use {
     },
 };
 
+const NO_PORTS: usize = 0;
+
 /// The header crosses processes as its wincode encoding, which must have a fixed size that leaves room for data in a `CELL_BYTES` cell.
 pub trait Event:
     Copy
@@ -35,9 +44,15 @@ pub trait Event:
     const MAX_PAYLOAD: usize;
     /// The ring is sized from this plan when the publisher creates it; override it for more publishing threads or a higher rate.
     const RING: RingPlan = RingPlan::DEFAULT;
+    /// A follower attaches only to a journal shared under the same tag; change it with the header's layout.
+    const SCHEMA: u64 = schema::of(Self::STREAM);
 
     /// Events are replayed in the order of the running maximum of their positions.
     fn position(&self) -> u64;
+}
+
+impl<E: Event + Plain> Schema for E {
+    const SCHEMA: u64 = <E as Event>::SCHEMA;
 }
 
 #[derive(Debug)]
@@ -119,6 +134,24 @@ impl Pumped {
             largest_update: E::MAX_PAYLOAD,
             ..JournalConfig::default()
         };
+        Self::start(events, config)
+    }
+
+    pub fn shared<E: Event>(events: &Path, share: &Path) -> Result<Self, StartError> {
+        let config = JournalConfig {
+            ports: NO_PORTS,
+            ..E::RING.journal_config::<Envelope<E>>()
+        };
+        let shared = config
+            .shared_at(share, E::SCHEMA)
+            .map_err(StartError::Journal)?;
+        Self::start::<E>(events, shared).map(|(pumped, _)| pumped)
+    }
+
+    fn start<E: Event>(
+        events: &Path,
+        config: JournalConfig,
+    ) -> Result<(Self, Vec<Port<E>>), StartError> {
         let journal = open::<E>(config).map_err(StartError::Journal)?;
         let source = source::<E>(events)?;
         let (shutdown, stop) = ShutdownSignal::manual();
