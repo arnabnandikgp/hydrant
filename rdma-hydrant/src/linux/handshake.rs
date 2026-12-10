@@ -8,8 +8,11 @@ use {
     std::{
         io::{self, Read, Write},
         net::Ipv6Addr,
+        time::Duration,
     },
 };
+
+pub(super) const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(5);
 
 const MAGIC: [u8; 8] = *b"HYDRRDMA";
 const VERSION: u32 = 6;

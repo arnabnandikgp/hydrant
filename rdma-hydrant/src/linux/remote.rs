@@ -1,7 +1,8 @@
 use {
     super::{
-        handshake::{Hello, Landing, Offer, Refusal, Start},
+        handshake::{HANDSHAKE_DEADLINE, Hello, Landing, Offer, Refusal, Start},
         port::Port,
+        socket,
         verbs::{Access, Admits, Domain, QueuePair, Region},
     },
     crate::{
@@ -47,8 +48,7 @@ impl<M: Schema> Remote<M> {
     }
 
     fn start(addr: impl ToSocketAddrs, start: Start) -> Result<Self, Unstarted> {
-        let mut stream = TcpStream::connect(addr)?;
-        stream.set_nodelay(true)?;
+        let mut stream = socket::dial(addr, HANDSHAKE_DEADLINE)?;
         let addr = stream.peer_addr()?;
         let port = Port::carrying(stream.local_addr()?.ip())?;
         let domain = Domain::open(&port)?;

@@ -1,8 +1,9 @@
 use {
     super::{
-        handshake::{Hello, Landing, Offer, Refusal, Start},
+        handshake::{HANDSHAKE_DEADLINE, Hello, Landing, Offer, Refusal, Start},
         port::Port,
         push::Push,
+        socket::Watched,
         verbs::{Admits, Domain, QueuePair},
     },
     crate::{
@@ -24,7 +25,6 @@ use {
 
 const SPIN_BEFORE_PARK: Duration = Duration::from_micros(12);
 const ROUNDS_PER_TENDING: u32 = 1 << 16;
-const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(5);
 const PROBED_BYTE: usize = 1;
 
 pub struct Exporter<M: Plain> {
@@ -120,6 +120,7 @@ struct Greeting {
 impl Greeting {
     fn new(stream: TcpStream) -> io::Result<Self> {
         stream.set_nodelay(true)?;
+        stream.watch()?;
         Ok(Self {
             stream,
             deadline: Instant::now() + HANDSHAKE_DEADLINE,
