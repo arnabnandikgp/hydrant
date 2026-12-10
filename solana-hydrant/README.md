@@ -2,7 +2,26 @@
 
 A daemon built on [hydrant](../README.md) that serves a Solana validator's account updates from outside the validator, in place of the Yellowstone geyser plugin.
 
-The validator writes each update once into a shared-memory ring. The daemon reads the ring and serves the updates over gRPC and to programs on the same machine.
+The validator writes each update once into a shared-memory ring. The daemon reads the ring and serves the updates three ways: over gRPC to clients anywhere, through a shared ring to programs on the validator's machine, and over RDMA to a reader on another machine.
+
+## Against the geyser plugin
+
+Same machine, same load, latency from the validator's publish to the client:
+
+| | geyser plugin | hydrant gRPC | hydrant shared ring | hydrant RDMA |
+|---|---|---|---|---|
+| for | | clients anywhere | readers on the validator's machine | one reader on another machine |
+| 1 client, p50 / p99 | 17.2 / 320 µs | 19.4 / 203 µs | **8.1 / 121 µs** | 11.9 / 206 µs |
+| 16 clients, p50 / p99 | 41.6 / 6,125 µs | 27.6 / 2,036 µs | **12.6 / 322 µs** | one reader per machine |
+| 1,000 clients, p50 / p99 | 7.4 / 184 ms | **1.9 / 21 ms** | | |
+| validator thread, per update | 826 ns | **216 ns** | 216 to 267 ns | 221 ns |
+| serving CPU, 16 clients | 1.36 cores | 0.74 cores | **0.05 cores** | 1 core per reader, 0.06 if the exporter parks |
+
+- **Where hydrant is not ahead:** with a single gRPC client the plugin's median is 2 µs lower. hydrant's p99 is lower at every client count.
+- **Loads:** the 1 and 16 client rows are a synthetic Solana mainnet shape, about 9,300 updates a second. The 1,000 client row is a local validator cluster at about 800 updates a second, measured on an earlier build: a full mainnet stream to 1,000 clients is more than one machine can move.
+- **RDMA** serves one reader per remote machine and is measured through the loopback of one NIC, with no second machine. For many clients on other machines, use gRPC.
+
+Full tables, method and the cause of each figure: [docs/benchmarks.md](docs/benchmarks.md).
 
 ## Features
 
@@ -13,30 +32,6 @@ The validator writes each update once into a shared-memory ring. The daemon read
 - Programs on the validator's machine can read updates straight from shared memory.
 
 It serves account updates at processed commitment. It does not serve slots, transactions or blocks.
-
-## Performance
-
-Against the geyser plugin, on the same machine and the same load:
-
-- The validator spends **3.8x less time** per update: 216 ns instead of 826 ns.
-- With 16 clients, p99 latency is **3x lower over gRPC** and **19x lower over the shared ring**.
-- Serving 16 clients takes **45% less CPU over gRPC**, and 0.05 cores over the shared ring.
-
-hydrant serves the same updates three ways. gRPC is for clients anywhere. The shared ring is for programs on the validator's machine, which read the updates straight from shared memory. RDMA is for a few readers on other machines that each have a core to spend.
-
-| | geyser plugin | hydrant gRPC | hydrant shared ring | hydrant RDMA |
-|---|---|---|---|---|
-| validator thread, per update | 826 ns | 216 ns | 216 to 267 ns | not measured |
-| 1 client, p50 | 17.2 µs | 19.4 µs | **8.1 µs** | 11.9 µs |
-| 1 client, p99 | 320 µs | 203 µs | **121 µs** | 206 µs |
-| 16 clients, p50 | 41.6 µs | 27.6 µs | **12.6 µs** | not measured |
-| 16 clients, p99 | 6,125 µs | 2,036 µs | **322 µs** | not measured |
-| 16 clients, p99.9 | 11,508 µs | 3,157 µs | **875 µs** | not measured |
-| serving CPU, 16 clients | 1.36 cores | 0.74 cores | **0.05 cores** | not measured |
-
-The RDMA column is one reader with a spinning exporter, measured through the loopback of one NIC: no cable, no switch and no second machine. More in [`rdma-hydrant`](../rdma-hydrant/README.md#performance).
-
-Full tables, method and the cause of each figure: [docs/benchmarks.md](docs/benchmarks.md).
 
 ## Quick start
 
