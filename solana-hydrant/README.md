@@ -141,6 +141,10 @@ loop {
 
 [`examples/ring.rs`](examples/ring.rs) is the complete program.
 
+## Reading from another machine
+
+With [`rdma-hydrant`](../rdma-hydrant), a program on another machine follows the same journal through a ring the exporter fills with RDMA writes. [`examples/rdma.rs`](examples/rdma.rs) runs the exporter next to the daemon and prints accounts on the other machine.
+
 ## Documentation
 
 - [docs/running.md](docs/running.md): flags, TLS, journal sizing, metrics, restarts.

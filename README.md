@@ -87,6 +87,29 @@ cargo run --release --example grpc -- serve /tmp/events 127.0.0.1:9000
 cargo run --release --example grpc -- receive 127.0.0.1:9000
 ```
 
+Follow the same stream from another machine through RDMA with [`rdma-hydrant`](rdma-hydrant): the exporter writes every event into a ring in the reader's memory. The event must also be `#[repr(C)]` and `Plain`. Share the journal and export it:
+
+```rust
+let _pumped = Pumped::shared::<Message>(Path::new("/tmp/events"), Path::new("/tmp/share"))?;
+Exporter::<Message>::bind(Path::new("/tmp/share"), "192.168.1.5:9100")?.serve(Pace::Spinning)?;
+```
+
+Receive it on another machine with a `Subscriber`. It returns the same `Received` as a `Receiver`:
+
+```rust
+let mut subscriber = Subscriber::over(Remote::<Message>::connect("192.168.1.5:9100")?);
+```
+
+On the serving machine, `Subscriber::<Message>::attach(Path::new("/tmp/share"))` follows the shared journal without RDMA.
+
+[`examples/rdma`](examples/rdma) is this program:
+
+```
+cargo run --release --example rdma -- publish /tmp/events
+cargo run --release --example rdma -- serve /tmp/events /tmp/share 192.168.1.5:9100 spin
+cargo run --release --example rdma -- receive 192.168.1.5:9100
+```
+
 ## Built on hydrant: solana-hydrant
 
 [`solana-hydrant`](solana-hydrant) is a full daemon built on hydrant. It serves a Solana validator's account updates over Yellowstone-compatible gRPC and to same-machine readers, in place of the geyser plugin.
