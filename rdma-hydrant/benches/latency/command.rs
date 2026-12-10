@@ -2,6 +2,7 @@ use {
     crate::{
         daemon, export,
         follow::{self, Plan},
+        many::{self, Fleet},
     },
     clap::{Parser, Subcommand},
     rdma_hydrant::Pace,
@@ -46,6 +47,12 @@ enum Command {
         #[command(flatten)]
         plan: Plan,
     },
+    /// Attach many remote readers to the exporter at ADDR on a few threads, counting events, gaps and laps per reader
+    FollowMany {
+        addr: SocketAddr,
+        #[command(flatten)]
+        fleet: Fleet,
+    },
 }
 
 impl Bench {
@@ -65,6 +72,7 @@ impl Bench {
             } => export::run(&dir, addr, pace, cpu),
             Command::FollowRing { dir, plan } => follow::ring(&dir, &plan),
             Command::FollowRdma { addr, plan } => follow::rdma(addr, &plan),
+            Command::FollowMany { addr, fleet } => many::run(addr, &fleet),
         }
     }
 }

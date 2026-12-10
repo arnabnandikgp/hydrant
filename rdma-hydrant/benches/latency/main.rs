@@ -9,6 +9,8 @@ mod export;
 #[cfg(target_os = "linux")]
 mod follow;
 #[cfg(target_os = "linux")]
+mod many;
+#[cfg(target_os = "linux")]
 mod mix;
 #[cfg(target_os = "linux")]
 mod samples;
