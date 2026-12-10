@@ -19,7 +19,7 @@ publisher threads -> ring (shared memory) -> pump -> journal -> readers
 
 ## Usage
 
-Describe the event, then publish it:
+Describe the event and publish it:
 
 ```rust
 #[derive(Clone, Copy, PartialEq, SchemaRead, SchemaWrite)]
@@ -41,7 +41,7 @@ let mut publisher = Publisher::<Message>::create(Path::new("/tmp/events"))?;
 publisher.publish(&Message { id: 7 }, b"hello")?;
 ```
 
-Receive it in another process:
+Receive it in another process on the same machine:
 
 ```rust
 let mut receiver = Receiver::<Message>::open(Path::new("/tmp/events"))?;
@@ -56,58 +56,18 @@ loop {
 }
 ```
 
-[`examples/ring`](examples/ring) is this program: `event.rs`, `publish.rs` and `receive.rs`. To run it (Linux, Rust 1.98.1 or later):
+The same stream reaches other machines through two more crates, with no protocol code:
+
+| Reader | Serve | Receive |
+|---|---|---|
+| Any machine, gRPC ([`grpc-hydrant`](grpc-hydrant)) | `Server::<Message>::serve(events, addr)` | `Client::<Message>::connect(url).await?.subscribe(None)` |
+| Another machine, RDMA ([`rdma-hydrant`](rdma-hydrant)) | `Pumped::shared::<Message>(events, share)` then `Exporter::<Message>::bind(share, addr)?.serve(pace)` | `Subscriber::over(Remote::<Message>::connect(addr)?)` |
+
+Each has a runnable example (Linux, Rust 1.98.1 or later): [`examples/ring`](examples/ring), [`examples/grpc`](examples/grpc) and [`examples/rdma`](examples/rdma).
 
 ```
 cargo run --release --example ring -- publish /tmp/events
 cargo run --release --example ring -- receive /tmp/events
-```
-
-Serve the same stream over gRPC with [`grpc-hydrant`](grpc-hydrant). It needs no protocol code:
-
-```rust
-Server::<Message>::serve(Path::new("/tmp/events"), "127.0.0.1:9000".parse()?)?;
-```
-
-Receive it on any machine:
-
-```rust
-let mut client = Client::<Message>::connect("http://127.0.0.1:9000").await?;
-let mut updates = client.subscribe(None).await?;
-while let Some(update) = updates.next().await? {
-    println!("{} {}", update.header.id, update.payload.escape_ascii());
-}
-```
-
-[`examples/grpc`](examples/grpc) is this program. It has three commands:
-
-```
-cargo run --release --example grpc -- publish /tmp/events
-cargo run --release --example grpc -- serve /tmp/events 127.0.0.1:9000
-cargo run --release --example grpc -- receive 127.0.0.1:9000
-```
-
-Follow the same stream from another machine through RDMA with [`rdma-hydrant`](rdma-hydrant): the exporter writes every event into a ring in the reader's memory. The event must also be `#[repr(C)]` and `Plain`. Share the journal and export it:
-
-```rust
-let _pumped = Pumped::shared::<Message>(Path::new("/tmp/events"), Path::new("/tmp/share"))?;
-Exporter::<Message>::bind(Path::new("/tmp/share"), "192.168.1.5:9100")?.serve(Pace::Spinning)?;
-```
-
-Receive it on another machine with a `Subscriber`. It returns the same `Received` as a `Receiver`:
-
-```rust
-let mut subscriber = Subscriber::over(Remote::<Message>::connect("192.168.1.5:9100")?);
-```
-
-On the serving machine, `Subscriber::<Message>::attach(Path::new("/tmp/share"))` follows the shared journal without RDMA.
-
-[`examples/rdma`](examples/rdma) is this program:
-
-```
-cargo run --release --example rdma -- publish /tmp/events
-cargo run --release --example rdma -- serve /tmp/events /tmp/share 192.168.1.5:9100 spin
-cargo run --release --example rdma -- receive 192.168.1.5:9100
 ```
 
 ## Built on hydrant: solana-hydrant
