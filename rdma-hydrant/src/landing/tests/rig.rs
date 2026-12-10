@@ -16,6 +16,7 @@ use {
             AtomicU64,
             Ordering::{Acquire, Release},
         },
+        time::Duration,
     },
 };
 
@@ -258,6 +259,10 @@ impl<M: Tagged> Rig<M> {
 
     pub(super) fn unchoke(&self, lane: usize) {
         self.wiring.borrow_mut().lanes[lane].choked = false;
+    }
+
+    pub(super) fn set_grace(&self, lane: usize, grace: Duration) {
+        self.wiring.borrow_mut().lanes[lane].grace = grace;
     }
 
     pub(super) fn closed(&self, lane: usize) -> bool {
@@ -580,6 +585,7 @@ enum Op {
     Write,
     Line,
     Read(u64),
+    Flushed,
 }
 
 struct Queued {
@@ -591,6 +597,7 @@ struct Queued {
 struct Lane {
     lands: Lands,
     landing: Landing,
+    grace: Duration,
     choked: bool,
     reader: Option<Reader>,
     queued: VecDeque<Queued>,
@@ -604,6 +611,7 @@ impl Lane {
         Self {
             lands,
             landing,
+            grace: Duration::MAX,
             choked: false,
             reader: None,
             queued: VecDeque::new(),
@@ -643,6 +651,7 @@ impl Lane {
             match queued.op {
                 Op::Write => return Some(Completion::Written { reader, writes: 1 }),
                 Op::Read(consumed) => return Some(Completion::Consumed { reader, consumed }),
+                Op::Flushed => return Some(Completion::Failed { reader }),
                 Op::Line => {}
             }
         }
@@ -822,14 +831,26 @@ impl Wire for TestWire {
         Ok(self.0.borrow_mut().poll())
     }
 
+    fn grace(&self, lane: &usize) -> Duration {
+        self.0.borrow().lanes[*lane].grace
+    }
+
     fn close(&mut self, lane: usize) {
         let mut wiring = self.0.borrow_mut();
-        wiring.lanes[lane].closed = true;
+        wiring.lanes[lane].flush();
         wiring.pending.retain(|pending| pending.lane != lane);
     }
 }
 
 impl Lane {
+    fn flush(&mut self) {
+        self.closed = true;
+        for queued in self.queued.iter_mut().filter(|queued| !queued.landed) {
+            queued.op = Op::Flushed;
+            queued.landed = true;
+        }
+    }
+
     fn log(&mut self, at: u64, len: usize, sent: Sent, bytes: &[u8]) {
         self.follow(at, len, sent, bytes);
         self.log.push(Post { at, len, sent });

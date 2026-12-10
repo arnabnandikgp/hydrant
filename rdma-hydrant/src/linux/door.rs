@@ -198,6 +198,7 @@ impl<M: Plain> Door<M> {
             follower,
             start,
             pair,
+            timeout,
             shape,
             ..
         } = *admitted;
@@ -207,7 +208,7 @@ impl<M: Plain> Door<M> {
         };
         let arrival = Arrival::Joined(Box::new(Newcomer {
             ticket,
-            lane: Lane::new(pair, landing, ticket),
+            lane: Lane::new(pair, landing, ticket, timeout),
             shape,
             begin,
         }));
@@ -491,6 +492,7 @@ struct Admitted<M: Plain> {
     follower: Follower<M>,
     start: Start,
     pair: QueuePair,
+    timeout: AckTimeout,
     endpoint: Endpoint,
     shape: Shape,
 }
@@ -554,6 +556,7 @@ impl<M: Plain> Admission<M> {
             follower,
             start: hello.start,
             pair,
+            timeout,
         })
     }
 

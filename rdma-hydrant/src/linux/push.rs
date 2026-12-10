@@ -3,7 +3,7 @@ use {
         door::Ticket,
         ffi::{IbvWc, WC_SUCCESS},
         handshake::Landing,
-        verbs::{Access, Block, Mapped, Op, QueuePair, Region, Transfer},
+        verbs::{Access, AckTimeout, Block, Mapped, Op, QueuePair, Region, Transfer},
     },
     crate::landing::{Completion, LINE, Posted, READER_BITS, Reader, Wire},
     std::{
@@ -14,6 +14,7 @@ use {
             atomic::{AtomicU64, Ordering::Acquire},
             mpsc::Sender,
         },
+        time::Duration,
     },
 };
 
@@ -45,14 +46,21 @@ pub(super) struct Lane {
     pair: QueuePair,
     landing: Landing,
     ticket: Ticket,
+    timeout: AckTimeout,
 }
 
 impl Lane {
-    pub(super) fn new(pair: QueuePair, landing: Landing, ticket: Ticket) -> Self {
+    pub(super) fn new(
+        pair: QueuePair,
+        landing: Landing,
+        ticket: Ticket,
+        timeout: AckTimeout,
+    ) -> Self {
         Self {
             pair,
             landing,
             ticket,
+            timeout,
         }
     }
 
@@ -255,6 +263,10 @@ impl Wire for Push {
                 return Ok(None);
             }
         }
+    }
+
+    fn grace(&self, lane: &Lane) -> Duration {
+        lane.timeout.span()
     }
 
     fn close(&mut self, lane: Lane) {

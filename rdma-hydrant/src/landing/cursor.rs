@@ -7,6 +7,7 @@ use {
     std::{
         io,
         ops::{DerefMut, Range},
+        time::Instant,
     },
 };
 
@@ -35,6 +36,13 @@ pub(super) enum Observed {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Holding {
+    Nothing,
+    Back,
+    Overdue,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Pinned {
     From(u64),
     Nothing,
@@ -51,6 +59,7 @@ pub(super) struct Cursor<P> {
     consumed: u64,
     asked: Asked,
     in_flight: InFlight,
+    holding_since: Option<Instant>,
 }
 
 impl<P> Cursor<P> {
@@ -66,6 +75,7 @@ impl<P> Cursor<P> {
             consumed: 0,
             asked: Asked::Idle,
             in_flight: InFlight::default(),
+            holding_since: None,
         }
     }
 
@@ -75,6 +85,7 @@ impl<P> Cursor<P> {
 
     pub(super) fn retire(&mut self, writes: u32) {
         self.in_flight.retire(writes as usize);
+        self.holding_since = None;
     }
 
     pub(super) fn observe(&mut self, consumed: u64) -> Observed {
@@ -92,7 +103,18 @@ impl<P> Cursor<P> {
             && stream.settled(self.sent)
     }
 
-    pub(super) fn writing_below(&self, floor: u64) -> bool {
+    pub(super) fn holding<W: Wire<Peer = P>>(&mut self, floor: u64, wire: &W) -> Holding {
+        if !self.writing_below(floor) {
+            return Holding::Nothing;
+        }
+        let since = *self.holding_since.get_or_insert_with(Instant::now);
+        match since.elapsed() < wire.grace(&self.peer) {
+            true => Holding::Back,
+            false => Holding::Overdue,
+        }
+    }
+
+    fn writing_below(&self, floor: u64) -> bool {
         self.in_flight.oldest().is_some_and(|oldest| oldest < floor)
     }
 

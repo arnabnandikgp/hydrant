@@ -16,6 +16,7 @@ use {
         wincode::{SchemaRead, SchemaWrite},
     },
     rig::{Got, Item, Landing, Rig, Sent, horizon_of, pattern, position_of},
+    std::time::Duration,
 };
 
 const SIZES: [usize; 6] = [0, 1, 200, 4096, 65_536, 3 << 20];
@@ -42,6 +43,8 @@ const FUZZ_SEED: u64 = 0x9E37_79B9_7F4A_7C15;
 const BEHIND_SEQ: u64 = 2;
 const AHEAD_SEQ: u64 = 5;
 const COALESCED: u64 = 6;
+const A_MINUTE: Duration = Duration::from_secs(60);
+const DEAD: usize = 1;
 
 fn small() -> Shape {
     let largest_frame = frame_bytes(event_body::<u64>(SMALL_PAYLOAD));
@@ -216,6 +219,7 @@ fn a_lapped_reader_restarts_at_an_event_whose_position_its_lap_carries() {
 fn a_write_still_in_flight_holds_back_the_source_until_it_lands_and_drops_no_reader() {
     let mut rig = Rig::new(small(), Landing::Whole, 2);
     rig.set_landing(1, Landing::Halves);
+    rig.set_grace(1, A_MINUTE);
     let mut fast = Vec::new();
     for meta in 0..FLOOD {
         rig.push(Item::event(meta, TINY));
@@ -238,6 +242,45 @@ fn a_write_still_in_flight_holds_back_the_source_until_it_lands_and_drops_no_rea
     assert!(!rig.closed(1));
     assert_eq!(rig.served(), 2);
     assert_eq!(rig.tally().dropped, 0);
+}
+
+#[test]
+fn a_reader_whose_write_never_lands_holds_back_the_source_only_for_its_grace() {
+    let mut rig = Rig::new(small(), Landing::Whole, 3);
+    rig.set_landing(DEAD, Landing::Halves);
+    rig.set_grace(DEAD, A_MINUTE);
+    let mut alive = [Vec::new(), Vec::new()];
+    for meta in 0..FLOOD {
+        rig.push(Item::event(meta, TINY));
+    }
+
+    for _ in 0..FLOOD {
+        rig.turn();
+        alive[0].extend(rig.drain(0));
+        alive[1].extend(rig.drain(2));
+    }
+    let pulls = rig.pulls();
+    rig.turn();
+
+    assert!(rig.queued() > 0, "the source waits within the grace");
+    assert_eq!(rig.pulls(), pulls);
+    assert!(!rig.closed(DEAD));
+    assert_eq!((rig.served(), rig.tally().dropped), (3, 0));
+
+    rig.set_grace(DEAD, Duration::ZERO);
+    rig.turn();
+    let late = rig.join();
+    let mut got = rig.settle(&[0, 2, late]).into_iter();
+    alive[0].extend(got.next().unwrap());
+    alive[1].extend(got.next().unwrap());
+
+    assert!(rig.closed(DEAD));
+    assert!(!rig.closed(late));
+    assert_eq!(rig.queued(), 0);
+    assert_eq!((rig.served(), rig.tally().dropped), (3, 1));
+    for got in alive {
+        assert_eq!(got, events(0..FLOOD, |_| TINY));
+    }
 }
 
 #[test]

@@ -1,7 +1,7 @@
 use {
     super::{
         Completion, Key, LINE, Posted, Reader, Shape, Wire,
-        cursor::{Cursor, Observed, Pinned},
+        cursor::{Cursor, Holding, Observed, Pinned},
         frame::{
             BODY_AT, CAUSE_AT, CauseWords, EVENTS_AT, FINISH_AT, FINISH_BODY, Finish, GAP_BODY,
             HORIZON_AT, Kind, LANE_AT, LAPPED_BODY, META_AT, NEXT_SEQ_AT, POSITION_AT, RESUME_AT,
@@ -10,7 +10,7 @@ use {
         stream::Stream,
     },
     hydrant::journal::{Cause, Copied, Ended, Next, Parked, Plain, Source},
-    std::{io, marker::PhantomData, ops::Range, ptr},
+    std::{io, marker::PhantomData, ops::Range, ptr, time::Duration},
 };
 
 pub(super) const CHUNK: usize = 64 << 10;
@@ -161,7 +161,7 @@ impl<M: Plain, S: Source<M>, W: Wire> Fanout<M, S, W> {
             self.copy_chunk();
             return Turned::Moved;
         }
-        if self.in_flight_below_room() {
+        if self.withheld() {
             return Turned::Idle;
         }
         if self.flow == Flow::Closing {
@@ -170,7 +170,7 @@ impl<M: Plain, S: Source<M>, W: Wire> Fanout<M, S, W> {
         }
         let (mut turned, mut staged) = (Turned::Idle, 0);
         while self.flow == Flow::Open && staged < self.batch && self.copying.is_none() {
-            if self.in_flight_below_room() {
+            if self.withheld() {
                 break;
             }
             staged += match Pulled::from(self.source.next()) {
@@ -185,10 +185,22 @@ impl<M: Plain, S: Source<M>, W: Wire> Fanout<M, S, W> {
         turned
     }
 
-    fn in_flight_below_room(&self) -> bool {
-        self.stream
-            .shortfall(self.largest_frame)
-            .is_some_and(|floor| self.cursors().any(|cursor| cursor.writing_below(floor)))
+    fn withheld(&mut self) -> bool {
+        let Some(floor) = self.stream.shortfall(self.largest_frame) else {
+            return false;
+        };
+        let mut withheld = false;
+        for slot in 0..self.readers.len() {
+            let Some(cursor) = self.readers[slot].cursor.as_mut() else {
+                continue;
+            };
+            match cursor.holding(floor, &self.wire) {
+                Holding::Nothing => {}
+                Holding::Back => withheld = true,
+                Holding::Overdue => self.cut(slot),
+            }
+        }
+        withheld
     }
 
     fn stage_event(&mut self, event: Event<M>) -> usize {
@@ -458,6 +470,10 @@ impl<W: Wire> Wire for Counted<W> {
 
     fn poll(&mut self) -> io::Result<Option<Completion>> {
         self.wire.poll()
+    }
+
+    fn grace(&self, peer: &W::Peer) -> Duration {
+        self.wire.grace(peer)
     }
 
     fn close(&mut self, peer: W::Peer) {

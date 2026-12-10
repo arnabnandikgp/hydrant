@@ -14,6 +14,7 @@ pub(super) const QPT_RC: u32 = 2;
 pub(super) const QPS_INIT: u32 = 1;
 pub(super) const QPS_RTR: u32 = 2;
 pub(super) const QPS_RTS: u32 = 3;
+pub(super) const QPS_ERR: u32 = 6;
 pub(super) const MTUS: RangeInclusive<u32> = 1..=5;
 pub(super) const WR_RDMA_WRITE: u32 = 0;
 pub(super) const WR_RDMA_READ: u32 = 4;

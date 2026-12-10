@@ -93,11 +93,15 @@ pub(super) struct AckTimeout(u8);
 impl AckTimeout {
     pub(super) fn after(round_trip: Duration) -> Self {
         let wanted = round_trip.saturating_mul(ROUND_TRIPS_PER_ACK_TIMEOUT);
-        let exponent = ACK_TIMEOUT_EXPONENTS
+        ACK_TIMEOUT_EXPONENTS
             .clone()
-            .find(|exponent| ACK_TIMEOUT_UNIT * (1 << exponent) >= wanted)
-            .unwrap_or(*ACK_TIMEOUT_EXPONENTS.end());
-        Self(exponent)
+            .map(Self)
+            .find(|timeout| timeout.span() >= wanted)
+            .unwrap_or(Self(*ACK_TIMEOUT_EXPONENTS.end()))
+    }
+
+    pub(super) fn span(self) -> Duration {
+        ACK_TIMEOUT_UNIT * (1 << self.0)
     }
 }
 
@@ -590,6 +594,14 @@ impl QueuePair {
         }
     }
 
+    fn fail(&self) -> io::Result<()> {
+        let failed = ffi::IbvQpAttr {
+            qp_state: ffi::QPS_ERR,
+            ..Default::default()
+        };
+        self.modify(failed, ffi::QP_STATE)
+    }
+
     fn starting_psn() -> u32 {
         random_word() as u32 & PSN_MASK
     }
@@ -624,6 +636,7 @@ impl QueuePair {
 
 impl Drop for QueuePair {
     fn drop(&mut self) {
+        let _ = self.fail();
         Self::destroy(self.qp);
         self.block.give(self.entries);
     }

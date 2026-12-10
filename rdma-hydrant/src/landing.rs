@@ -105,7 +105,10 @@ pub trait Wire {
     /// The next completion, without waiting; writes to one reader complete in the order they were posted.
     fn poll(&mut self) -> io::Result<Option<Completion>>;
 
-    /// The fan-out no longer serves this reader.
+    /// How long a write to this reader may go unacknowledged before its path counts as dead.
+    fn grace(&self, peer: &Self::Peer) -> Duration;
+
+    /// The fan-out no longer serves this reader; once this returns, nothing still posted to it reads the slab.
     fn close(&mut self, peer: Self::Peer);
 }
 
