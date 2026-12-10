@@ -14,6 +14,16 @@ The validator writes each update once into a shared-memory ring. The daemon read
 
 The validator spends **3.8x less time per update**: 216 ns against 826 ns.
 
+As clients are added, gRPC pulls further ahead of the plugin:
+
+| Clients | hydrant gRPC, p50 | geyser plugin, p50 | hydrant gRPC, p99 | geyser plugin, p99 |
+|---|---|---|---|---|
+| 16 | **21 µs** | 37 µs | **83 µs** | 190 µs |
+| 256 | **0.3 ms** | 1.8 ms | **1.4 ms** | 32 ms |
+| 1,000 | **1.9 ms** | 7.4 ms | **21 ms** | 184 ms |
+
+Serving 1,000 clients takes 0.7 cores outside the validator, against 2.2 cores inside it for the plugin.
+
 Every figure, how it was measured, and the one case where the plugin is ahead: [docs/benchmarks.md](docs/benchmarks.md).
 
 ## Features

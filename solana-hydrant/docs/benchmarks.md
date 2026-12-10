@@ -46,6 +46,22 @@ A first measurement was wrong: a test-harness helper ran once a second on any CP
 - A 1 MB update takes about 270 µs to cross the NIC, and the updates behind it wait: that sets the RDMA p99.
 - With a publish timer on the synthetic load (60 s per run), one publish takes 221 ns at the median with an RDMA exporter attached, spinning or sleeping, the same as with a shared-ring reader, and 230 ns with no consumer.
 
+## Scaling with clients
+
+- Load: a local 3-node validator cluster driven by `bench-tps`, about 800 account updates/s, every client subscribed to all accounts. A mainnet-rate stream to 1,000 clients is more than one machine can move, so the heavier load above stops at 16.
+- Same validator build and the same 10 CPUs for hydrant's daemon and for the plugin's workers; the two alternate, 60 s per run, 10 runs at 1 and 1,000 clients and 3 at 16 and 256; medians.
+- Measured on an earlier hydrant build (`054c09d`, before the crates were split).
+
+| clients | hydrant gRPC p50 / p99 | geyser plugin p50 / p99 | hydrant serving CPU | plugin serving CPU | validator CPU, hydrant / plugin |
+|---|---|---|---|---|---|
+| 1 | 12.9 / 46.3 µs | 14.9 / 58.2 µs | 0.03 cores | 0.02 cores | 0.07 / 0.09 cores |
+| 16 | 21.3 / 82.7 µs | 37.0 / 190 µs | 0.03 cores | 0.05 cores | 0.07 / 0.12 cores |
+| 256 | 339 / 1,448 µs | 1,768 / 32,228 µs | 0.18 cores | 0.56 cores | 0.07 / 0.64 cores |
+| 1,000 | 1,888 / 21,205 µs | 7,421 / 183,851 µs | 0.74 cores | 2.18 cores | 0.07 / 2.26 cores |
+
+- The plugin serves from inside the validator, so its serving CPU is part of the validator's; hydrant's is a separate process.
+- Memory per client: about 81 KB in hydrant's daemon, against 408 KB in the validator for the plugin.
+
 ## What causes each figure
 
 - **hydrant gRPC median, 2.2 µs above the plugin at 1 client:** a stage in front of the gRPC server (ring, pump, journal), and a pump that sleeps between bursts, about 1,900 times a second against about 2,080 bursts a second. A never-sleeping pump gives 18.6 µs (2 runs of 210 s, 18.5 and 18.7) and uses a whole core, so the wake-up is 0.8 µs and the rest of the stage, not broken down further, is 1.4 µs.
