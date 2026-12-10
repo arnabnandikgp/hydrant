@@ -612,6 +612,7 @@ dependencies = [
  "crossbeam-utils",
  "grpc-hydrant",
  "libc",
+ "rdma-hydrant",
  "tokio",
 ]
 
@@ -1120,6 +1121,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 
 [[package]]
+name = "rdma-hydrant"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "hydrant",
+ "libc",
+]
+
+[[package]]
 name = "redox_syscall"
 version = "0.5.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1369,6 +1379,7 @@ dependencies = [
  "libc",
  "prost",
  "prost-types",
+ "rdma-hydrant",
  "rustls",
  "solana-pubkey",
  "solana-signature",

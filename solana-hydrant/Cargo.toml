@@ -37,6 +37,7 @@ flate2 = "1.1"
 http-body = "1"
 hyper = { version = "1", features = ["server", "http2"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
+rdma-hydrant = { path = "../rdma-hydrant" }
 rustls = { version = "0.23.48", default-features = false, features = ["ring", "std", "tls12"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "test-util"] }
 zstd = "0.14"

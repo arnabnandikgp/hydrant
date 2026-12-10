@@ -1,0 +1,70 @@
+use {
+    crate::{
+        daemon, export,
+        follow::{self, Plan},
+    },
+    clap::{Parser, Subcommand},
+    rdma_hydrant::Pace,
+    std::{error::Error, net::SocketAddr, path::PathBuf},
+};
+
+#[derive(Parser)]
+#[command(about = "Latency from publish to a whole payload copied out, same box and over RDMA")]
+pub struct Bench {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Share a journal at DIR and publish RATE events per second for SECONDS
+    Daemon {
+        dir: PathBuf,
+        rate: u64,
+        seconds: u64,
+        #[arg(long)]
+        cpu: usize,
+    },
+    /// Export the journal at DIR to RDMA followers connecting on ADDR, spinning or parking when idle
+    Export {
+        dir: PathBuf,
+        addr: SocketAddr,
+        #[arg(value_name = "spin|park")]
+        pace: Pace,
+        #[arg(long)]
+        cpu: usize,
+    },
+    /// Follow the journal at DIR from this machine
+    FollowRing {
+        dir: PathBuf,
+        #[command(flatten)]
+        plan: Plan,
+    },
+    /// Follow the journal exported at ADDR through the landing ring the exporter writes into
+    FollowRdma {
+        addr: SocketAddr,
+        #[command(flatten)]
+        plan: Plan,
+    },
+}
+
+impl Bench {
+    pub fn run(self) -> Result<(), Box<dyn Error>> {
+        match self.command {
+            Command::Daemon {
+                dir,
+                rate,
+                seconds,
+                cpu,
+            } => daemon::run(&dir, rate, seconds, cpu),
+            Command::Export {
+                dir,
+                addr,
+                pace,
+                cpu,
+            } => export::run(&dir, addr, pace, cpu),
+            Command::FollowRing { dir, plan } => follow::ring(&dir, &plan),
+            Command::FollowRdma { addr, plan } => follow::rdma(addr, &plan),
+        }
+    }
+}

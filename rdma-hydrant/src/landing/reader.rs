@@ -1,0 +1,316 @@
+use {
+    super::{
+        Key, Liveness, PARK_FOR, Shape,
+        frame::{
+            CAUSE_AT, CauseWords, EVENTS_AT, FINISH_AT, Finish, HEADER_AT, HORIZON_AT, Header,
+            Kind, LANE_AT, META_AT, POSITION_AT, RESUME_AT, SEAL_AT, SEQ_AT, WORD, event_body,
+        },
+        region::Region,
+    },
+    hydrant::journal::{Copied, Followed, Incomplete, Next, Parked, Plain, Source},
+    std::{io, ops::Range, ptr::NonNull, time::Instant},
+};
+
+pub(super) const EMPTY_POLLS_PER_LIVENESS_CHECK: u32 = 1 << 16;
+
+pub struct LandingReader<M: Plain, L: Liveness> {
+    region: Region,
+    key: Key,
+    largest_frame: usize,
+    seq: u64,
+    position: u64,
+    released: u64,
+    held: Option<Held<M>>,
+    finished: Option<Finish>,
+    liveness: L,
+    empty_polls: u32,
+}
+
+impl<M: Plain, L: Liveness> LandingReader<M, L> {
+    pub fn new(shape: Shape, key: Key, liveness: L) -> io::Result<Self> {
+        Ok(Self {
+            region: Region::zeroed(shape.capacity())?,
+            key,
+            largest_frame: shape.largest_frame(),
+            seq: 0,
+            position: 0,
+            released: 0,
+            held: None,
+            finished: None,
+            liveness,
+            empty_polls: 0,
+        })
+    }
+
+    pub fn control_at(&self) -> NonNull<u8> {
+        self.region.control_at()
+    }
+
+    pub fn ring_at(&self) -> NonNull<u8> {
+        self.region.ring_at()
+    }
+
+    pub fn capacity(&self) -> usize {
+        self.region.capacity()
+    }
+
+    pub fn close(&mut self) {
+        self.finished = Some(Finish::Gone);
+    }
+
+    fn release(&mut self) {
+        self.held = None;
+        if self.released != self.position {
+            self.released = self.position;
+            self.region.store_consumed(self.position);
+        }
+    }
+
+    fn landed(&self) -> Landed {
+        let at = self.offset();
+        let seal = self.key.seal(self.seq);
+        if self.region.word(at + SEAL_AT) != seal {
+            return Landed::Pending;
+        }
+        let header = Header::of(self.region.word(at + HEADER_AT));
+        if header.body > self.largest_frame || header.bytes() > self.room_to_end() {
+            return Landed::Pending;
+        }
+        if self.region.word(at + header.bytes() - WORD) != seal {
+            return Landed::Pending;
+        }
+        self.sealed(at, header)
+    }
+
+    fn sealed(&self, at: usize, seen: Header) -> Landed {
+        let header = Header::of(self.region.word(at + HEADER_AT));
+        let kind = header
+            .kind
+            .filter(|kind| header == seen && kind.fits::<M>(header.body));
+        let frame = |carries| {
+            Landed::Sealed(Frame {
+                carries,
+                at,
+                body: header.body,
+                bytes: header.bytes(),
+            })
+        };
+        match kind {
+            Some(Kind::Event) => frame(Carries::Event),
+            Some(Kind::Gap) => frame(Carries::Gap),
+            Some(Kind::Lapped) => frame(Carries::Lapped),
+            Some(Kind::Ended) => frame(Carries::Ended),
+            Some(Kind::Wrap) => Landed::Wrap,
+            Some(Kind::Skip) => Landed::Skip(header.bytes()),
+            None => Landed::Malformed,
+        }
+    }
+
+    fn take(&mut self, frame: Frame) -> Next<'_, M> {
+        self.seq += 1;
+        self.position += frame.bytes as u64;
+        match frame.carries {
+            Carries::Event => self.event(frame),
+            Carries::Gap => self.gap(frame.at),
+            Carries::Lapped => Next::Lapped {
+                resume: self.region.field(frame.at + RESUME_AT),
+            },
+            Carries::Ended => self.finish(frame.at),
+        }
+    }
+
+    fn event(&mut self, frame: Frame) -> Next<'_, M> {
+        let at = frame.at;
+        let held = self.held.insert(Held {
+            seq: self.region.field(at + SEQ_AT),
+            horizon: self.region.field(at + HORIZON_AT),
+            position: self.region.field(at + POSITION_AT),
+            meta: self.region.read(at + META_AT),
+            payload_at: at + META_AT + size_of::<M>(),
+            len: frame.body - event_body::<M>(0),
+        });
+        Next::Event(Followed {
+            seq: held.seq,
+            horizon: held.horizon,
+            position: held.position,
+            meta: &held.meta,
+            len: held.len,
+        })
+    }
+
+    fn gap(&mut self, at: usize) -> Next<'_, M> {
+        let words = CauseWords {
+            index: self.region.half(at + CAUSE_AT),
+            lane: self.region.half(at + LANE_AT),
+            events: self.region.field(at + EVENTS_AT),
+        };
+        match words.cause() {
+            Some(cause) => Next::Gap {
+                cause,
+                resume: self.region.field(at + RESUME_AT),
+            },
+            None => self.end(Finish::Gone),
+        }
+    }
+
+    fn finish(&mut self, at: usize) -> Next<'_, M> {
+        let finish = Finish::of(self.region.half(at + FINISH_AT)).unwrap_or(Finish::Gone);
+        self.end(finish)
+    }
+
+    fn end(&mut self, finish: Finish) -> Next<'_, M> {
+        self.finished = Some(finish);
+        finish.next()
+    }
+
+    fn wrap(&mut self) {
+        self.skip(self.room_to_end());
+    }
+
+    fn skip(&mut self, bytes: usize) {
+        self.seq += 1;
+        self.position += bytes as u64;
+    }
+
+    fn idle(&mut self) -> Next<'_, M> {
+        self.empty_polls += 1;
+        if self.empty_polls < EMPTY_POLLS_PER_LIVENESS_CHECK {
+            return Next::Idle;
+        }
+        self.empty_polls = 0;
+        match self.liveness.gone() {
+            true => self.end(Finish::Gone),
+            false => Next::Idle,
+        }
+    }
+
+    fn offset(&self) -> usize {
+        (self.position % self.capacity() as u64) as usize
+    }
+
+    fn room_to_end(&self) -> usize {
+        self.capacity() - self.offset()
+    }
+
+    fn reach(&self, range: &Range<usize>) -> Option<usize> {
+        let held = self.held.as_ref()?;
+        let inside = range.start <= range.end && range.end <= held.len;
+        inside.then_some(held.payload_at + range.start)
+    }
+}
+
+impl<M: Plain, L: Liveness> Source<M> for LandingReader<M, L> {
+    fn next(&mut self) -> Next<'_, M> {
+        self.release();
+        if let Some(finish) = self.finished {
+            return finish.next();
+        }
+        loop {
+            match self.landed() {
+                Landed::Pending => return self.idle(),
+                Landed::Malformed => return self.end(Finish::Gone),
+                Landed::Wrap => self.wrap(),
+                Landed::Skip(bytes) => self.skip(bytes),
+                Landed::Sealed(frame) => {
+                    self.empty_polls = 0;
+                    return self.take(frame);
+                }
+            }
+        }
+    }
+
+    fn copy(&mut self, range: Range<usize>, out: &mut [u8]) -> Copied {
+        match self.reach(&range).filter(|_| out.len() == range.len()) {
+            Some(at) => {
+                self.region.copy(at, out);
+                Copied::Whole
+            }
+            None => Copied::Refused,
+        }
+    }
+
+    fn copy_into(&mut self, range: Range<usize>, out: &mut Vec<u8>) -> Copied {
+        match self.reach(&range) {
+            Some(at) => {
+                self.region.copy_into(at, range.len(), out);
+                Copied::Whole
+            }
+            None => Copied::Refused,
+        }
+    }
+
+    fn lend(&self, range: Range<usize>) -> Option<&[u8]> {
+        let at = self.reach(&range)?;
+        Some(self.region.bytes(at, range.len()))
+    }
+
+    fn park(&mut self) -> Parked {
+        match self.finished {
+            Some(Finish::Gone) => return Parked::Gone,
+            Some(Finish::Ended(_)) => return Parked::Woken,
+            None => {}
+        }
+        let started = Instant::now();
+        while started.elapsed() < PARK_FOR {
+            if self.region.word(self.offset() + SEAL_AT) == self.key.seal(self.seq) {
+                return Parked::Woken;
+            }
+            std::hint::spin_loop();
+        }
+        match self.liveness.gone() {
+            true => {
+                self.finished = Some(Finish::Gone);
+                Parked::Gone
+            }
+            false => Parked::TimedOut,
+        }
+    }
+
+    fn seek(&mut self, _slot: u64) -> Result<(), Incomplete> {
+        Err(Incomplete {
+            complete_from: None,
+        })
+    }
+}
+
+impl Finish {
+    fn next<'f, M>(self) -> Next<'f, M> {
+        match self {
+            Self::Ended(ended) => Next::Ended(ended),
+            Self::Gone => Next::Gone,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Carries {
+    Event,
+    Gap,
+    Lapped,
+    Ended,
+}
+
+#[derive(Clone, Copy)]
+struct Frame {
+    carries: Carries,
+    at: usize,
+    body: usize,
+    bytes: usize,
+}
+
+enum Landed {
+    Pending,
+    Sealed(Frame),
+    Wrap,
+    Skip(usize),
+    Malformed,
+}
+
+struct Held<M> {
+    seq: u64,
+    horizon: u64,
+    position: u64,
+    meta: M,
+    payload_at: usize,
+    len: usize,
+}

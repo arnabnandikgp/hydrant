@@ -1,0 +1,159 @@
+use hydrant::journal::{Cause, Ended};
+
+pub const CONTROL_BYTES: usize = LINE;
+pub(super) const LINE: usize = 64;
+pub(super) const WORD: usize = size_of::<u64>();
+pub(super) const SEAL_AT: usize = 0;
+pub(super) const HEADER_AT: usize = SEAL_AT + WORD;
+pub(super) const BODY_AT: usize = HEADER_AT + WORD;
+pub(super) const SEQ_AT: usize = BODY_AT;
+pub(super) const HORIZON_AT: usize = SEQ_AT + WORD;
+pub(super) const POSITION_AT: usize = HORIZON_AT + WORD;
+pub(super) const META_AT: usize = POSITION_AT + WORD;
+pub(super) const RESUME_AT: usize = BODY_AT;
+pub(super) const CAUSE_AT: usize = RESUME_AT + WORD;
+pub(super) const LANE_AT: usize = CAUSE_AT + HALF;
+pub(super) const EVENTS_AT: usize = LANE_AT + HALF;
+pub(super) const FINISH_AT: usize = BODY_AT;
+pub(super) const LAPPED_BODY: usize = WORD;
+pub(super) const GAP_BODY: usize = EVENTS_AT + WORD - BODY_AT;
+pub(super) const FINISH_BODY: usize = HALF;
+pub(super) const WRAP_BODY: usize = 0;
+pub(super) const SKIP_BODY: usize = 0;
+pub(super) const LARGEST_BODY: usize = (1 << BODY_BITS) - 1;
+const HALF: usize = size_of::<u32>();
+pub(super) const BODY_BITS: u32 = 56;
+const KINDS: [Kind; 6] = [
+    Kind::Event,
+    Kind::Gap,
+    Kind::Lapped,
+    Kind::Ended,
+    Kind::Wrap,
+    Kind::Skip,
+];
+const FINISHES: [Finish; 3] = [
+    Finish::Ended(Ended::SourceExhausted),
+    Finish::Ended(Ended::Shutdown),
+    Finish::Gone,
+];
+
+pub(super) const fn event_body<M>(payload: usize) -> usize {
+    META_AT - BODY_AT + size_of::<M>() + payload
+}
+
+pub(super) const fn frame_bytes(body: usize) -> usize {
+    (BODY_AT + body + WORD).next_multiple_of(LINE)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Kind {
+    Event,
+    Gap,
+    Lapped,
+    Ended,
+    Wrap,
+    Skip,
+}
+
+impl Kind {
+    fn of(code: u32) -> Option<Self> {
+        KINDS.get(code as usize).copied()
+    }
+
+    pub(super) fn fits<M>(self, body: usize) -> bool {
+        match self {
+            Self::Event => body >= event_body::<M>(0),
+            Self::Gap => body == GAP_BODY,
+            Self::Lapped => body == LAPPED_BODY,
+            Self::Ended => body == FINISH_BODY,
+            Self::Wrap => body == WRAP_BODY,
+            Self::Skip => body == SKIP_BODY,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Header {
+    pub(super) kind: Option<Kind>,
+    pub(super) body: usize,
+}
+
+impl Header {
+    pub(super) fn word(kind: Kind, body: usize) -> u64 {
+        (u64::from(kind as u32) << BODY_BITS) | body as u64
+    }
+
+    pub(super) fn of(word: u64) -> Self {
+        Self {
+            kind: Kind::of((word >> BODY_BITS) as u32),
+            body: (word & LARGEST_BODY as u64) as usize,
+        }
+    }
+
+    pub(super) fn bytes(&self) -> usize {
+        frame_bytes(self.body)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Finish {
+    Ended(Ended),
+    Gone,
+}
+
+impl Finish {
+    pub(super) fn code(self) -> u32 {
+        FINISHES
+            .iter()
+            .position(|finish| *finish == self)
+            .unwrap_or_default() as u32
+    }
+
+    pub(super) fn of(code: u32) -> Option<Self> {
+        FINISHES.get(code as usize).copied()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct CauseWords {
+    pub(super) index: u32,
+    pub(super) lane: u32,
+    pub(super) events: u64,
+}
+
+impl From<Cause> for CauseWords {
+    fn from(cause: Cause) -> Self {
+        let (lane, events) = match cause {
+            Cause::Torn { lane } => (lane, 0),
+            Cause::Dropped { lane, events } | Cause::MissedBeforeAttach { lane, events } => {
+                (lane, events)
+            }
+            Cause::Reconnected | Cause::PublisherGone | Cause::Abandoned => (0, 0),
+        };
+        Self {
+            index: cause.index() as u32,
+            lane,
+            events,
+        }
+    }
+}
+
+impl CauseWords {
+    pub(super) fn cause(self) -> Option<Cause> {
+        let Self {
+            index,
+            lane,
+            events,
+        } = self;
+        [
+            Cause::Torn { lane },
+            Cause::Reconnected,
+            Cause::Dropped { lane, events },
+            Cause::MissedBeforeAttach { lane, events },
+            Cause::PublisherGone,
+            Cause::Abandoned,
+        ]
+        .into_iter()
+        .find(|cause| cause.index() == index as usize)
+    }
+}

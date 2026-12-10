@@ -27,10 +27,11 @@ tokio = ["dep:tokio"]
 [dev-dependencies]
 clap = { version = "4", features = ["derive"] }
 grpc-hydrant = { path = "grpc-hydrant" }
+rdma-hydrant = { path = "rdma-hydrant" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "test-util"] }
 
 [workspace]
-members = ["grpc-hydrant", "solana-hydrant"]
+members = ["grpc-hydrant", "rdma-hydrant", "solana-hydrant"]
 
 [patch.crates-io]
 agave-event-system = { git = "https://github.com/loocapro/agave-sdk", rev = "377d3ccf35cf58c04defae64e6bed711370d60f4" }

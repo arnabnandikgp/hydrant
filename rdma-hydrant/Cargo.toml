@@ -1,0 +1,21 @@
+[package]
+name = "rdma-hydrant"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98.1"
+license = "Apache-2.0"
+description = "Follow a hydrant journal on another machine through a ring the exporter fills with one-sided RDMA writes."
+repository = "https://github.com/loocapro/hydrant"
+publish = false
+
+[dependencies]
+hydrant = { path = "..", default-features = false }
+libc = "0.2"
+
+[dev-dependencies]
+clap = { version = "4", features = ["derive"] }
+
+[[bench]]
+name = "latency"
+harness = false
+bench = false

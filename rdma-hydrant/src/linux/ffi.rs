@@ -1,0 +1,352 @@
+use std::{
+    ffi::{c_char, c_int, c_void},
+    mem::{align_of, offset_of, size_of},
+    ops::RangeInclusive,
+    ptr,
+};
+
+pub(super) const ACCESS_NONE: c_int = 0;
+pub(super) const ACCESS_LOCAL_WRITE: c_int = 1;
+pub(super) const ACCESS_REMOTE_WRITE: c_int = 1 << 1;
+pub(super) const ACCESS_REMOTE_READ: c_int = 1 << 2;
+
+pub(super) const QPT_RC: u32 = 2;
+pub(super) const QPS_INIT: u32 = 1;
+pub(super) const QPS_RTR: u32 = 2;
+pub(super) const QPS_RTS: u32 = 3;
+pub(super) const MTUS: RangeInclusive<u32> = 1..=5;
+pub(super) const WR_RDMA_WRITE: u32 = 0;
+pub(super) const WR_RDMA_READ: u32 = 4;
+pub(super) const SEND_SIGNALED: u32 = 1 << 1;
+pub(super) const WC_SUCCESS: u32 = 0;
+
+pub(super) const QP_STATE: c_int = 1;
+pub(super) const QP_ACCESS_FLAGS: c_int = 1 << 3;
+pub(super) const QP_PKEY_INDEX: c_int = 1 << 4;
+pub(super) const QP_PORT: c_int = 1 << 5;
+pub(super) const QP_AV: c_int = 1 << 7;
+pub(super) const QP_PATH_MTU: c_int = 1 << 8;
+pub(super) const QP_TIMEOUT: c_int = 1 << 9;
+pub(super) const QP_RETRY_CNT: c_int = 1 << 10;
+pub(super) const QP_RNR_RETRY: c_int = 1 << 11;
+pub(super) const QP_RQ_PSN: c_int = 1 << 12;
+pub(super) const QP_MAX_QP_RD_ATOMIC: c_int = 1 << 13;
+pub(super) const QP_MIN_RNR_TIMER: c_int = 1 << 15;
+pub(super) const QP_SQ_PSN: c_int = 1 << 16;
+pub(super) const QP_MAX_DEST_RD_ATOMIC: c_int = 1 << 17;
+pub(super) const QP_DEST_QPN: c_int = 1 << 20;
+
+const OPS_BEFORE_POLL_CQ: usize = 11;
+const OPS_BEFORE_POST_SEND: usize = 13;
+const OPS_AFTER_POST_SEND: usize = 6;
+const ONE_SCATTER: c_int = 1;
+const PORT_ATTR_ROOM: usize = 13;
+
+pub(super) type PollCq = unsafe extern "C" fn(*mut IbvCq, c_int, *mut IbvWc) -> c_int;
+pub(super) type PostSend =
+    unsafe extern "C" fn(*mut IbvQp, *mut IbvSendWr, *mut *mut IbvSendWr) -> c_int;
+
+#[repr(C)]
+pub(super) struct IbvDevice {
+    _opaque: [u8; 0],
+}
+
+#[repr(C)]
+pub(super) struct IbvPd {
+    _opaque: [u8; 0],
+}
+
+#[repr(C)]
+pub(super) struct IbvContextOps {
+    _before_poll_cq: [*const c_void; OPS_BEFORE_POLL_CQ],
+    pub(super) poll_cq: Option<PollCq>,
+    _before_post_send: [*const c_void; OPS_BEFORE_POST_SEND],
+    pub(super) post_send: Option<PostSend>,
+    _after_post_send: [*const c_void; OPS_AFTER_POST_SEND],
+}
+
+#[repr(C)]
+pub(super) struct IbvContext {
+    _device: *mut IbvDevice,
+    pub(super) ops: IbvContextOps,
+}
+
+#[repr(C)]
+pub(super) struct IbvCq {
+    pub(super) context: *mut IbvContext,
+}
+
+#[repr(C)]
+pub(super) struct IbvQp {
+    pub(super) context: *mut IbvContext,
+    _qp_context: *mut c_void,
+    _pd: *mut IbvPd,
+    _send_cq: *mut IbvCq,
+    _recv_cq: *mut IbvCq,
+    _srq: *mut c_void,
+    _handle: u32,
+    pub(super) qp_num: u32,
+}
+
+#[repr(C)]
+pub(super) struct IbvMr {
+    _context: *mut IbvContext,
+    _pd: *mut IbvPd,
+    _addr: *mut c_void,
+    _length: usize,
+    _handle: u32,
+    pub(super) lkey: u32,
+    pub(super) rkey: u32,
+}
+
+#[repr(C)]
+pub(super) struct IbvSge {
+    pub(super) addr: u64,
+    pub(super) length: u32,
+    pub(super) lkey: u32,
+}
+
+#[repr(C)]
+pub(super) struct IbvRdma {
+    pub(super) remote_addr: u64,
+    pub(super) rkey: u32,
+    _rest_of_union: [u32; 5],
+}
+
+impl IbvRdma {
+    pub(super) fn new(remote_addr: u64, rkey: u32) -> Self {
+        Self {
+            remote_addr,
+            rkey,
+            _rest_of_union: [0; 5],
+        }
+    }
+}
+
+#[repr(C)]
+pub(super) struct IbvSendWr {
+    wr_id: u64,
+    _next: *mut IbvSendWr,
+    sg_list: *mut IbvSge,
+    num_sge: c_int,
+    opcode: u32,
+    send_flags: u32,
+    _imm_data: u32,
+    rdma: IbvRdma,
+    _qp_type: u32,
+    _bind_mw: [u64; 6],
+}
+
+impl IbvSendWr {
+    pub(super) fn signalled(wr_id: u64, opcode: u32, sge: &mut IbvSge, rdma: IbvRdma) -> Self {
+        Self {
+            wr_id,
+            _next: ptr::null_mut(),
+            sg_list: sge,
+            num_sge: ONE_SCATTER,
+            opcode,
+            send_flags: SEND_SIGNALED,
+            _imm_data: 0,
+            rdma,
+            _qp_type: 0,
+            _bind_mw: [0; 6],
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+pub(super) struct IbvWc {
+    pub(super) wr_id: u64,
+    pub(super) status: u32,
+    _rest: [u32; 9],
+}
+
+#[repr(C)]
+#[derive(Default)]
+pub(super) struct IbvPortAttr {
+    _state: u32,
+    _max_mtu: u32,
+    pub(super) active_mtu: u32,
+    _room: [u32; PORT_ATTR_ROOM],
+}
+
+#[repr(C)]
+#[derive(Default)]
+pub(super) struct IbvQpCap {
+    pub(super) max_send_wr: u32,
+    pub(super) max_recv_wr: u32,
+    pub(super) max_send_sge: u32,
+    pub(super) max_recv_sge: u32,
+    pub(super) max_inline_data: u32,
+}
+
+#[repr(C)]
+pub(super) struct IbvQpInitAttr {
+    pub(super) qp_context: *mut c_void,
+    pub(super) send_cq: *mut IbvCq,
+    pub(super) recv_cq: *mut IbvCq,
+    pub(super) srq: *mut c_void,
+    pub(super) cap: IbvQpCap,
+    pub(super) qp_type: u32,
+    pub(super) sq_sig_all: c_int,
+}
+
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+pub(super) struct IbvGid {
+    pub(super) raw: [u8; 16],
+    _align: [u64; 0],
+}
+
+impl From<[u8; 16]> for IbvGid {
+    fn from(raw: [u8; 16]) -> Self {
+        Self { raw, _align: [] }
+    }
+}
+
+#[repr(C)]
+#[derive(Default)]
+pub(super) struct IbvGlobalRoute {
+    pub(super) dgid: IbvGid,
+    pub(super) flow_label: u32,
+    pub(super) sgid_index: u8,
+    pub(super) hop_limit: u8,
+    pub(super) traffic_class: u8,
+}
+
+#[repr(C)]
+#[derive(Default)]
+pub(super) struct IbvAhAttr {
+    pub(super) grh: IbvGlobalRoute,
+    pub(super) dlid: u16,
+    pub(super) sl: u8,
+    pub(super) src_path_bits: u8,
+    pub(super) static_rate: u8,
+    pub(super) is_global: u8,
+    pub(super) port_num: u8,
+}
+
+#[repr(C)]
+#[derive(Default)]
+pub(super) struct IbvQpAttr {
+    pub(super) qp_state: u32,
+    pub(super) cur_qp_state: u32,
+    pub(super) path_mtu: u32,
+    pub(super) path_mig_state: u32,
+    pub(super) qkey: u32,
+    pub(super) rq_psn: u32,
+    pub(super) sq_psn: u32,
+    pub(super) dest_qp_num: u32,
+    pub(super) qp_access_flags: u32,
+    pub(super) cap: IbvQpCap,
+    pub(super) ah_attr: IbvAhAttr,
+    pub(super) alt_ah_attr: IbvAhAttr,
+    pub(super) pkey_index: u16,
+    pub(super) alt_pkey_index: u16,
+    pub(super) en_sqd_async_notify: u8,
+    pub(super) sq_draining: u8,
+    pub(super) max_rd_atomic: u8,
+    pub(super) max_dest_rd_atomic: u8,
+    pub(super) min_rnr_timer: u8,
+    pub(super) port_num: u8,
+    pub(super) timeout: u8,
+    pub(super) retry_cnt: u8,
+    pub(super) rnr_retry: u8,
+    pub(super) alt_port_num: u8,
+    pub(super) alt_timeout: u8,
+    pub(super) rate_limit: u32,
+}
+
+const _: () = {
+    assert!(size_of::<IbvContextOps>() == 256);
+    assert!(offset_of!(IbvContextOps, poll_cq) == 88);
+    assert!(offset_of!(IbvContextOps, post_send) == 200);
+    assert!(offset_of!(IbvContext, ops) == 8);
+    assert!(offset_of!(IbvCq, context) == 0);
+    assert!(offset_of!(IbvQp, context) == 0);
+    assert!(offset_of!(IbvQp, qp_num) == 52);
+    assert!(size_of::<IbvMr>() == 48);
+    assert!(offset_of!(IbvMr, lkey) == 36);
+    assert!(offset_of!(IbvMr, rkey) == 40);
+    assert!(size_of::<IbvSge>() == 16);
+    assert!(offset_of!(IbvSge, length) == 8);
+    assert!(offset_of!(IbvSge, lkey) == 12);
+    assert!(size_of::<IbvSendWr>() == 128 && align_of::<IbvSendWr>() == 8);
+    assert!(offset_of!(IbvSendWr, sg_list) == 16);
+    assert!(offset_of!(IbvSendWr, num_sge) == 24);
+    assert!(offset_of!(IbvSendWr, opcode) == 28);
+    assert!(offset_of!(IbvSendWr, send_flags) == 32);
+    assert!(offset_of!(IbvSendWr, rdma) + offset_of!(IbvRdma, remote_addr) == 40);
+    assert!(offset_of!(IbvSendWr, rdma) + offset_of!(IbvRdma, rkey) == 48);
+    assert!(offset_of!(IbvSendWr, wr_id) == 0);
+    assert!(size_of::<IbvWc>() == 48);
+    assert!(offset_of!(IbvWc, wr_id) == 0);
+    assert!(offset_of!(IbvWc, status) == 8);
+    assert!(offset_of!(IbvPortAttr, active_mtu) == 8);
+    assert!(size_of::<IbvPortAttr>() >= 56);
+    assert!(size_of::<IbvQpCap>() == 20);
+    assert!(size_of::<IbvQpInitAttr>() == 64);
+    assert!(offset_of!(IbvQpInitAttr, send_cq) == 8);
+    assert!(offset_of!(IbvQpInitAttr, recv_cq) == 16);
+    assert!(offset_of!(IbvQpInitAttr, cap) == 32);
+    assert!(offset_of!(IbvQpInitAttr, qp_type) == 52);
+    assert!(offset_of!(IbvQpInitAttr, sq_sig_all) == 56);
+    assert!(size_of::<IbvGid>() == 16 && align_of::<IbvGid>() == 8);
+    assert!(size_of::<IbvGlobalRoute>() == 24);
+    assert!(offset_of!(IbvGlobalRoute, sgid_index) == 20);
+    assert!(offset_of!(IbvGlobalRoute, hop_limit) == 21);
+    assert!(size_of::<IbvAhAttr>() == 32);
+    assert!(offset_of!(IbvAhAttr, is_global) == 29);
+    assert!(offset_of!(IbvAhAttr, port_num) == 30);
+    assert!(size_of::<IbvQpAttr>() == 144 && align_of::<IbvQpAttr>() == 8);
+    assert!(offset_of!(IbvQpAttr, path_mtu) == 8);
+    assert!(offset_of!(IbvQpAttr, rq_psn) == 20);
+    assert!(offset_of!(IbvQpAttr, sq_psn) == 24);
+    assert!(offset_of!(IbvQpAttr, dest_qp_num) == 28);
+    assert!(offset_of!(IbvQpAttr, qp_access_flags) == 32);
+    assert!(offset_of!(IbvQpAttr, ah_attr) == 56);
+    assert!(offset_of!(IbvQpAttr, pkey_index) == 120);
+    assert!(offset_of!(IbvQpAttr, max_rd_atomic) == 126);
+    assert!(offset_of!(IbvQpAttr, max_dest_rd_atomic) == 127);
+    assert!(offset_of!(IbvQpAttr, min_rnr_timer) == 128);
+    assert!(offset_of!(IbvQpAttr, port_num) == 129);
+    assert!(offset_of!(IbvQpAttr, timeout) == 130);
+    assert!(offset_of!(IbvQpAttr, retry_cnt) == 131);
+    assert!(offset_of!(IbvQpAttr, rnr_retry) == 132);
+    assert!(offset_of!(IbvQpAttr, rate_limit) == 136);
+};
+
+#[link(name = "libibverbs.so.1", kind = "dylib", modifiers = "+verbatim")]
+unsafe extern "C" {
+    pub(super) fn ibv_get_device_list(num_devices: *mut c_int) -> *mut *mut IbvDevice;
+    pub(super) fn ibv_free_device_list(list: *mut *mut IbvDevice);
+    pub(super) fn ibv_get_device_name(device: *mut IbvDevice) -> *const c_char;
+    pub(super) fn ibv_open_device(device: *mut IbvDevice) -> *mut IbvContext;
+    pub(super) fn ibv_close_device(context: *mut IbvContext) -> c_int;
+    pub(super) fn ibv_query_port(
+        context: *mut IbvContext,
+        port_num: u8,
+        port_attr: *mut IbvPortAttr,
+    ) -> c_int;
+    pub(super) fn ibv_alloc_pd(context: *mut IbvContext) -> *mut IbvPd;
+    pub(super) fn ibv_dealloc_pd(pd: *mut IbvPd) -> c_int;
+    pub(super) fn ibv_reg_mr(
+        pd: *mut IbvPd,
+        addr: *mut c_void,
+        length: usize,
+        access: c_int,
+    ) -> *mut IbvMr;
+    pub(super) fn ibv_dereg_mr(mr: *mut IbvMr) -> c_int;
+    pub(super) fn ibv_create_cq(
+        context: *mut IbvContext,
+        cqe: c_int,
+        cq_context: *mut c_void,
+        channel: *mut c_void,
+        comp_vector: c_int,
+    ) -> *mut IbvCq;
+    pub(super) fn ibv_destroy_cq(cq: *mut IbvCq) -> c_int;
+    pub(super) fn ibv_create_qp(pd: *mut IbvPd, attr: *mut IbvQpInitAttr) -> *mut IbvQp;
+    pub(super) fn ibv_modify_qp(qp: *mut IbvQp, attr: *mut IbvQpAttr, mask: c_int) -> c_int;
+    pub(super) fn ibv_destroy_qp(qp: *mut IbvQp) -> c_int;
+}
