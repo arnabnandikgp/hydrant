@@ -2,19 +2,20 @@
 
 A daemon built on [hydrant](../README.md) that serves a Solana validator's account updates from outside the validator, in place of the Yellowstone geyser plugin.
 
-The validator writes each update once into a shared-memory ring. The daemon reads the ring and serves the updates three ways: over gRPC to clients anywhere, through a shared ring to programs on the validator's machine, and over RDMA to a reader on another machine.
+The validator writes each update once into a shared-memory ring. The daemon reads the ring and serves the updates over gRPC to clients anywhere and through a shared ring to programs on the validator's machine. An [`rdma-hydrant`](../rdma-hydrant) exporter next to the daemon serves readers on other machines.
 
 ## Against the geyser plugin
 
 | Use | When your reader is | Readers | hydrant, median | geyser plugin, median | |
 |---|---|---|---|---|---|
 | **shared ring** | on the validator's machine | 1 | 8 µs | 17 µs | **2x faster** |
-| **RDMA** | on another machine with an RDMA NIC | 1 | 12 µs | 17 µs | **1.4x faster** |
+| **RDMA** | on another machine with an RDMA NIC (measured through one NIC's loopback) | 1 | 12 µs | 17 µs | **1.4x faster** |
 | **gRPC** | anywhere, in any number | 16 | 28 µs | 42 µs | **1.5x faster** |
+| | | 1 | 19 µs | 17 µs | plugin 2 µs ahead |
 
-The validator spends **3.8x less time per update**: 216 ns against 826 ns.
+The validator spends **3.8x less time per update** with one client, 216 ns against 826 ns, and 2.4x less with 16.
 
-On a lighter load, up to 1,000 readers, p50 / p99:
+On a lighter load (about 800 updates a second, an earlier build), up to 1,000 readers, p50 / p99:
 
 | Readers | geyser plugin | hydrant gRPC | hydrant RDMA (estimated) |
 |---|---|---|---|
@@ -24,11 +25,11 @@ On a lighter load, up to 1,000 readers, p50 / p99:
 
 gRPC is measured at every row, and it serves 1,000 clients with 0.7 cores outside the validator against 2.2 cores inside it for the plugin. RDMA is measured with one reader, where it is faster than gRPC (12 µs against 19 µs). With many readers on other machines it is probably still the faster one, as long as each reader has a core on the validator's machine; those figures are estimates.
 
-Every figure, how it was measured, and the one case where the plugin is ahead: [docs/benchmarks.md](docs/benchmarks.md).
+All figures are measured on one machine. Every figure and how it was measured: [docs/benchmarks.md](docs/benchmarks.md).
 
 ## Features
 
-- Yellowstone gRPC format. Existing clients work unmodified.
+- Yellowstone gRPC account subscriptions, for existing clients. `subscribe_with_reconnect` and slot, transaction or block filters are not served.
 - Replay from a slot with `from_slot`.
 - A slow or crashed client costs the validator nothing.
 - The daemon restarts without restarting the validator.
@@ -41,24 +42,23 @@ It serves account updates at processed commitment. It does not serve slots, tran
 Build from the repository root (Rust 1.98.1 or later):
 
 ```
-cargo build --release --workspace --bins --examples
-cd target/release
+cargo build --release -p solana-hydrant --bins --examples
 ```
 
 Serve the bundled capture and read it. This works on any platform:
 
 ```
-./solana-hydrant --capture ../../solana-hydrant/tests/fixtures/capture-small.bin --pace max --wait-for 1
-./examples/grpc
+cargo run --release -p solana-hydrant -- --capture solana-hydrant/tests/fixtures/capture-small.bin --pace max --wait-for 1
+cargo run --release -p solana-hydrant --example grpc
 ```
 
 Serve live updates on Linux. `publish` stands in for a validator:
 
 ```
-./examples/publish /tmp/events
-./solana-hydrant --events-dir /tmp/events --listen 127.0.0.1:10000 --share-dir /tmp/share
-./examples/grpc               # gRPC client
-./examples/ring /tmp/share    # same-machine reader
+cargo run --release -p solana-hydrant --example publish -- /tmp/events
+cargo run --release -p solana-hydrant -- --events-dir /tmp/events --listen 127.0.0.1:10000 --share-dir /tmp/share
+cargo run --release -p solana-hydrant --example grpc               # gRPC client
+cargo run --release -p solana-hydrant --example ring -- /tmp/share # same-machine reader
 ```
 
 ## With a validator

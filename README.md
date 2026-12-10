@@ -15,12 +15,13 @@ publisher threads -> ring (shared memory) -> pump -> journal -> readers
 | Use | When your reader is | Readers | hydrant, median | geyser plugin, median | |
 |---|---|---|---|---|---|
 | **shared ring** | on the validator's machine | 1 | 8 µs | 17 µs | **2x faster** |
-| **RDMA** | on another machine with an RDMA NIC | 1 | 12 µs | 17 µs | **1.4x faster** |
+| **RDMA** | on another machine with an RDMA NIC (measured through one NIC's loopback) | 1 | 12 µs | 17 µs | **1.4x faster** |
 | **gRPC** | anywhere, in any number | 16 | 28 µs | 42 µs | **1.5x faster** |
+| | | 1 | 19 µs | 17 µs | plugin 2 µs ahead |
 
-The validator spends **3.8x less time per update**: 216 ns against 826 ns.
+The validator spends **3.8x less time per update** with one client, 216 ns against 826 ns, and 2.4x less with 16.
 
-On a lighter load, up to 1,000 readers, p50 / p99:
+On a lighter load (about 800 updates a second, an earlier build), up to 1,000 readers, p50 / p99:
 
 | Readers | geyser plugin | hydrant gRPC | hydrant RDMA (estimated) |
 |---|---|---|---|
@@ -30,11 +31,11 @@ On a lighter load, up to 1,000 readers, p50 / p99:
 
 gRPC is measured at every row, and it serves 1,000 clients with 0.7 cores outside the validator against 2.2 cores inside it for the plugin. RDMA is measured with one reader, where it is faster than gRPC (12 µs against 19 µs). With many readers on other machines it is probably still the faster one, as long as each reader has a core on the validator's machine; those figures are estimates.
 
-Every figure, and the one case where the plugin is ahead: [measurements](solana-hydrant/docs/benchmarks.md).
+All figures are measured on one machine. Every figure and how it was measured: [measurements](solana-hydrant/docs/benchmarks.md).
 
 ## Features
 
-- Publishing is one write into shared memory. It never blocks.
+- Publishing copies the event into shared memory and returns. It never waits for a reader.
 - Readers on the same machine map the journal: no socket, no serialisation.
 - Readers on other machines use gRPC ([`grpc-hydrant`](grpc-hydrant)) or RDMA ([`rdma-hydrant`](rdma-hydrant)).
 - A reader can replay recent events, and one that missed events is told exactly where.

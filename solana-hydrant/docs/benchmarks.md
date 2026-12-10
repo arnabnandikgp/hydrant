@@ -30,9 +30,9 @@ A first measurement was wrong: a test-harness helper ran once a second on any CP
 
 ## A reader on another machine: RDMA
 
-- One session on 2026-12-10, one run of 330 s per row, same load and probes as above.
+- One session on 2026-12-10, one run of 330 s per row, the same probes as above. The load is the same generator at about 9,300 updates/s, with about 25 updates/s near 1 MB.
 - Measured through the internal loopback of one RDMA NIC (ConnectX-4 Lx, RoCE v2): both ends are on the same machine, so the figures contain the NIC and both processes but no cable, no switch and no second machine.
-- One reader. RDMA serves one reader per remote machine; several readers on one machine share the NIC and each other's large updates.
+- One reader. Each reader gets its own exporter thread and about 21 MB of pinned memory on the exporter's machine. Readers on one machine share its NIC: with two readers there the p99 was 278 to 326 µs, and with eighteen the median was 57 µs and the p99 4.1 ms.
 
 | | p50 | p99 | p99.9 | CPU of the serving side |
 |---|---|---|---|---|

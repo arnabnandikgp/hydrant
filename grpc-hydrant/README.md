@@ -38,6 +38,9 @@ Pass `Some(position)` to `subscribe` to replay from that position. Positions sta
 Clients in other languages use this service:
 
 ```proto
+syntax = "proto3";
+package hydrant;
+
 service Events {
   rpc Subscribe(stream Subscribe) returns (stream Update);
 }
