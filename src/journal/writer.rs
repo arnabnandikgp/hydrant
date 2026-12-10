@@ -107,6 +107,12 @@ struct Placed {
     slot: Slot,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HeadStore {
+    Batched,
+    Due,
+}
+
 struct Geometry {
     record_bytes: usize,
     capacity: u64,
@@ -128,6 +134,7 @@ pub struct Writer<M: Meta> {
     large_live: usize,
     large_draining: usize,
     unpublished: usize,
+    head_store: HeadStore,
     horizon: u64,
     complete_from: u64,
     floor_pending: bool,
@@ -163,6 +170,7 @@ impl<M: Meta> Writer<M> {
             large_live: 0,
             large_draining: 0,
             unpublished: 0,
+            head_store: HeadStore::Batched,
             horizon: 0,
             complete_from: 0,
             floor_pending: true,
@@ -395,6 +403,13 @@ impl<M: Meta> Writer<M> {
         self.publish_stats();
     }
 
+    pub fn wake_parked(&mut self) {
+        if self.journal.any_parked() {
+            self.head_store = HeadStore::Due;
+            self.journal.wake_parked();
+        }
+    }
+
     pub(super) fn share_at(&mut self, dir: &Path) -> io::Result<()> {
         self.published = Some(Shared::start(dir, &self.journal)?);
         Ok(())
@@ -467,6 +482,7 @@ impl<M: Meta> Writer<M> {
         self.journal.wake_parked();
         self.journal.ring_bell(word);
         self.unpublished = 0;
+        self.head_store = HeadStore::Batched;
     }
 
     fn publish_stats(&mut self) {

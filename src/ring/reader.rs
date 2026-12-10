@@ -129,6 +129,7 @@ impl<E: Assembled> Reader<E> {
 
     fn accept_parked(&mut self, writer: &mut Writer<E::Meta>) -> Option<()> {
         let message = self.subscriber.recv_timeout(PARK).ok()?;
+        writer.wake_parked();
         accept(&mut self.lanes, &message, writer);
         Some(())
     }

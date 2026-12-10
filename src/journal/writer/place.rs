@@ -1,5 +1,5 @@
 use {
-    super::{Body, Held, LiveSegment, Placed, Slot, Writer},
+    super::{Body, HeadStore, Held, LiveSegment, Placed, Slot, Writer},
     crate::journal::{
         HEAD_BATCH,
         draft::{Draft, Home},
@@ -147,7 +147,10 @@ impl<M: Meta> Writer<M> {
             self.seal_open();
         }
         self.unpublished += 1;
-        if self.unpublished >= HEAD_BATCH || self.journal.any_parked() {
+        if self.unpublished >= HEAD_BATCH
+            || self.head_store == HeadStore::Due
+            || self.journal.any_parked()
+        {
             self.publish();
         }
     }

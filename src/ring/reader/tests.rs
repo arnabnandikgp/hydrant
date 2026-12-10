@@ -1026,4 +1026,65 @@ mod linux {
             .collect();
         assert_eq!(followed.versions, published);
     }
+
+    mod early_wake {
+        use {
+            super::*,
+            crate::{
+                journal::{Opened, Read, Watched, open_tiny},
+                ring::toy::TOY_SEGMENT,
+            },
+            std::{
+                sync::{
+                    Arc,
+                    atomic::{AtomicU64, Ordering::Relaxed},
+                },
+                task::{Context, Wake, Waker},
+            },
+        };
+
+        const POOL: usize = 8;
+
+        #[derive(Default)]
+        struct Counted(AtomicU64);
+
+        impl Wake for Counted {
+            fn wake(self: Arc<Self>) {
+                self.0.fetch_add(1, Relaxed);
+            }
+        }
+
+        #[test]
+        fn a_parked_reader_wakes_a_parked_port_before_it_commits_the_first_update_of_a_burst() {
+            let scratch = ScratchDir::new("early-wake");
+            let (_system, stream) = toy_stream(&scratch.path);
+            let mut reader = Reader::<Toy>::connect(&scratch.path).unwrap();
+            let Opened {
+                mut writer,
+                mut ports,
+                ..
+            } = open_tiny::<ToyMeta>(TOY_SEGMENT, POOL, 1);
+            let mut port = ports.remove(0);
+            let wakes = Arc::new(Counted::default());
+            let waker = Waker::from(Arc::clone(&wakes));
+            let mut cursor = port.start();
+            assert_eq!(
+                port.watch(&Context::from_waker(&waker), cursor),
+                Watched::Parked
+            );
+            let _published =
+                publish_from_a_thread(stream.try_lane().unwrap(), std::iter::once(PARKED_PAUSE));
+
+            let sealed = loop {
+                match reader.poll(&mut writer) {
+                    Step::Event(sealed) => break sealed,
+                    Step::Empty | Step::Partial => {}
+                    Step::Gap(..) | Step::End => panic!("the burst did not arrive"),
+                }
+            };
+            assert_eq!(wakes.0.load(Relaxed), 1);
+            writer.commit(sealed);
+            assert!(matches!(port.read(&mut cursor), Read::Record(_)));
+        }
+    }
 }

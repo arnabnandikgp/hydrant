@@ -241,3 +241,89 @@ fn ports_dropped_while_the_pump_publishes_and_closes_never_strand_the_rest() {
         }
     }
 }
+
+struct Burst {
+    writer: Writer<Tick>,
+    port: Port<Tick>,
+    wakes: Arc<Counted>,
+    waker: Waker,
+}
+
+impl Burst {
+    fn open() -> Self {
+        let Opened {
+            writer, mut ports, ..
+        } = open_tiny::<Tick>(SEGMENT, POOL_BASE + POOL_PER_PORT, 1);
+        let wakes = Arc::new(Counted(AtomicU64::new(0)));
+        Self {
+            writer,
+            port: ports.remove(0),
+            waker: Waker::from(Arc::clone(&wakes)),
+            wakes,
+        }
+    }
+
+    fn watch(&mut self) -> Watched {
+        let cursor = self.port.start();
+        self.port.watch(&Context::from_waker(&self.waker), cursor)
+    }
+
+    fn wakes(&self) -> u64 {
+        self.wakes.0.load(Relaxed)
+    }
+
+    fn sees_first_record(&mut self) -> bool {
+        let mut cursor = self.port.start();
+        matches!(self.port.read(&mut cursor), Read::Record(_))
+    }
+}
+
+#[test]
+fn a_parked_port_is_woken_before_the_first_record_of_a_burst_and_sees_it_before_the_sweep_ends() {
+    let mut burst = Burst::open();
+    assert_eq!(burst.watch(), Watched::Parked);
+
+    burst.writer.wake_parked();
+    assert_eq!(burst.wakes(), 1);
+    assert!(!burst.sees_first_record());
+
+    burst.writer.put(&[0], Tick, 1);
+    assert!(burst.sees_first_record());
+}
+
+#[test]
+fn a_port_that_parks_again_between_the_early_wake_and_the_commit_is_woken_by_the_commit() {
+    let mut burst = Burst::open();
+    assert_eq!(burst.watch(), Watched::Parked);
+    burst.writer.wake_parked();
+    assert_eq!(burst.watch(), Watched::Parked);
+
+    burst.writer.put(&[0], Tick, 1);
+    assert_eq!(burst.wakes(), 2);
+    assert!(burst.sees_first_record());
+}
+
+#[test]
+fn an_early_wake_with_no_port_parked_wakes_nothing_and_keeps_the_head_batched() {
+    let mut burst = Burst::open();
+    burst.writer.wake_parked();
+    burst.writer.put(&[0], Tick, 1);
+    assert_eq!(burst.wakes(), 0);
+    assert!(!burst.sees_first_record());
+
+    burst.writer.end_sweep(SweepStats::default());
+    assert!(burst.sees_first_record());
+}
+
+#[test]
+fn only_the_first_record_after_an_early_wake_is_published_at_once() {
+    let mut burst = Burst::open();
+    assert_eq!(burst.watch(), Watched::Parked);
+    burst.writer.wake_parked();
+    burst.writer.put(&[0], Tick, 1);
+    burst.writer.put(&[0], Tick, 2);
+
+    let mut cursor = burst.port.start();
+    assert!(matches!(burst.port.read(&mut cursor), Read::Record(_)));
+    assert!(matches!(burst.port.read(&mut cursor), Read::Idle));
+}
