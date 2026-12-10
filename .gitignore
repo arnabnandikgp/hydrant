@@ -1,5 +1,5 @@
 /target
-fuzz/target
-fuzz/artifacts
-fuzz/corpus
+tests/fuzz/target
+tests/fuzz/artifacts
+tests/fuzz/corpus
 .DS_Store

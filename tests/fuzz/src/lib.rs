@@ -1,6 +1,6 @@
 #![allow(dead_code)]
 
-#[path = "../../solana-hydrant/src"]
+#[path = "../../../solana-hydrant/src"]
 mod geyser {
     pub mod account;
     pub mod account_assembly;

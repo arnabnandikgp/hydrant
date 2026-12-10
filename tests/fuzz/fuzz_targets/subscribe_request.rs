@@ -36,7 +36,7 @@ fuzz_target!(|input: (u8, u8, u8, &[u8])| {
     assert!(subscription.slice.selected_len(&data) <= DATA);
     let sliced: usize = subscription
         .slice
-        .slice_bytes(&data)
+        .parts(&data)
         .map(|part| part.len())
         .sum();
     assert!(sliced <= DATA);
