@@ -15,15 +15,15 @@ The validator writes each update once into a shared-memory ring. The daemon read
 
 The validator spends **3.8x less time per update** with one client, 216 ns against 826 ns, and 2.4x less with 16.
 
-On a lighter load (about 800 updates a second, an earlier build), up to 1,000 readers, p50 / p99:
+On a lighter load (about 800 updates a second, an earlier build), up to 1,000 clients, p50 / p99:
 
-| Readers | geyser plugin | hydrant gRPC | hydrant RDMA (estimated) |
-|---|---|---|---|
-| 16 | 37 µs / 190 µs | **21 µs / 83 µs** | 7 µs / 25 µs |
-| 256 | 1.8 ms / 32 ms | **0.3 ms / 1.4 ms** | 0.1 ms / 0.4 ms |
-| 1,000 | 7.4 ms / 184 ms | **1.9 ms / 21 ms** | 0.6 ms / 6.4 ms |
+| Clients | geyser plugin | hydrant gRPC |
+|---|---|---|
+| 16 | 37 µs / 190 µs | **21 µs / 83 µs** |
+| 256 | 1.8 ms / 32 ms | **0.3 ms / 1.4 ms** |
+| 1,000 | 7.4 ms / 184 ms | **1.9 ms / 21 ms** |
 
-gRPC is measured at every row, and it serves 1,000 clients with 0.7 cores outside the validator against 2.2 cores inside it for the plugin. RDMA is measured with one reader, where it is faster than gRPC (12 µs against 19 µs). With many readers on other machines it is probably still the faster one, as long as each reader has a core on the validator's machine; those figures are estimates.
+gRPC serves 1,000 clients with 0.7 cores outside the validator, against 2.2 cores inside it for the plugin. RDMA is measured with one reader, where it is faster than gRPC: 12 µs against 19 µs.
 
 All figures are measured on one machine. Every figure and how it was measured: [docs/benchmarks.md](docs/benchmarks.md).
 
