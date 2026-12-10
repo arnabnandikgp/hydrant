@@ -1,4 +1,5 @@
 use {
+    super::ffi,
     crate::{
         ConnectError,
         landing::{CONTROL_BYTES, Key, Shape},
@@ -11,12 +12,12 @@ use {
 };
 
 const MAGIC: [u8; 8] = *b"HYDRRDMA";
-const VERSION: u32 = 5;
+const VERSION: u32 = 6;
 const HALF: usize = size_of::<u32>();
 const WORD: usize = size_of::<u64>();
 const GID: usize = size_of::<Ipv6Addr>();
 const PREAMBLE: usize = MAGIC.len() + HALF;
-const ENDPOINT: usize = 2 * HALF + GID;
+const ENDPOINT: usize = 3 * HALF + GID;
 const START: usize = HALF + WORD;
 const VERDICT: usize = HALF + WORD;
 const SHAPE: usize = 2 * WORD;
@@ -46,6 +47,7 @@ pub(super) struct Endpoint {
     pub(super) qpn: u32,
     pub(super) psn: u32,
     pub(super) gid: Ipv6Addr,
+    pub(super) mtu: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -246,6 +248,7 @@ impl Endpoint {
         frame.word(self.qpn);
         frame.word(self.psn);
         frame.0.extend_from_slice(&self.gid.octets());
+        frame.word(self.mtu);
     }
 }
 
@@ -290,7 +293,16 @@ impl<'f> Fields<'f> {
             qpn: self.word()?,
             psn: self.word()?,
             gid: Ipv6Addr::from(self.take::<GID>()?),
+            mtu: self.mtu()?,
         })
+    }
+
+    fn mtu(&mut self) -> io::Result<u32> {
+        let mtu = self.word()?;
+        match ffi::MTUS.contains(&mtu) {
+            true => Ok(mtu),
+            false => Err(malformed("an unknown path MTU")),
+        }
     }
 
     fn start(&mut self) -> io::Result<Start> {
@@ -342,12 +354,15 @@ mod tests {
     const RING_RKEY: u32 = 8;
     const SLOT: u64 = 42;
     const PAST_THE_LARGEST_RING: u64 = 1 << 62;
+    const MTU: u32 = 3;
+    const ILLEGAL_MTU: u32 = 6;
 
     fn endpoint() -> Endpoint {
         Endpoint {
             qpn: 1,
             psn: 2,
             gid: Ipv6Addr::LOCALHOST,
+            mtu: MTU,
         }
     }
 
@@ -379,15 +394,23 @@ mod tests {
         Offer::receive(&mut Cursor::new(wire))
     }
 
-    fn hello_round_trip(start: Start) -> io::Result<Start> {
+    fn hello_wire(endpoint: Endpoint, start: Start) -> Vec<u8> {
         let hello = Hello {
             schema: SLOT,
-            endpoint: endpoint(),
+            endpoint,
             start,
         };
         let mut wire = Vec::new();
-        hello.send(&mut wire)?;
-        Hello::decode(wire.as_slice().try_into().unwrap()).map(|hello| hello.start)
+        hello.send(&mut wire).unwrap();
+        wire
+    }
+
+    fn hello_decoded(wire: &[u8]) -> io::Result<Hello> {
+        Hello::decode(wire.try_into().unwrap())
+    }
+
+    fn hello_round_trip(start: Start) -> io::Result<Start> {
+        hello_decoded(&hello_wire(endpoint(), start)).map(|hello| hello.start)
     }
 
     #[test]
@@ -400,16 +423,39 @@ mod tests {
     }
 
     #[test]
+    fn a_hello_carries_its_path_mtu() {
+        let hello = hello_decoded(&hello_wire(endpoint(), Start::Head)).unwrap();
+
+        assert_eq!(hello.endpoint.mtu, MTU);
+    }
+
+    #[test]
+    fn a_hello_with_an_illegal_path_mtu_is_refused() {
+        for mtu in [0, ILLEGAL_MTU] {
+            let wire = hello_wire(Endpoint { mtu, ..endpoint() }, Start::Head);
+
+            let refused = hello_decoded(&wire);
+
+            assert_eq!(refused.err().unwrap().kind(), io::ErrorKind::InvalidData);
+        }
+    }
+
+    #[test]
     fn an_admitting_offer_carries_its_shape() {
         let offer = Offer::Admitted {
             endpoint: endpoint(),
             shape: shape(),
         };
 
-        let Offer::Admitted { shape: got, .. } = offer_round_trip(&offer).unwrap() else {
+        let Offer::Admitted {
+            shape: got,
+            endpoint,
+        } = offer_round_trip(&offer).unwrap()
+        else {
             panic!("an admission");
         };
         assert_eq!(got, shape());
+        assert_eq!(endpoint.mtu, MTU);
     }
 
     #[test]

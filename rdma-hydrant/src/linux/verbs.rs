@@ -405,6 +405,7 @@ impl QueuePair {
             qpn: unsafe { self.qp.as_ref() }.qp_num,
             psn: self.psn,
             gid: port.gid,
+            mtu: self.mtu,
         }
     }
 
@@ -463,7 +464,7 @@ impl QueuePair {
     fn ready_to_receive(&self, port: &Port, remote: &Endpoint) -> ffi::IbvQpAttr {
         ffi::IbvQpAttr {
             qp_state: ffi::QPS_RTR,
-            path_mtu: self.mtu,
+            path_mtu: self.mtu.min(remote.mtu),
             dest_qp_num: remote.qpn,
             rq_psn: remote.psn,
             max_dest_rd_atomic: READS_IN_FLIGHT,
