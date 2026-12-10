@@ -63,8 +63,7 @@ A first measurement was wrong: a test-harness helper ran once a second on any CP
 - Memory per client: about 81 KB in hydrant's daemon, against 408 KB in the validator for the plugin.
 - RDMA was not run on this load. The READMEs give estimates for readers on separate machines, each with its own exporter thread:
   - 16 readers, 7 µs / 25 µs: the shared ring measured 2.2 µs at the median and 14.2 µs at p99 on this load. RDMA measured 4.3 µs above the shared ring at the median on the heavier load; its own stage is taken as twice that at p99. This load has few large updates, which are what set the RDMA p99 on the heavier one.
-  - 256 readers, 0.4 ms / 1.8 ms: every exporter thread is a sleeping follower of the journal, and 256 sleeping followers measured a median of 425 to 436 µs (below), because every batch wakes every follower. The p99 takes the ratio of p99 to median that gRPC measured at 256 clients, 4.3, since the exporter does the same work per update: one copy and one send for each reader.
-  - 1,000 readers, 1.7 ms / 19 ms: the 256 median scaled by the number of followers to wake, and gRPC's ratio at 1,000 clients, 11. Nothing near this many readers has been run.
+  - 256 readers, 0.1 ms / 0.4 ms, and 1,000 readers, 0.6 ms / 6.4 ms: the gRPC figures at the same client count times the ratio the 16-reader estimate has to gRPC at 16 clients, 0.33 at the median and 0.30 at p99. This assumes RDMA keeps that advantage as readers are added, which needs every reader's exporter thread to stay awake on a core of its own. With exporter threads that sleep, 256 sleeping followers of the journal measured a median of 425 to 436 µs (below), because every batch wakes every follower. Nothing near this many readers has been run.
 
 ## What causes each figure
 

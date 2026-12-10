@@ -25,8 +25,8 @@ As clients are added, hydrant pulls further ahead of the plugin:
 | Clients | geyser plugin, p50 / p99 | hydrant gRPC, p50 / p99 | hydrant RDMA, p50 / p99 |
 |---|---|---|---|
 | 16 | 37 µs / 190 µs | **21 µs / 83 µs** | **7 µs / 25 µs** (estimated) |
-| 256 | 1.8 ms / 32 ms | **0.3 ms / 1.4 ms** | 0.4 ms / 1.8 ms (estimated) |
-| 1,000 | 7.4 ms / 184 ms | **1.9 ms / 21 ms** | 1.7 ms / 19 ms (estimated) |
+| 256 | 1.8 ms / 32 ms | **0.3 ms / 1.4 ms** | **0.1 ms / 0.4 ms** (estimated) |
+| 1,000 | 7.4 ms / 184 ms | **1.9 ms / 21 ms** | **0.6 ms / 6.4 ms** (estimated) |
 
 Serving 1,000 clients takes 0.7 cores outside the validator, against 2.2 cores inside it for the plugin. The RDMA figures are estimates for readers on separate machines; RDMA has been measured with one reader.
 
