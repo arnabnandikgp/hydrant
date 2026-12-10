@@ -2,6 +2,7 @@ use {
     super::{
         door::{Arrival, Begin, Newcomer, Ticket},
         push::{Lane, Push},
+        reaper::Closing,
     },
     crate::{
         Counters, Pace, Snapshot, Stop,
@@ -31,6 +32,7 @@ enum Door {
 
 struct Own<M: Plain> {
     ticket: Ticket,
+    reader: Reader,
     fanout: Forwarding<M>,
     turned: Turned,
 }
@@ -44,6 +46,7 @@ struct Shared<M: Plain> {
 pub(super) struct Serving<M: Plain> {
     arrivals: Receiver<Arrival<M>>,
     gone: Sender<Ticket>,
+    closing: Sender<Closing>,
     key: Key,
     stop: Stop,
     counters: Counters,
@@ -57,6 +60,7 @@ impl<M: Plain> Serving<M> {
     pub(super) fn new(
         arrivals: Receiver<Arrival<M>>,
         gone: Sender<Ticket>,
+        closing: Sender<Closing>,
         key: Key,
         stop: Stop,
         counters: Counters,
@@ -64,6 +68,7 @@ impl<M: Plain> Serving<M> {
         Self {
             arrivals,
             gone,
+            closing,
             key,
             stop,
             counters,
@@ -134,9 +139,10 @@ impl<M: Plain> Serving<M> {
             }
             Begin::Slot(follower) => {
                 let mut fanout = self.fanout(follower, shape)?;
-                fanout.adopt(lane)?;
+                let reader = fanout.adopt(lane)?;
                 self.own.push(Own {
                     ticket,
+                    reader,
                     fanout,
                     turned: Turned::Moved,
                 });
@@ -167,7 +173,7 @@ impl<M: Plain> Serving<M> {
     }
 
     fn fanout(&self, follower: Follower<M>, shape: Shape) -> io::Result<Forwarding<M>> {
-        let push = Push::new(shape.capacity(), self.gone.clone());
+        let push = Push::new(shape.capacity(), self.closing.clone());
         Fanout::new(follower, push, shape, self.key)
     }
 
@@ -183,9 +189,8 @@ impl<M: Plain> Serving<M> {
             }
             return;
         }
-        if let Some(at) = self.own.iter().position(|own| own.ticket == ticket) {
-            let own = self.own.swap_remove(at);
-            self.retired = self.retired.plus(own.fanout.tally());
+        if let Some(own) = self.own.iter_mut().find(|own| own.ticket == ticket) {
+            own.fanout.leave(own.reader);
         }
     }
 

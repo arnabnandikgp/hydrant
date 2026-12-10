@@ -79,8 +79,8 @@ impl<P> Cursor<P> {
         }
     }
 
-    pub(super) fn into_peer(self) -> P {
-        self.peer
+    pub(super) fn into_parts(self) -> (Reader, P, Option<u64>) {
+        (self.reader, self.peer, self.in_flight.oldest())
     }
 
     pub(super) fn retire(&mut self, writes: u32) {
@@ -103,18 +103,26 @@ impl<P> Cursor<P> {
             && stream.settled(self.sent)
     }
 
-    pub(super) fn holding<W: Wire<Peer = P>>(&mut self, floor: u64, wire: &W) -> Holding {
+    pub(super) fn holding<W: Wire<Peer = P>>(
+        &mut self,
+        floor: u64,
+        now: Instant,
+        wire: &W,
+    ) -> Holding {
+        if self.in_flight.is_empty() {
+            return Holding::Nothing;
+        }
+        let since = *self.holding_since.get_or_insert(now);
         if !self.writing_below(floor) {
             return Holding::Nothing;
         }
-        let since = *self.holding_since.get_or_insert_with(Instant::now);
-        match since.elapsed() < wire.grace(&self.peer) {
+        match now.saturating_duration_since(since) < wire.grace(&self.peer) {
             true => Holding::Back,
             false => Holding::Overdue,
         }
     }
 
-    fn writing_below(&self, floor: u64) -> bool {
+    pub(super) fn writing_below(&self, floor: u64) -> bool {
         self.in_flight.oldest().is_some_and(|oldest| oldest < floor)
     }
 

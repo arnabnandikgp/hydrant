@@ -16,7 +16,11 @@ use {
         wincode::{SchemaRead, SchemaWrite},
     },
     rig::{Got, Item, Landing, Rig, Sent, horizon_of, pattern, position_of},
-    std::{ops::Range, time::Duration},
+    std::{
+        ops::Range,
+        thread,
+        time::{Duration, Instant},
+    },
 };
 
 const SIZES: [usize; 6] = [0, 1, 200, 4096, 65_536, 3 << 20];
@@ -45,6 +49,9 @@ const AHEAD_SEQ: u64 = 5;
 const COALESCED: u64 = 6;
 const A_MINUTE: Duration = Duration::from_secs(60);
 const DEAD: usize = 1;
+const SHORT_GRACE: Duration = Duration::from_millis(20);
+const MANY_GONE: usize = 300;
+const DIES_AT: [u64; 3] = [0, 4, 8];
 
 fn small() -> Shape {
     let largest_frame = frame_bytes(event_body::<u64>(SMALL_PAYLOAD));
@@ -281,6 +288,86 @@ fn a_reader_whose_write_never_lands_holds_back_the_source_only_for_its_grace() {
     for got in alive {
         assert_eq!(got, events(0..FLOOD, |_| TINY));
     }
+}
+
+fn flood_with_dead(rig: &mut Rig, dead: &[usize], dies_at: &[u64]) -> Vec<Got<u64>> {
+    let mut survivor = Vec::new();
+    for meta in 0..FLOOD {
+        for (lane, _) in dead.iter().zip(dies_at).filter(|(_, at)| **at == meta) {
+            rig.set_landing(*lane, Landing::Halves);
+        }
+        rig.push(Item::event(meta, TINY));
+        rig.turn();
+        survivor.extend(rig.drain(0));
+    }
+    survivor
+}
+
+#[test]
+fn readers_reported_gone_together_free_the_source_on_the_next_turn_without_waiting_a_grace() {
+    let mut rig = Rig::new(small(), Landing::Whole, MANY_GONE + 1);
+    let gone: Vec<usize> = (1..=MANY_GONE).collect();
+    for lane in &gone {
+        rig.set_grace(*lane, A_MINUTE);
+    }
+    let mut survivor = flood_with_dead(&mut rig, &gone, &[0; MANY_GONE]);
+    let pulls = rig.pulls();
+    assert!(
+        rig.queued() > 0,
+        "the source waits for the readers that stopped"
+    );
+
+    for lane in &gone {
+        rig.leave(*lane);
+    }
+    rig.turn();
+    let resumed = rig.pulls();
+    survivor.extend(rig.settle(&[0]).remove(0));
+
+    assert!(resumed > pulls);
+    assert_eq!(survivor, events(0..FLOOD, |_| TINY));
+    assert!(gone.iter().all(|lane| rig.closed(*lane)));
+    assert_eq!((rig.served(), rig.tally().dropped), (1, 0));
+}
+
+#[test]
+fn a_closed_reader_keeps_the_staging_its_writes_read_until_the_wire_releases_it() {
+    let mut rig = Rig::new(small(), Landing::Whole, 2);
+    rig.set_grace(DEAD, A_MINUTE);
+    let mut survivor = flood_with_dead(&mut rig, &[DEAD], &[0]);
+    rig.hold_releases();
+
+    rig.leave(DEAD);
+    let pulls = rig.pulls();
+    survivor.extend(rig.settle(&[0]).remove(0));
+    let held = rig.pulls() == pulls;
+    rig.release_closed();
+    survivor.extend(rig.settle(&[0]).remove(0));
+
+    assert!(held, "the source waits until the closed reader is released");
+    assert_eq!(survivor, events(0..FLOOD, |_| TINY));
+    assert_eq!(rig.served(), 1);
+}
+
+#[test]
+fn readers_that_stop_acknowledging_at_different_points_are_cut_on_one_clock() {
+    let mut rig = Rig::new(small(), Landing::Whole, DIES_AT.len() + 1);
+    let dead: Vec<usize> = (1..=DIES_AT.len()).collect();
+    for lane in &dead {
+        rig.set_grace(*lane, SHORT_GRACE);
+    }
+    let mut survivor = flood_with_dead(&mut rig, &dead, &DIES_AT);
+    assert!(rig.queued() > 0, "the source waits within the grace");
+
+    thread::sleep(SHORT_GRACE);
+    let cutting = Instant::now();
+    survivor.extend(rig.settle(&[0]).remove(0));
+    let cut_within = cutting.elapsed();
+
+    assert_eq!(survivor, events(0..FLOOD, |_| TINY));
+    assert!(dead.iter().all(|lane| rig.closed(*lane)));
+    assert_eq!(rig.tally().dropped, DIES_AT.len() as u64);
+    assert!(cut_within < SHORT_GRACE, "{cut_within:?}");
 }
 
 #[test]

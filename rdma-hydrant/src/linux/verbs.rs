@@ -260,7 +260,7 @@ impl Region {
 
 impl Drop for Region {
     fn drop(&mut self) {
-        // SAFETY: the region was registered once, and the queue pair that sent from or into it was destroyed before
+        // SAFETY: the region was registered once; a queue pair still alive that names it only gets an access error once it is gone
         unsafe { ffi::ibv_dereg_mr(self.mr.as_ptr()) };
     }
 }
@@ -594,7 +594,7 @@ impl QueuePair {
         }
     }
 
-    fn fail(&self) -> io::Result<()> {
+    pub(super) fn fail(&self) -> io::Result<()> {
         let failed = ffi::IbvQpAttr {
             qp_state: ffi::QPS_ERR,
             ..Default::default()
@@ -636,7 +636,6 @@ impl QueuePair {
 
 impl Drop for QueuePair {
     fn drop(&mut self) {
-        let _ = self.fail();
         Self::destroy(self.qp);
         self.block.give(self.entries);
     }

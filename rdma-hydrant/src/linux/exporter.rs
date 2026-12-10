@@ -1,5 +1,5 @@
 use {
-    super::{door::Door, serving::Serving},
+    super::{door::Door, reaper::Reaper, serving::Serving},
     crate::{Counters, Pace, Stop, landing::Key},
     hydrant::journal::Plain,
     std::{
@@ -13,6 +13,7 @@ use {
 };
 
 const DOOR_THREAD: &str = "rdma-hydrant-door";
+const REAPER_THREAD: &str = "rdma-hydrant-reaper";
 
 pub struct Exporter<M: Plain> {
     listener: TcpListener,
@@ -51,6 +52,8 @@ impl<M: Plain> Exporter<M> {
         let key = Key::random();
         let (arrive, arrivals) = mpsc::channel();
         let (gone, heard) = mpsc::channel();
+        let (closing, closings) = mpsc::channel();
+        let reaper = Reaper::new(closings, gone.clone());
         let door = Door::<M>::new(
             self.listener,
             self.share,
@@ -62,10 +65,16 @@ impl<M: Plain> Exporter<M> {
         let door = thread::Builder::new()
             .name(DOOR_THREAD.to_owned())
             .spawn(move || door.run())?;
-        let served = Serving::new(arrivals, gone, key, self.stop, self.counters).run(pace);
+        let reaper = thread::Builder::new()
+            .name(REAPER_THREAD.to_owned())
+            .spawn(move || reaper.run())?;
+        let served = Serving::new(arrivals, gone, closing, key, self.stop, self.counters).run(pace);
+        let reaped = reaper
+            .join()
+            .map_err(|_| io::Error::other("the reaper thread panicked"));
         let opened = door
             .join()
             .unwrap_or_else(|_| Err(io::Error::other("the door thread panicked")));
-        served.and(opened)
+        served.and(reaped).and(opened)
     }
 }

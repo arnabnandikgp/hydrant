@@ -68,6 +68,7 @@ pub enum Completion {
     Written { reader: Reader, writes: u32 },
     Consumed { reader: Reader, consumed: u64 },
     Failed { reader: Reader },
+    Released { reader: Reader },
 }
 
 pub trait Wire {
@@ -108,8 +109,8 @@ pub trait Wire {
     /// How long a write to this reader may go unacknowledged before its path counts as dead.
     fn grace(&self, peer: &Self::Peer) -> Duration;
 
-    /// The fan-out no longer serves this reader; once this returns, nothing still posted to it reads the slab.
-    fn close(&mut self, peer: Self::Peer);
+    /// The fan-out no longer serves this reader; what was posted to it may read the slab until `poll` answers `Released` for it.
+    fn close(&mut self, reader: Reader, peer: Self::Peer);
 }
 
 pub trait Liveness {

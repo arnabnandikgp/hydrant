@@ -58,6 +58,12 @@ const STOP_WITHIN: Duration = Duration::from_secs(5);
 const SETTLE: Duration = Duration::from_millis(1);
 const PATIENCE: Duration = Duration::from_secs(30);
 const GONE_WITHIN: Duration = Duration::from_millis(250);
+const VANISHING_READERS: usize = 200;
+const STEADY_EVENTS: u64 = 4000;
+const STEADY_BYTES: usize = 4 << 10;
+const VANISH_AT: u64 = 1000;
+const ACK_TIMEOUT_UNIT: Duration = Duration::from_nanos(4096);
+const SMALLEST_ACK_TIMEOUT_EXPONENT: u32 = 10;
 const GO: [u8; 1] = [1];
 const SPIN: &str = "spin";
 const PARK: &str = "park";
@@ -70,6 +76,7 @@ const LAG: &str = "lag";
 const LATE: &str = "late";
 const COUNTED: &str = "counted";
 const STOPPED: &str = "stopped";
+const STEADY: &str = "steady";
 
 #[derive(Clone, Copy, Debug)]
 #[repr(C)]
@@ -323,6 +330,44 @@ fn the_counters_match_what_happened() {
 }
 
 #[test]
+#[ignore = "needs an RDMA device"]
+fn readers_that_vanish_together_hold_the_one_left_for_less_than_one_ack_timeout() {
+    let dir = scratch(STEADY);
+    let mut daemon = Spawned::daemon(&dir, STEADY);
+    let _same_box = Follower::<Id>::attach_when_serving(&dir, SCHEMA).unwrap();
+    let mut exporter = Spawned::exporter(&dir, SPIN);
+    let addr = exporter.listening();
+    let mut kept = Remote::<Id>::connect(addr).unwrap();
+    let vanishing: Vec<_> = (0..VANISHING_READERS)
+        .map(|_| Remote::<Id>::connect(addr).unwrap())
+        .collect();
+
+    daemon.go();
+    let (arrivals, vanished) = thread::scope(|scope| {
+        let vanished = scope.spawn(|| {
+            let followed = follow_on_threads(tracked(vanishing), VANISH_AT, steady_payload);
+            let vanished = Instant::now();
+            drop(followed);
+            vanished
+        });
+        let arrivals = arrivals(&mut kept, STEADY_EVENTS - 1);
+        (arrivals, vanished.join().unwrap())
+    });
+    let worst = arrivals
+        .windows(2)
+        .filter(|pair| pair[1].1 > vanished)
+        .map(|pair| pair[1].1 - pair[0].1)
+        .max()
+        .unwrap_or_default();
+
+    let ids: Vec<u64> = arrivals.iter().map(|(id, _)| *id).collect();
+    assert_eq!(ids, (0..STEADY_EVENTS).collect::<Vec<_>>());
+    let bound = PAUSE + ACK_TIMEOUT_UNIT * (1 << SMALLEST_ACK_TIMEOUT_EXPONENT);
+    assert!(worst < bound, "worst gap {worst:?}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 #[ignore = "spawned as the daemon of the end-to-end tests"]
 fn daemon() {
     let (Ok(dir), Ok(plan)) = (env::var(DIR), env::var(PLAN)) else {
@@ -343,6 +388,7 @@ fn daemon() {
         STALL => (STALL_EVENTS, stall_payload),
         FLEET => (FLEET_EVENTS, fleet_payload),
         LAG => (LAG_EVENTS, lag_payload),
+        STEADY => (STEADY_EVENTS, steady_payload),
         _ => (EVENTS, mixed_payload),
     };
     for first in (0..events).step_by(BURST as usize) {
@@ -525,6 +571,10 @@ fn fleet_payload(id: u64) -> Vec<u8> {
     pattern(id, FLEET_BYTES)
 }
 
+fn steady_payload(id: u64) -> Vec<u8> {
+    pattern(id, STEADY_BYTES)
+}
+
 fn lag_payload(id: u64) -> Vec<u8> {
     pattern(id, LAG_BYTES)
 }
@@ -601,6 +651,19 @@ fn follow_seeking_back(remote: &mut Remote<Id>, last: u64) -> (Vec<Row>, usize) 
         rows.push(Row { seq, meta, bytes });
     }
     (rows, laps)
+}
+
+fn arrivals(remote: &mut Remote<Id>, last: u64) -> Vec<(u64, Instant)> {
+    let started = Instant::now();
+    let mut arrivals = Vec::new();
+    while arrivals.last().is_none_or(|(id, _)| *id != last) && started.elapsed() < PATIENCE {
+        match remote.next() {
+            Next::Event(event) => arrivals.push((event.meta.0, Instant::now())),
+            Next::Idle => {}
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    arrivals
 }
 
 struct Tracked {

@@ -275,6 +275,19 @@ impl<M: Tagged> Rig<M> {
         self.wiring.borrow_mut().lanes[lane].choked = false;
     }
 
+    pub(super) fn leave(&mut self, lane: usize) {
+        let reader = self.wiring.borrow().lanes[lane].reader;
+        self.fanout.leave(reader.expect("an adopted reader"));
+    }
+
+    pub(super) fn hold_releases(&self) {
+        self.wiring.borrow_mut().releasing = false;
+    }
+
+    pub(super) fn release_closed(&self) {
+        self.wiring.borrow_mut().releasing = true;
+    }
+
     pub(super) fn set_grace(&self, lane: usize, grace: Duration) {
         self.wiring.borrow_mut().lanes[lane].grace = grace;
     }
@@ -576,9 +589,26 @@ struct Pending {
     serial: u64,
     at: u64,
     bytes: Bytes,
+    sent: Box<[u8]>,
 }
 
 impl Pending {
+    fn new(lane: usize, serial: u64, at: u64, bytes: Bytes) -> Self {
+        let mut pending = Self {
+            lane,
+            serial,
+            at,
+            bytes,
+            sent: Box::default(),
+        };
+        pending.sent = pending.bytes().into();
+        pending
+    }
+
+    fn intact(&self) -> bool {
+        self.bytes() == &*self.sent
+    }
+
     fn bytes(&self) -> &[u8] {
         match &self.bytes {
             // SAFETY: the fan-out keeps the staging a pending write names untouched until the write is counted complete
@@ -683,6 +713,8 @@ struct Wiring {
     pending: VecDeque<Pending>,
     serial: u64,
     held: bool,
+    closed: VecDeque<Reader>,
+    releasing: bool,
 }
 
 impl Wiring {
@@ -693,6 +725,8 @@ impl Wiring {
             pending: VecDeque::new(),
             serial: 0,
             held: false,
+            closed: VecDeque::new(),
+            releasing: true,
         }
     }
 
@@ -710,12 +744,7 @@ impl Wiring {
             serial,
             landed: true,
         });
-        let pending = Pending {
-            lane,
-            serial,
-            at,
-            bytes,
-        };
+        let pending = Pending::new(lane, serial, at, bytes);
         let whole = pending.bytes().len();
         let landed = match (queue.landing, lane_pending, op) {
             (_, _, Op::Read(_)) => return Posted::Sent,
@@ -734,6 +763,7 @@ impl Wiring {
     }
 
     fn apply(&mut self, pending: Pending) {
+        assert!(pending.intact(), "staging a write still reads is untouched");
         let lane = &mut self.lanes[pending.lane];
         lane.lands.put(pending.at, pending.bytes());
         let still = self
@@ -753,7 +783,25 @@ impl Wiring {
         if self.held {
             return None;
         }
-        self.lanes.iter_mut().find_map(Lane::completion)
+        self.lanes
+            .iter_mut()
+            .find_map(Lane::completion)
+            .or_else(|| self.released())
+    }
+
+    fn released(&mut self) -> Option<Completion> {
+        let reader = self.releasing.then(|| self.closed.pop_front())??;
+        let lane = self
+            .lanes
+            .iter()
+            .position(|lane| lane.reader == Some(reader))?;
+        assert!(
+            self.pending.iter().all(Pending::intact),
+            "staging a write still reads is untouched"
+        );
+        self.pending.retain(|pending| pending.lane != lane);
+        self.lanes[lane].flush();
+        Some(Completion::Released { reader })
     }
 }
 
@@ -775,9 +823,11 @@ impl Pending {
                 },
                 Bytes::Line(_) => Bytes::Line(whole[landed..].into()),
             },
+            sent: self.sent[landed..].into(),
         };
         let first = Self {
             bytes: Bytes::Line(whole[..landed].into()),
+            sent: self.sent[..landed].into(),
             ..self
         };
         (first, Some(rest))
@@ -849,16 +899,15 @@ impl Wire for TestWire {
         self.0.borrow().lanes[*lane].grace
     }
 
-    fn close(&mut self, lane: usize) {
+    fn close(&mut self, reader: Reader, lane: usize) {
         let mut wiring = self.0.borrow_mut();
-        wiring.lanes[lane].flush();
-        wiring.pending.retain(|pending| pending.lane != lane);
+        wiring.lanes[lane].closed = true;
+        wiring.closed.push_back(reader);
     }
 }
 
 impl Lane {
     fn flush(&mut self) {
-        self.closed = true;
         for queued in self.queued.iter_mut().filter(|queued| !queued.landed) {
             queued.op = Op::Flushed;
             queued.landed = true;

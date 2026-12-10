@@ -10,7 +10,13 @@ use {
         stream::Stream,
     },
     hydrant::journal::{Cause, Copied, Ended, Next, Parked, Plain, Source},
-    std::{io, marker::PhantomData, ops::Range, ptr, time::Duration},
+    std::{
+        io,
+        marker::PhantomData,
+        ops::Range,
+        ptr,
+        time::{Duration, Instant},
+    },
 };
 
 pub(super) const CHUNK: usize = 64 << 10;
@@ -77,14 +83,10 @@ impl<M: Plain, S: Source<M>, W: Wire> Fanout<M, S, W> {
     }
 
     pub fn adopt(&mut self, peer: W::Peer) -> io::Result<Reader> {
-        let slot = self
-            .readers
-            .iter()
-            .position(|slot| slot.cursor.is_none())
-            .unwrap_or_else(|| {
-                self.readers.push(Slot::default());
-                self.readers.len() - 1
-            });
+        let slot = self.readers.iter().position(Slot::free).unwrap_or_else(|| {
+            self.readers.push(Slot::default());
+            self.readers.len() - 1
+        });
         let reader = Reader {
             slot: slot as u32,
             generation: self.readers[slot].generation,
@@ -151,6 +153,7 @@ impl<M: Plain, S: Source<M>, W: Wire> Fanout<M, S, W> {
                         self.cut(reader.slot as usize);
                     }
                 }
+                Completion::Released { reader } => self.release(reader),
             }
         }
         Ok(())
@@ -189,12 +192,13 @@ impl<M: Plain, S: Source<M>, W: Wire> Fanout<M, S, W> {
         let Some(floor) = self.stream.shortfall(self.largest_frame) else {
             return false;
         };
+        if !self.readers.iter().any(|slot| slot.reading_below(floor)) {
+            return false;
+        }
+        let now = Instant::now();
         let mut withheld = false;
         for slot in 0..self.readers.len() {
-            let Some(cursor) = self.readers[slot].cursor.as_mut() else {
-                continue;
-            };
-            match cursor.holding(floor, &self.wire) {
+            match self.readers[slot].holding(floor, now, &self.wire) {
                 Holding::Nothing => {}
                 Holding::Back => withheld = true,
                 Holding::Overdue => self.cut(slot),
@@ -322,7 +326,8 @@ impl<M: Plain, S: Source<M>, W: Wire> Fanout<M, S, W> {
                 Pinned::Dead => self.cut(slot),
             }
         }
-        self.stream.reclaim(floor);
+        let fenced = self.readers.iter().filter_map(Slot::fenced_from);
+        self.stream.reclaim(fenced.fold(floor, u64::min));
     }
 
     fn offer(&mut self) -> Turned {
@@ -343,7 +348,9 @@ impl<M: Plain, S: Source<M>, W: Wire> Fanout<M, S, W> {
     }
 
     fn ended(&self) -> bool {
-        self.flow == Flow::Ended && self.cursors().all(|cursor| cursor.settled(&self.stream))
+        self.flow == Flow::Ended
+            && self.cursors().all(|cursor| cursor.settled(&self.stream))
+            && self.readers.iter().all(|slot| slot.fence.is_none())
     }
 
     fn cursor(&mut self, reader: Reader) -> Option<&mut Cursor<W::Peer>> {
@@ -366,8 +373,18 @@ impl<M: Plain, S: Source<M>, W: Wire> Fanout<M, S, W> {
         let slot = &mut self.readers[slot];
         if let Some(cursor) = slot.cursor.take() {
             self.attached -= 1;
+            let (reader, peer, reading_from) = cursor.into_parts();
+            slot.fence = Some(Fence { reading_from });
+            self.wire.wire.close(reader, peer);
+        }
+    }
+
+    fn release(&mut self, reader: Reader) {
+        let Some(slot) = self.readers.get_mut(reader.slot as usize) else {
+            return;
+        };
+        if slot.generation == reader.generation && slot.fence.take().is_some() {
             slot.generation = Reader::next_generation(slot.generation);
-            self.wire.wire.close(cursor.into_peer());
         }
     }
 }
@@ -384,6 +401,34 @@ impl Turned {
 struct Slot<P> {
     generation: u32,
     cursor: Option<Cursor<P>>,
+    fence: Option<Fence>,
+}
+
+impl<P> Slot<P> {
+    fn free(&self) -> bool {
+        self.cursor.is_none() && self.fence.is_none()
+    }
+
+    fn fenced_from(&self) -> Option<u64> {
+        self.fence.and_then(|fence| fence.reading_from)
+    }
+
+    fn reading_below(&self, floor: u64) -> bool {
+        match &self.cursor {
+            Some(cursor) => cursor.writing_below(floor),
+            None => self.fenced_from().is_some_and(|from| from < floor),
+        }
+    }
+
+    fn holding<W: Wire<Peer = P>>(&mut self, floor: u64, now: Instant, wire: &W) -> Holding {
+        if let Some(cursor) = self.cursor.as_mut() {
+            return cursor.holding(floor, now, wire);
+        }
+        match self.reading_below(floor) {
+            true => Holding::Back,
+            false => Holding::Nothing,
+        }
+    }
 }
 
 impl<P> Default for Slot<P> {
@@ -391,8 +436,14 @@ impl<P> Default for Slot<P> {
         Self {
             generation: 0,
             cursor: None,
+            fence: None,
         }
     }
+}
+
+#[derive(Clone, Copy)]
+struct Fence {
+    reading_from: Option<u64>,
 }
 
 struct Copying {
@@ -476,8 +527,8 @@ impl<W: Wire> Wire for Counted<W> {
         self.wire.grace(peer)
     }
 
-    fn close(&mut self, peer: W::Peer) {
-        self.wire.close(peer);
+    fn close(&mut self, reader: Reader, peer: W::Peer) {
+        self.wire.close(reader, peer);
     }
 }
 
