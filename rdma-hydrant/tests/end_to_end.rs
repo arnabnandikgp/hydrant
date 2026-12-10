@@ -62,6 +62,7 @@ const GO: [u8; 1] = [1];
 const SPIN: &str = "spin";
 const PARK: &str = "park";
 const MIXED: &str = "mixed";
+const TRUSTING: &str = "trusting";
 const STALL: &str = "stall";
 const SEEK: &str = "seek";
 const FLEET: &str = "fleet";
@@ -112,6 +113,28 @@ fn a_remote_reader_delivers_what_a_same_box_follower_does_and_sees_the_exporter_
     assert_eq!(delivered, expected);
     assert!(saw_gone);
     assert!(gone_after < GONE_WITHIN, "{gone_after:?}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[ignore = "needs an RDMA device"]
+fn a_trusting_reader_lends_the_same_events_a_copying_reader_copies() {
+    let dir = scratch(TRUSTING);
+    let mut daemon = Spawned::daemon(&dir, MIXED);
+    let _same_box = Follower::<Id>::attach_when_serving(&dir, SCHEMA).unwrap();
+    let mut exporter = Spawned::exporter(&dir, SPIN);
+    let addr = exporter.listening();
+    let mut copying = Remote::<Id>::connect(addr).unwrap();
+    // SAFETY: the exporter is this test's own, which never writes over bytes a reader has not consumed
+    let mut trusting = unsafe { Remote::<Id>::connect_trusting(addr) }.unwrap();
+
+    daemon.go();
+    let copied = follow(&mut copying, EVENTS - 1);
+    let lent = follow_lent(&mut trusting, EVENTS - 1);
+
+    assert_eq!(copied.len(), EVENTS as usize);
+    assert!(lent.iter().any(|row| row.bytes.len() == CHUNKED_BYTES));
+    assert_eq!(lent, copied);
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -514,7 +537,29 @@ fn from_slot(rows: &[Row]) -> Vec<&Row> {
     rows.iter().filter(|row| row.meta >= SLOT).collect()
 }
 
-fn follow(source: &mut impl Source<Id>, last: u64) -> Vec<Row> {
+fn follow<S: Source<Id>>(source: &mut S, last: u64) -> Vec<Row> {
+    follow_taking(source, last, copy_payload)
+}
+
+fn follow_lent<S: Source<Id>>(source: &mut S, last: u64) -> Vec<Row> {
+    follow_taking(source, last, lend_payload)
+}
+
+fn copy_payload<S: Source<Id>>(source: &mut S, len: usize) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    assert_eq!(source.copy_into(0..len, &mut bytes), Copied::Whole);
+    bytes
+}
+
+fn lend_payload<S: Source<Id>>(source: &mut S, len: usize) -> Vec<u8> {
+    source.lend(0..len).expect("a lent payload").to_vec()
+}
+
+fn follow_taking<S: Source<Id>>(
+    source: &mut S,
+    last: u64,
+    take: fn(&mut S, usize) -> Vec<u8>,
+) -> Vec<Row> {
     let started = Instant::now();
     let mut rows = Vec::new();
     while rows.last().is_none_or(|row: &Row| row.meta != last) && started.elapsed() < PATIENCE {
@@ -526,8 +571,7 @@ fn follow(source: &mut impl Source<Id>, last: u64) -> Vec<Row> {
             }
             other => panic!("unexpected {other:?}"),
         };
-        let mut bytes = Vec::new();
-        assert_eq!(source.copy_into(0..len, &mut bytes), Copied::Whole);
+        let bytes = take(source, len);
         rows.push(Row { seq, meta, bytes });
     }
     rows

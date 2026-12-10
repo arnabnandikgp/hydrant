@@ -74,6 +74,12 @@ impl Region {
         };
     }
 
+    pub(super) fn bytes(&self, at: usize, len: usize) -> &[u8] {
+        assert!(at + len <= self.capacity);
+        // SAFETY: the range is inside the ring and sealed, and the reader lends it only when its caller asserted the exporter never writes over bytes the reader has not consumed, which `next`, needing `&mut self`, is the first to release
+        unsafe { std::slice::from_raw_parts(self.ring_at().add(at).as_ptr(), len) }
+    }
+
     pub(super) fn copy_into(&self, at: usize, len: usize, out: &mut Vec<u8>) {
         assert!(at + len <= self.capacity);
         out.clear();

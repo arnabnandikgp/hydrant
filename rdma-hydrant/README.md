@@ -44,6 +44,8 @@ loop {
 
 `Message` is a `#[repr(C)]` `hydrant::Event` that is also `Plain`. `seek`, from `hydrant::journal::Source`, moves a `Remote` to a slot as it moves a same-machine follower. It opens a new connection at the slot and switches to it only once that connection is up. When the journal no longer holds the slot, or the new connection fails, `seek` returns `Incomplete` and the `Remote` reads on where it was, with no event skipped. `solana_hydrant::Receiver::over(Remote::connect(addr)?)` reads accounts the same way, and its `seek` works as on the same machine.
 
+The reader `connect` returns copies each payload out of its ring. `unsafe { Remote::connect_trusting(addr) }` lends the payload straight from the ring instead, with no copy. It is `unsafe` because the payload stays intact only while the exporter keeps its promise never to write over bytes the reader has not consumed.
+
 [`examples/rdma`](../examples/rdma) shares a stream of messages, exports it and prints it on another machine. Both example exporters park unless given `spin` after the address:
 
 ```
@@ -94,6 +96,7 @@ One write of a 4 KiB frame is visible to the reader 1.9 µs after it is posted. 
 - `park` on a remote reader spins for up to 20 ms instead of sleeping, because nothing wakes a reader when its ring is written, so a reader holds its core either way.
 - Anyone who can connect to the exporter's address can read the whole stream. There is no authentication and no encryption: use it on a trusted network.
 - The reader trusts the exporter it connects to: the exporter writes straight into the reader's memory, so a faulty exporter can corrupt what the reader is reading.
+- The default reader copies each payload out of its ring. `connect_trusting` lends it instead and is `unsafe` because it relies on the exporter.
 
 ## License
 

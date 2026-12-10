@@ -2,7 +2,7 @@ mod rig;
 
 use {
     super::{
-        Key, LINE, Shape, Turned,
+        Key, LINE, LandingReader, Liveness, Shape, Turned,
         fanout::CHUNK,
         frame::{
             ADVANCE_AT, BODY_AT, BODY_BITS, Header, Kind, NEXT_SEQ_AT, WORD, event_body,
@@ -12,11 +12,11 @@ use {
     },
     hydrant::{
         Event, Received, Subscriber,
-        journal::{Cause, Copied, Ended, Next, Parked, Source},
+        journal::{Cause, Copied, Ended, Next, Parked, Plain, Source},
         wincode::{SchemaRead, SchemaWrite},
     },
     rig::{Got, Item, Landing, Rig, Sent, horizon_of, pattern, position_of},
-    std::time::Duration,
+    std::{ops::Range, time::Duration},
 };
 
 const SIZES: [usize; 6] = [0, 1, 200, 4096, 65_536, 3 << 20];
@@ -781,11 +781,23 @@ impl Event for Tick {
 }
 
 // SAFETY: a repr(C) struct of one integer holds no pointer and is valid for every bit pattern
-unsafe impl hydrant::journal::Plain for Tick {}
+unsafe impl Plain for Tick {}
 
 #[test]
-fn a_subscriber_over_a_landing_reader_receives_what_was_forwarded() {
-    let mut rig = Rig::<Tick>::new(small(), Landing::Whole, 1);
+fn a_subscriber_over_a_copying_reader_receives_what_was_forwarded_from_its_own_buffer() {
+    let lent = receives_what_was_forwarded(Rig::new(small(), Landing::Whole, 1));
+
+    assert!(!lent);
+}
+
+#[test]
+fn a_subscriber_over_a_lending_reader_receives_what_was_forwarded_straight_from_the_ring() {
+    let lent = receives_what_was_forwarded(Rig::lending(small(), Landing::Whole, 1));
+
+    assert!(lent);
+}
+
+fn receives_what_was_forwarded(mut rig: Rig<Tick>) -> bool {
     rig.push(Item::Event {
         meta: Tick { id: 5 },
         len: TINY,
@@ -794,12 +806,14 @@ fn a_subscriber_over_a_landing_reader_receives_what_was_forwarded() {
     rig.push(Item::Gap(Cause::Reconnected, 6));
     rig.push(Item::Ended(Ended::SourceExhausted));
     rig.turn();
+    let ring = ring_of(rig.reader(0));
     let mut subscriber = Subscriber::<Tick, _>::over(rig.into_reader(0));
 
     let Received::Event { header, payload } = subscriber.next() else {
         panic!("an event");
     };
     assert_eq!((header, payload), (Tick { id: 5 }, &pattern(5, TINY)[..]));
+    let lent = ring.contains(&(payload.as_ptr() as usize));
     assert!(matches!(
         subscriber.next(),
         Received::Gap {
@@ -808,6 +822,38 @@ fn a_subscriber_over_a_landing_reader_receives_what_was_forwarded() {
         }
     ));
     assert!(matches!(subscriber.next(), Received::Ended));
+    lent
+}
+
+#[test]
+fn a_lending_reader_lends_the_frame_in_its_ring_unchanged_until_the_next_event() {
+    let mut rig = Rig::lending(small(), Landing::Whole, 1);
+    rig.push(Item::event(0, SMALL_PAYLOAD));
+    rig.turn();
+    let reader = rig.reader(0);
+    let ring = ring_of(reader);
+    assert!(matches!(reader.next(), Next::Event(_)));
+    let lent = reader.lend(0..SMALL_PAYLOAD).unwrap();
+    let at = lent.as_ptr() as usize;
+    assert_eq!(lent, pattern(0, SMALL_PAYLOAD));
+    assert!(ring.contains(&at));
+    assert_eq!(reader.lend(0..SMALL_PAYLOAD + 1), None);
+
+    for meta in 1..FLOOD {
+        rig.push(Item::event(meta, SMALL_PAYLOAD));
+        rig.turn();
+    }
+
+    let reader = rig.reader(0);
+    let lent = reader.lend(0..SMALL_PAYLOAD).unwrap();
+    assert_eq!(lent.as_ptr() as usize, at);
+    assert_eq!(lent, pattern(0, SMALL_PAYLOAD));
+    assert!(!matches!(reader.next(), Next::Idle));
+}
+
+fn ring_of<M: Plain>(reader: &LandingReader<M, impl Liveness>) -> Range<usize> {
+    let start = reader.ring_at().as_ptr() as usize;
+    start..start + reader.capacity()
 }
 
 struct Random(u64);

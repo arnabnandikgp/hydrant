@@ -7,7 +7,7 @@ use {
     },
     crate::{
         ConnectError,
-        landing::{CONTROL_BYTES, LandingReader, Liveness},
+        landing::{CONTROL_BYTES, LandingReader, Liveness, Payloads},
     },
     hydrant::journal::{Copied, Incomplete, Next, Parked, Schema, Source},
     std::{
@@ -31,10 +31,21 @@ pub struct Remote<M: Schema> {
 
 impl<M: Schema> Remote<M> {
     pub fn connect(addr: impl ToSocketAddrs) -> Result<Self, ConnectError> {
-        Ok(Self::start(addr, Start::Head)?)
+        Ok(Self::start(addr, Start::Head, Payloads::Copied)?)
     }
 
-    fn start(addr: impl ToSocketAddrs, start: Start) -> Result<Self, Unstarted> {
+    /// # Safety
+    ///
+    /// The exporter at `addr` must be trusted to honour flow control: never to write over bytes of the ring this reader has not consumed. A faulty or hostile exporter could otherwise change the bytes behind a lent payload.
+    pub unsafe fn connect_trusting(addr: impl ToSocketAddrs) -> Result<Self, ConnectError> {
+        Ok(Self::start(addr, Start::Head, Payloads::Lent)?)
+    }
+
+    fn start(
+        addr: impl ToSocketAddrs,
+        start: Start,
+        payloads: Payloads,
+    ) -> Result<Self, Unstarted> {
         let mut stream = socket::dial(addr, HANDSHAKE_DEADLINE)?;
         let addr = stream.peer_addr()?;
         let port = Port::carrying(stream.local_addr()?.ip())?;
@@ -56,7 +67,7 @@ impl<M: Schema> Remote<M> {
             } => (endpoint, shape, key),
             Offer::Refused(refusal) => return Err(refusal.into()),
         };
-        let reader = LandingReader::new(shape, key, Peer(stream.try_clone()?))?;
+        let reader = LandingReader::new(shape, key, Peer(stream.try_clone()?), payloads)?;
         let control = domain.register(reader.control_at(), CONTROL_BYTES, Access::Control)?;
         let ring = domain.register(reader.ring_at(), reader.capacity(), Access::Ring)?;
         let timeout = AckTimeout::after(stream.round_trip()?);
@@ -91,12 +102,16 @@ impl<M: Schema> Source<M> for Remote<M> {
         self.reader.copy_into(range, out)
     }
 
+    fn lend(&self, range: Range<usize>) -> Option<&[u8]> {
+        self.reader.lend(range)
+    }
+
     fn park(&mut self) -> Parked {
         self.reader.park()
     }
 
     fn seek(&mut self, slot: u64) -> Result<(), Incomplete> {
-        *self = Self::start(self.addr, Start::Slot(slot))?;
+        *self = Self::start(self.addr, Start::Slot(slot), self.reader.payloads())?;
         Ok(())
     }
 }

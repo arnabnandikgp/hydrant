@@ -1,6 +1,7 @@
 use {
     super::super::{
-        Completion, Fanout, Key, LINE, LandingReader, Posted, Reader, Shape, Tally, Turned, Wire,
+        Completion, Fanout, Key, LINE, LandingReader, Payloads, Posted, Reader, Shape, Tally,
+        Turned, Wire,
         frame::{ADVANCE_AT, HEADER_AT, Header, Kind, SEAL_AT, WORD},
     },
     hydrant::journal::{Cause, Copied, Ended, Followed, Incomplete, Next, Parked, Plain, Source},
@@ -136,6 +137,7 @@ pub(super) struct Rig<M: Tagged = u64> {
     pub(super) key: Key,
     shape: Shape,
     liveness: Alive,
+    payloads: Payloads,
     readers: Vec<LandingReader<M, Alive>>,
     finished: Vec<bool>,
     fanout: Fanout<M, Script<M>, TestWire>,
@@ -146,14 +148,24 @@ pub(super) struct Rig<M: Tagged = u64> {
 
 impl<M: Tagged> Rig<M> {
     pub(super) fn new(shape: Shape, landing: Landing, readers: usize) -> Self {
-        Self::with_liveness(shape, landing, readers, || false)
+        Self::with_liveness(shape, landing, readers, || false, Payloads::Copied)
+    }
+
+    pub(super) fn lending(shape: Shape, landing: Landing, readers: usize) -> Self {
+        Self::with_liveness(shape, landing, readers, || false, Payloads::Lent)
     }
 
     pub(super) fn new_gone(shape: Shape) -> Self {
-        Self::with_liveness(shape, Landing::Whole, 1, || true)
+        Self::with_liveness(shape, Landing::Whole, 1, || true, Payloads::Copied)
     }
 
-    fn with_liveness(shape: Shape, landing: Landing, readers: usize, liveness: Alive) -> Self {
+    fn with_liveness(
+        shape: Shape,
+        landing: Landing,
+        readers: usize,
+        liveness: Alive,
+        payloads: Payloads,
+    ) -> Self {
         let key = Key::random();
         let queue = Queue::default();
         let counts = Rc::new(Counts::default());
@@ -169,6 +181,7 @@ impl<M: Tagged> Rig<M> {
             key,
             shape,
             liveness,
+            payloads,
             readers: Vec::new(),
             finished: Vec::new(),
             fanout: Fanout::new(script, wire, shape, key).unwrap(),
@@ -183,7 +196,8 @@ impl<M: Tagged> Rig<M> {
     }
 
     pub(super) fn join(&mut self) -> usize {
-        let reader = LandingReader::new(self.shape, self.key, self.liveness).unwrap();
+        let reader =
+            LandingReader::new(self.shape, self.key, self.liveness, self.payloads).unwrap();
         let lane = self.readers.len();
         let lands = Lands {
             ring: reader.ring_at(),

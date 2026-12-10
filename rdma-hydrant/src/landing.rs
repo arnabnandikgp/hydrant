@@ -21,7 +21,7 @@ pub use {
     fanout::{Fanout, Tally, Turned},
     frame::{CONTROL_BYTES, LINE},
     key::Key,
-    reader::LandingReader,
+    reader::{LandingReader, Payloads},
     shape::Shape,
 };
 

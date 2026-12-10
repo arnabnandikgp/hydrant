@@ -46,6 +46,13 @@ impl<M: Schema> Remote<M> {
     pub fn connect(_addr: impl ToSocketAddrs) -> Result<Self, ConnectError> {
         Err(ConnectError::Io(unsupported()))
     }
+
+    /// # Safety
+    ///
+    /// The exporter at `addr` must be trusted to honour flow control: never to write over bytes of the ring this reader has not consumed. A faulty or hostile exporter could otherwise change the bytes behind a lent payload.
+    pub unsafe fn connect_trusting(_addr: impl ToSocketAddrs) -> Result<Self, ConnectError> {
+        Err(ConnectError::Io(unsupported()))
+    }
 }
 
 impl<M: Schema> Source<M> for Remote<M> {

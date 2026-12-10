@@ -15,8 +15,15 @@ use {
 pub(super) const EMPTY_POLLS_PER_LIVENESS_CHECK: u32 = 1 << 16;
 pub(super) const STEPS_PER_NEXT: usize = 64;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Payloads {
+    Copied,
+    Lent,
+}
+
 pub struct LandingReader<M: Plain, L: Liveness> {
     region: Region,
+    payloads: Payloads,
     key: Key,
     largest_frame: usize,
     seq: u64,
@@ -29,9 +36,10 @@ pub struct LandingReader<M: Plain, L: Liveness> {
 }
 
 impl<M: Plain, L: Liveness> LandingReader<M, L> {
-    pub fn new(shape: Shape, key: Key, liveness: L) -> io::Result<Self> {
+    pub fn new(shape: Shape, key: Key, liveness: L, payloads: Payloads) -> io::Result<Self> {
         Ok(Self {
             region: Region::zeroed(shape.capacity())?,
+            payloads,
             key,
             largest_frame: shape.largest_frame(),
             seq: 0,
@@ -54,6 +62,10 @@ impl<M: Plain, L: Liveness> LandingReader<M, L> {
 
     pub fn capacity(&self) -> usize {
         self.region.capacity()
+    }
+
+    pub fn payloads(&self) -> Payloads {
+        self.payloads
     }
 
     pub fn close(&mut self) {
@@ -276,6 +288,13 @@ impl<M: Plain, L: Liveness> Source<M> for LandingReader<M, L> {
                 Copied::Whole
             }
             None => Copied::Refused,
+        }
+    }
+
+    fn lend(&self, range: Range<usize>) -> Option<&[u8]> {
+        match self.payloads {
+            Payloads::Copied => None,
+            Payloads::Lent => Some(self.region.bytes(self.reach(&range)?, range.len())),
         }
     }
 
