@@ -35,7 +35,7 @@ fn not_yet(error: &ConnectError) -> bool {
     match error {
         ConnectError::NotServing => true,
         ConnectError::Io(error) => error.kind() == ErrorKind::ConnectionRefused,
-        ConnectError::Mismatch(_) | ConnectError::Full => false,
+        ConnectError::Mismatch(_) => false,
     }
 }
 

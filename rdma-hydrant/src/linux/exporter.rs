@@ -26,7 +26,6 @@ const SPIN_BEFORE_PARK: Duration = Duration::from_micros(12);
 const ROUNDS_PER_TENDING: u32 = 1 << 16;
 const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(5);
 const PROBED_BYTE: usize = 1;
-const READERS_MAX: usize = 64;
 
 pub struct Exporter<M: Plain> {
     listener: TcpListener,
@@ -60,16 +59,7 @@ impl<M: Plain> Exporter<M> {
             let accepted = self.listener.accept();
             self.reap();
             if let Ok((stream, _)) = accepted {
-                self.welcome(stream, pace);
-            }
-        }
-    }
-
-    fn welcome(&mut self, stream: TcpStream, pace: Pace) {
-        match self.served.len() < READERS_MAX {
-            true => self.spawn(stream, pace),
-            false => {
-                let _ = Greeting::new(stream).and_then(Greeting::turn_away);
+                self.spawn(stream, pace);
             }
         }
     }
@@ -149,11 +139,6 @@ impl Greeting {
             }
         }
         Ok(frame)
-    }
-
-    fn turn_away(mut self) -> io::Result<()> {
-        self.receive::<{ Hello::FRAME }>()?;
-        self.send(&Offer::Refused(Refusal::Full))
     }
 
     fn send(&mut self, offer: &Offer) -> io::Result<()> {

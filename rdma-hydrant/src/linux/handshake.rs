@@ -29,7 +29,6 @@ const NOT_SERVING: u32 = 1;
 const MISMATCH: u32 = 2;
 const INCOMPLETE: u32 = 3;
 const FAILED: u32 = 4;
-const FULL: u32 = 5;
 const NO_DETAIL: u64 = 0;
 const NO_FLOOR: u64 = 0;
 const REASONS: [Why; 8] = [
@@ -67,7 +66,6 @@ pub(super) enum Refusal {
     Mismatch(Why),
     Incomplete(Incomplete),
     Failed,
-    Full,
 }
 
 pub(super) enum Offer {
@@ -160,7 +158,6 @@ impl Refusal {
                 (INCOMPLETE, incomplete.complete_from.unwrap_or(NO_FLOOR))
             }
             Self::Failed => (FAILED, NO_DETAIL),
-            Self::Full => (FULL, NO_DETAIL),
         }
     }
 
@@ -176,7 +173,6 @@ impl Refusal {
                 complete_from: Some(detail).filter(|floor| *floor != NO_FLOOR),
             })),
             FAILED => Ok(Self::Failed),
-            FULL => Ok(Self::Full),
             _ => Err(malformed("an unknown verdict")),
         }
     }
@@ -206,7 +202,6 @@ impl From<Refusal> for ConnectError {
             Refusal::Incomplete(_) | Refusal::Failed => {
                 Self::Io(io::Error::other("the exporter could not attach"))
             }
-            Refusal::Full => Self::Full,
         }
     }
 }
@@ -429,7 +424,6 @@ mod tests {
                 complete_from: None,
             }),
             Refusal::Failed,
-            Refusal::Full,
         ];
         for refusal in refusals {
             let Offer::Refused(got) =
@@ -505,7 +499,6 @@ mod tests {
                 complete_from: incomplete.complete_from,
             }),
             Refusal::Failed => Refusal::Failed,
-            Refusal::Full => Refusal::Full,
         }
     }
 }

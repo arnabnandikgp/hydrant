@@ -7,7 +7,6 @@ use {
 pub enum ConnectError {
     NotServing,
     Mismatch(Why),
-    Full,
     Io(io::Error),
 }
 
@@ -21,7 +20,6 @@ impl fmt::Display for ConnectError {
                     "the exported journal is not one this reader can read: {why}"
                 )
             }
-            Self::Full => out.write_str("the exporter already serves as many readers as it can"),
             Self::Io(error) => write!(out, "the exporter cannot be followed: {error}"),
         }
     }
