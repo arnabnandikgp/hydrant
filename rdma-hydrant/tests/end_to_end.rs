@@ -2,17 +2,17 @@
 
 use {
     hydrant::journal::{
-        Copied, Follower, Incomplete, JournalConfig, Next, Opened, Plain, Schema, Source,
+        Copied, Ended, Follower, Incomplete, JournalConfig, Next, Opened, Plain, Schema, Source,
         SweepStats, open,
     },
-    rdma_hydrant::{Exporter, Pace, Remote},
+    rdma_hydrant::{Counters, Exporter, Pace, Remote, Snapshot, Stop},
     std::{
-        env, fs,
+        env, fs, io,
         io::{BufRead, BufReader, Read, Write},
-        net::SocketAddr,
+        net::{Ipv4Addr, SocketAddr},
         path::{Path, PathBuf},
         process::{self, Child, ChildStdout, Command, Stdio},
-        thread,
+        thread::{self, JoinHandle},
         time::{Duration, Instant},
     },
 };
@@ -24,6 +24,7 @@ const DAEMON_TEST: &str = "daemon";
 const EXPORTER_TEST: &str = "exporter";
 const LISTENING: &str = "exporter listening on ";
 const LOOPBACK: &str = "127.0.0.1:0";
+const WILDCARD: &str = "0.0.0.0:0";
 const SCHEMA: u64 = 0x5EED;
 const BUDGET: usize = 16 << 20;
 const LARGEST_UPDATE: usize = 4 << 20;
@@ -44,6 +45,17 @@ const STALL_LARGEST_UPDATE: usize = 64 << 10;
 const STALL_EVENTS: u64 = 400;
 const STALL_BYTES: usize = 32 << 10;
 const STALL_FOR: Duration = Duration::from_millis(300);
+const FLEET_EVENTS: u64 = 2000;
+const FLEET_BYTES: usize = 1024;
+const FLEET_READERS: usize = 16;
+const READER_THREADS: usize = 4;
+const LAG_EVENTS: u64 = 800;
+const LAG_BYTES: usize = 8 << 10;
+const LATE_AFTER: u64 = FLEET_EVENTS / 4;
+const COUNTED_READERS: usize = 2;
+const STOPPED_READERS: usize = 3;
+const STOP_WITHIN: Duration = Duration::from_secs(5);
+const SETTLE: Duration = Duration::from_millis(1);
 const PATIENCE: Duration = Duration::from_secs(30);
 const GONE_WITHIN: Duration = Duration::from_millis(250);
 const GO: [u8; 1] = [1];
@@ -52,6 +64,11 @@ const PARK: &str = "park";
 const MIXED: &str = "mixed";
 const STALL: &str = "stall";
 const SEEK: &str = "seek";
+const FLEET: &str = "fleet";
+const LAG: &str = "lag";
+const LATE: &str = "late";
+const COUNTED: &str = "counted";
+const STOPPED: &str = "stopped";
 
 #[derive(Clone, Copy, Debug)]
 #[repr(C)]
@@ -129,7 +146,7 @@ fn a_remote_reader_refused_a_slot_reads_on_where_it_was_and_seeks_to_a_held_one(
 
 #[test]
 #[ignore = "needs an RDMA device"]
-fn a_remote_reader_that_stalls_then_resumes_loses_nothing() {
+fn a_remote_reader_that_stalls_is_lapped_and_seeks_back_losing_nothing() {
     let dir = scratch(STALL);
     let mut daemon = Spawned::daemon(&dir, STALL);
     let _same_box = Follower::<Id>::attach_when_serving(&dir, SCHEMA).unwrap();
@@ -138,7 +155,9 @@ fn a_remote_reader_that_stalls_then_resumes_loses_nothing() {
 
     daemon.go();
     thread::sleep(STALL_FOR);
-    let delivered = follow(&mut remote, STALL_EVENTS - 1);
+    let (delivered, laps) = follow_seeking_back(&mut remote, STALL_EVENTS - 1);
+
+    assert!(laps > 0);
 
     let expected: Vec<_> = (0..STALL_EVENTS)
         .map(|id| (id, stall_payload(id)))
@@ -152,14 +171,143 @@ fn a_remote_reader_that_stalls_then_resumes_loses_nothing() {
 }
 
 #[test]
+#[ignore = "needs an RDMA device"]
+fn sixteen_readers_on_one_exporter_receive_the_same_events_in_order_and_none_lost() {
+    let dir = scratch(FLEET);
+    let mut daemon = Spawned::daemon(&dir, FLEET);
+    let _same_box = Follower::<Id>::attach_when_serving(&dir, SCHEMA).unwrap();
+    let mut exporter = Serving::start(&dir, Pace::Parking);
+    let remotes = exporter.connect(FLEET_READERS);
+
+    daemon.go();
+    let tracked = follow_on_threads(tracked(remotes), FLEET_EVENTS - 1, fleet_payload);
+    let snapshot = exporter.snapshot_when(|snapshot| snapshot.events == FLEET_EVENTS);
+    exporter.stop().unwrap();
+
+    let all: Vec<u64> = (0..FLEET_EVENTS).collect();
+    for reader in &tracked {
+        assert_eq!(reader.ids, all);
+        assert!(reader.intact);
+        assert_eq!(reader.laps, 0);
+    }
+    assert_eq!(snapshot.readers, FLEET_READERS as u64);
+    assert_eq!(snapshot.events, FLEET_EVENTS);
+    assert_eq!((snapshot.lapped, snapshot.dropped), (0, 0));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[ignore = "needs an RDMA device"]
+fn a_reader_that_stops_consuming_is_lapped_and_the_others_are_neither_delayed_nor_dropped() {
+    let dir = scratch(LAG);
+    let mut daemon = Spawned::daemon(&dir, LAG);
+    let _same_box = Follower::<Id>::attach_when_serving(&dir, SCHEMA).unwrap();
+    let mut exporter = Serving::start(&dir, Pace::Spinning);
+    let mut remotes = exporter.connect(2);
+    let mut slow = remotes.pop().unwrap();
+
+    daemon.go();
+    let fast = follow_on_threads(tracked(remotes), LAG_EVENTS - 1, lag_payload);
+    let (slow_ids, resumed_at) = drain_through_a_lap(&mut slow, LAG_EVENTS - 1);
+    let snapshot = exporter.snapshot_when(|snapshot| snapshot.lapped > 0);
+
+    assert_eq!(fast[0].ids, (0..LAG_EVENTS).collect::<Vec<_>>());
+    assert!(fast[0].intact);
+    assert_eq!(fast[0].laps, 0);
+    let (resume, first_after) = resumed_at.expect("the stalled reader is told it was lapped");
+    assert_eq!(first_after, resume);
+    assert!(slow_ids.windows(2).all(|pair| pair[0] < pair[1]));
+    assert_eq!(slow_ids.last(), Some(&(LAG_EVENTS - 1)));
+    assert!(snapshot.lapped >= 1);
+    assert_eq!(snapshot.dropped, 0);
+    assert_eq!(snapshot.readers, 2);
+    exporter.stop().unwrap();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[ignore = "needs an RDMA device"]
+fn a_reader_that_connects_mid_stream_starts_at_the_head() {
+    let dir = scratch(LATE);
+    let mut daemon = Spawned::daemon(&dir, FLEET);
+    let _same_box = Follower::<Id>::attach_when_serving(&dir, SCHEMA).unwrap();
+    let mut exporter = Serving::start(&dir, Pace::Parking);
+    let mut early = tracked(exporter.connect(1));
+
+    daemon.go();
+    round_robin(&mut early, LATE_AFTER, fleet_payload);
+    early.extend(tracked(exporter.connect(1)));
+    let followed = follow_on_threads(early, FLEET_EVENTS - 1, fleet_payload);
+
+    let (early, late) = (&followed[0], &followed[1]);
+    let first = late.ids[0];
+    assert!(first > LATE_AFTER, "the late reader started at {first}");
+    assert_eq!(late.ids, (first..FLEET_EVENTS).collect::<Vec<_>>());
+    assert!(late.intact && early.intact);
+    assert_eq!(early.ids, (0..FLEET_EVENTS).collect::<Vec<_>>());
+    exporter.stop().unwrap();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[ignore = "needs an RDMA device"]
+fn a_stopped_exporter_returns_and_every_reader_sees_the_end() {
+    let dir = scratch(STOPPED);
+    let mut daemon = Spawned::daemon(&dir, FLEET);
+    let _same_box = Follower::<Id>::attach_when_serving(&dir, SCHEMA).unwrap();
+    let mut exporter = Serving::start(&dir, Pace::Parking);
+    let remotes = exporter.connect(STOPPED_READERS);
+
+    daemon.go();
+    let mut tracked = follow_on_threads(tracked(remotes), FLEET_EVENTS - 1, fleet_payload);
+    let stopped = Instant::now();
+    exporter.stop().unwrap();
+    let returned_after = stopped.elapsed();
+
+    assert!(returned_after < STOP_WITHIN, "{returned_after:?}");
+    for reader in &mut tracked {
+        assert_eq!(reader.ids.len() as u64, FLEET_EVENTS);
+        assert_eq!(finish(&mut reader.remote), Finished::Ended(Ended::Shutdown));
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[ignore = "needs an RDMA device"]
+fn the_counters_match_what_happened() {
+    let dir = scratch(COUNTED);
+    let mut daemon = Spawned::daemon(&dir, FLEET);
+    let _same_box = Follower::<Id>::attach_when_serving(&dir, SCHEMA).unwrap();
+    let mut exporter = Serving::start(&dir, Pace::Parking);
+    let remotes = exporter.connect(COUNTED_READERS);
+    let attached = exporter.snapshot_when(|snapshot| snapshot.readers == COUNTED_READERS as u64);
+
+    daemon.go();
+    let mut tracked = follow_on_threads(tracked(remotes), FLEET_EVENTS - 1, fleet_payload);
+    let followed = exporter.snapshot_when(|snapshot| snapshot.events == FLEET_EVENTS);
+    drop(tracked.pop());
+    let left = exporter.snapshot_when(|snapshot| snapshot.readers == 1);
+
+    let payloads = FLEET_EVENTS * FLEET_BYTES as u64;
+    assert_eq!(attached.readers, COUNTED_READERS as u64);
+    assert_eq!(followed.events, FLEET_EVENTS);
+    assert!(followed.bytes >= COUNTED_READERS as u64 * payloads);
+    assert_eq!((followed.lapped, followed.dropped), (0, 0));
+    assert_eq!(left.readers, 1);
+    assert_eq!(left.dropped, 0);
+    exporter.stop().unwrap();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 #[ignore = "spawned as the daemon of the end-to-end tests"]
 fn daemon() {
     let (Ok(dir), Ok(plan)) = (env::var(DIR), env::var(PLAN)) else {
         return;
     };
     let (budget, largest_update) = match plan.as_str() {
-        STALL => (STALL_BUDGET, STALL_LARGEST_UPDATE),
-        _ => (BUDGET, LARGEST_UPDATE),
+        MIXED => (BUDGET, LARGEST_UPDATE),
+        _ => (STALL_BUDGET, STALL_LARGEST_UPDATE),
     };
     let config = JournalConfig {
         budget,
@@ -170,6 +318,8 @@ fn daemon() {
     stdin.read_exact(&mut [0; GO.len()]).unwrap();
     let (events, payload): (u64, fn(u64) -> Vec<u8>) = match plan.as_str() {
         STALL => (STALL_EVENTS, stall_payload),
+        FLEET => (FLEET_EVENTS, fleet_payload),
+        LAG => (LAG_EVENTS, lag_payload),
         _ => (EVENTS, mixed_payload),
     };
     for first in (0..events).step_by(BURST as usize) {
@@ -193,6 +343,66 @@ fn exporter() {
     println!("{LISTENING}{}", exporter.local_addr().unwrap());
     std::io::stdout().flush().unwrap();
     exporter.serve(pace).unwrap();
+}
+
+struct Serving {
+    addr: SocketAddr,
+    stop: Stop,
+    counters: Counters,
+    serving: Option<JoinHandle<io::Result<()>>>,
+}
+
+impl Serving {
+    fn start(dir: &Path, pace: Pace) -> Self {
+        let exporter = Exporter::<Id>::bind(dir, WILDCARD).unwrap();
+        let port = exporter.local_addr().unwrap().port();
+        let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+        let (stop, counters) = (exporter.stopper(), exporter.counters());
+        let serving = thread::spawn(move || exporter.serve(pace));
+        Self {
+            addr,
+            stop,
+            counters,
+            serving: Some(serving),
+        }
+    }
+
+    fn connect(&self, readers: usize) -> Vec<Remote<Id>> {
+        (0..readers)
+            .map(|_| Remote::<Id>::connect(self.addr).unwrap())
+            .collect()
+    }
+
+    fn snapshot(&self) -> Snapshot {
+        self.counters.snapshot()
+    }
+
+    fn snapshot_when(&self, reached: impl Fn(&Snapshot) -> bool) -> Snapshot {
+        let started = Instant::now();
+        let mut snapshot = self.snapshot();
+        while !reached(&snapshot) && started.elapsed() < PATIENCE {
+            thread::sleep(SETTLE);
+            snapshot = self.snapshot();
+        }
+        snapshot
+    }
+
+    fn stop(&mut self) -> io::Result<()> {
+        self.stop.stop();
+        let serving = self.serving.take().expect("serving once");
+        let started = Instant::now();
+        while !serving.is_finished() && started.elapsed() < STOP_WITHIN {
+            thread::sleep(SETTLE);
+        }
+        assert!(serving.is_finished(), "serve returns once stopped");
+        serving.join().unwrap()
+    }
+}
+
+impl Drop for Serving {
+    fn drop(&mut self) {
+        self.stop.stop();
+    }
 }
 
 struct Spawned {
@@ -288,6 +498,14 @@ fn stall_payload(id: u64) -> Vec<u8> {
     pattern(id, STALL_BYTES)
 }
 
+fn fleet_payload(id: u64) -> Vec<u8> {
+    pattern(id, FLEET_BYTES)
+}
+
+fn lag_payload(id: u64) -> Vec<u8> {
+    pattern(id, LAG_BYTES)
+}
+
 fn pattern(id: u64, len: usize) -> Vec<u8> {
     (0..len).map(|at| (id as usize * 31 + at) as u8).collect()
 }
@@ -313,6 +531,141 @@ fn follow(source: &mut impl Source<Id>, last: u64) -> Vec<Row> {
         rows.push(Row { seq, meta, bytes });
     }
     rows
+}
+
+fn follow_seeking_back(remote: &mut Remote<Id>, last: u64) -> (Vec<Row>, usize) {
+    let started = Instant::now();
+    let (mut rows, mut laps) = (Vec::new(), 0);
+    while rows.last().is_none_or(|row: &Row| row.meta != last) && started.elapsed() < PATIENCE {
+        let (seq, meta, len) = match remote.next() {
+            Next::Event(event) => (event.seq, event.meta.0, event.len),
+            Next::Idle => {
+                remote.park();
+                continue;
+            }
+            Next::Lapped { resume } => {
+                let wanted = rows.last().map_or(0, |row: &Row| row.meta + 1);
+                assert!(resume >= wanted, "resume {resume} behind {wanted}");
+                laps += 1;
+                remote.seek(wanted).unwrap();
+                continue;
+            }
+            other => panic!("unexpected {other:?}"),
+        };
+        let mut bytes = Vec::new();
+        assert_eq!(remote.copy_into(0..len, &mut bytes), Copied::Whole);
+        rows.push(Row { seq, meta, bytes });
+    }
+    (rows, laps)
+}
+
+struct Tracked {
+    remote: Remote<Id>,
+    ids: Vec<u64>,
+    intact: bool,
+    laps: usize,
+    copied: Vec<u8>,
+}
+
+impl Tracked {
+    fn new(remote: Remote<Id>) -> Self {
+        Self {
+            remote,
+            ids: Vec::new(),
+            intact: true,
+            laps: 0,
+            copied: Vec::new(),
+        }
+    }
+
+    fn done(&self, last: u64) -> bool {
+        self.ids.last() == Some(&last)
+    }
+
+    fn step(&mut self, payload: fn(u64) -> Vec<u8>) {
+        let (id, len) = match self.remote.next() {
+            Next::Event(event) => (event.meta.0, event.len),
+            Next::Idle => return,
+            Next::Lapped { .. } => {
+                self.laps += 1;
+                return;
+            }
+            other => panic!("unexpected {other:?}"),
+        };
+        let copied = self.remote.copy_into(0..len, &mut self.copied);
+        self.intact &= copied == Copied::Whole && self.copied == payload(id);
+        self.ids.push(id);
+    }
+}
+
+fn tracked(remotes: Vec<Remote<Id>>) -> Vec<Tracked> {
+    remotes.into_iter().map(Tracked::new).collect()
+}
+
+fn follow_on_threads(
+    mut tracked: Vec<Tracked>,
+    last: u64,
+    payload: fn(u64) -> Vec<u8>,
+) -> Vec<Tracked> {
+    let share = tracked.len().div_ceil(READER_THREADS);
+    thread::scope(|scope| {
+        for group in tracked.chunks_mut(share) {
+            scope.spawn(move || round_robin(group, last, payload));
+        }
+    });
+    tracked
+}
+
+fn round_robin(group: &mut [Tracked], last: u64, payload: fn(u64) -> Vec<u8>) {
+    let started = Instant::now();
+    while !group.iter().all(|reader| reader.done(last)) && started.elapsed() < PATIENCE {
+        for reader in group.iter_mut().filter(|reader| !reader.done(last)) {
+            reader.step(payload);
+        }
+    }
+}
+
+fn drain_through_a_lap(remote: &mut Remote<Id>, last: u64) -> (Vec<u64>, Option<(u64, u64)>) {
+    let started = Instant::now();
+    let (mut ids, mut lapped, mut resumed_at) = (Vec::new(), None, None);
+    while ids.last() != Some(&last) && started.elapsed() < PATIENCE {
+        let id = match remote.next() {
+            Next::Event(event) => event.meta.0,
+            Next::Idle => continue,
+            Next::Lapped { resume } => {
+                lapped = Some(resume);
+                continue;
+            }
+            other => panic!("unexpected {other:?}"),
+        };
+        if let Some(resume) = lapped.take() {
+            resumed_at.get_or_insert((resume, id));
+        }
+        ids.push(id);
+    }
+    (ids, resumed_at)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Finished {
+    Ended(Ended),
+    Gone,
+    Waiting,
+}
+
+fn finish(source: &mut impl Source<Id>) -> Finished {
+    let started = Instant::now();
+    while started.elapsed() < PATIENCE {
+        match source.next() {
+            Next::Ended(ended) => return Finished::Ended(ended),
+            Next::Gone => return Finished::Gone,
+            Next::Idle => {
+                source.park();
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    Finished::Waiting
 }
 
 fn gone(source: &mut impl Source<Id>) -> bool {
