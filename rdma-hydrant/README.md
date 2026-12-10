@@ -7,7 +7,7 @@ rdma-hydrant lets a reader on another machine follow a shared hydrant journal. A
 - An exporter runs next to the process that shares the journal. It needs no change to that process.
 - A remote reader is a `hydrant::Subscriber` over a `Remote`, with the same calls as a same-machine subscriber.
 - A reader can start from a slot the journal still holds.
-- A slow reader holds its exporter back instead of losing events; the journal laps the exporter as it would lap a slow local follower.
+- One exporter serves any number of readers from one thread and one copy of each event. A slow reader is lapped and told where it resumes; it never holds the others back.
 - A reader learns that the exporter or the serving process has gone.
 
 ## Requirements
@@ -26,7 +26,7 @@ let _pumped = Pumped::shared::<Message>(Path::new("/tmp/events"), Path::new("/tm
 Exporter::<Message>::bind(Path::new("/tmp/share"), "192.168.1.5:9100")?.serve(Pace::Spinning)?;
 ```
 
-`Pace::Spinning` keeps a core busy for the lowest latency. `Pace::Parking` spins for 12 µs after the last event, then sleeps until the journal moves. Receive it on another machine:
+`Pace::Spinning` keeps a core busy for the lowest latency. `Pace::Parking` spins for 12 µs after the last event, then sleeps until the journal moves. Take `stopper()` and `counters()` before `serve` to stop the exporter from another thread and to read how many readers, events, bytes, laps and drops it has seen. Receive it on another machine:
 
 ```rust
 use {hydrant::{Received, Subscriber}, rdma_hydrant::Remote};
@@ -61,13 +61,17 @@ cargo run --release -p solana-hydrant --example rdma -- receive 192.168.1.5:9100
 
 ## How it works
 
-Each reader connects over TCP. The exporter attaches a follower to the shared journal for it, and the reader allocates a ring sized for the largest event the journal can carry and registers it with its NIC. From then on the exporter copies events from its follower into a staging buffer, frames them, and writes them into the reader's ring with RDMA writes: each frame goes out as soon as it is staged, and a large frame goes out in pieces while it is still being copied. Each frame carries a seal at both ends, derived from a key the reader chose, so the reader delivers a frame only once all of it has landed.
+Each reader connects over TCP. The reader allocates a ring sized for the largest event the journal can carry and registers it with its NIC. A door thread runs every handshake and watches every reader's connection, and hands each new reader to one serving thread.
 
-The reader keeps its consumed count at the start of the ring's memory. The exporter reads that count with an RDMA read only when its own count says the ring may be full, so a reader that keeps up costs it nothing.
+The serving thread follows the journal once. It copies each event once into one staging buffer, frames it, and seals it at both ends with the exporter's key and one global sequence, so every reader receives the same bytes. For each reader it then posts one RDMA write per batch from that staging buffer into the reader's ring, and a jump or a lap is one inline write of a single line. The reader delivers a frame only once both seals match, and trusts nothing it reads before that.
 
-The TCP connection stays open for liveness: the reader treats its close as the exporter's end, and the exporter drops a reader whose connection closed.
+The reader keeps its consumed count at the start of the ring's memory. The exporter reads it with an RDMA read only when its own count says the ring may be full, so a reader that keeps up costs it nothing. A reader that falls a whole ring behind is lapped: it is skipped while it catches up, then told it was lapped and the journal position of the first event it receives next, and from there it follows the stream again. A reader that wants every event can `seek` back to where it was. The exporter never waits for a slow reader. It waits only for the NIC to finish a write it already posted before it reuses the staging that write reads.
 
-[`benches/latency`](benches/latency) measures the time from a publish to the end of the payload copy, same box and over RDMA.
+All queue pairs share one completion queue that grows in blocks as readers arrive, and the consumed counts land in one array that also grows in blocks. Nothing else is kept per reader, and there is no cap on how many readers one exporter serves.
+
+The TCP connection stays open for liveness: the reader treats its close as the exporter's end, and the exporter drops a reader whose connection closed. A stopped exporter sends every reader the end before it returns.
+
+[`benches/latency`](benches/latency) measures the time from a publish to the end of the payload copy, same box and over RDMA, and `follow-many` attaches many readers to one exporter on a few threads.
 
 ## Performance
 
@@ -84,8 +88,9 @@ One write of a 4 KiB frame is visible to the reader 1.9 µs after it is posted. 
 
 ## What to know
 
-- The listen address must be a concrete local address of the RDMA interface, not `0.0.0.0`. The exporter finds the NIC from it.
-- Each reader gets its own exporter thread, which owns the reader's queue pair, follower and two staging buffers.
+- The listen address can be a concrete address of the RDMA interface or `0.0.0.0` and `::`. The exporter finds the NIC from the local address of each connection.
+- One serving thread serves every reader, whatever their number. A reader that starts from a slot gets its own follower and staging buffer on that same thread for as long as it stays connected, so starting from a slot costs more than starting at the head.
+- A slow reader is lapped instead of slowing the others, so a reader can miss events. `Next::Lapped` says where it resumes.
 - `park` on a remote reader spins for up to 20 ms instead of sleeping, because nothing wakes a reader when its ring is written, so a reader holds its core either way.
 - Anyone who can connect to the exporter's address can read the whole stream. There is no authentication and no encryption: use it on a trusted network.
 - The reader trusts the exporter it connects to: the exporter writes straight into the reader's memory, so a faulty exporter can corrupt what the reader is reading.
