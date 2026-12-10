@@ -85,7 +85,7 @@ One write of a 4 KiB frame is visible to the reader 1.9 µs after it is posted. 
 ## What to know
 
 - The listen address must be a concrete local address of the RDMA interface, not `0.0.0.0`. The exporter finds the NIC from it.
-- Each reader gets its own exporter thread, which owns the reader's queue pair, follower and two staging buffers. An exporter serves up to 64 readers and refuses the next with `ConnectError::Full`.
+- Each reader gets its own exporter thread, which owns the reader's queue pair, follower and two staging buffers.
 - `park` on a remote reader spins for up to 20 ms instead of sleeping, because nothing wakes a reader when its ring is written, so a reader holds its core either way.
 - Anyone who can connect to the exporter's address can read the whole stream. There is no authentication and no encryption: use it on a trusted network.
 - The reader trusts the exporter it connects to: the exporter writes straight into the reader's memory, so a faulty exporter can corrupt what the reader is reading.
