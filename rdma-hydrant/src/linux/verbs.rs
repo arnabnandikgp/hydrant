@@ -8,10 +8,11 @@ use {
     std::{
         ffi::{CStr, c_int},
         io,
-        ops::{Deref, DerefMut},
+        ops::{Deref, DerefMut, RangeInclusive},
         ptr::{self, NonNull},
         slice,
         sync::Arc,
+        time::Duration,
     },
 };
 
@@ -25,7 +26,9 @@ const GLOBAL: u8 = 1;
 const HOP_LIMIT: u8 = 64;
 const READS_IN_FLIGHT: u8 = 1;
 const MIN_RNR_TIMER: u8 = 12;
-const ACK_TIMEOUT: u8 = 14;
+const ACK_TIMEOUT_UNIT: Duration = Duration::from_nanos(4096);
+const ROUND_TRIPS_PER_ACK_TIMEOUT: u32 = 16;
+const ACK_TIMEOUT_EXPONENTS: RangeInclusive<u8> = 10..=14;
 const RETRIES: u8 = 7;
 const PSN_MASK: u32 = (1 << 24) - 1;
 
@@ -76,6 +79,20 @@ impl Op {
             Self::Write => ffi::WR_RDMA_WRITE,
             Self::Read => ffi::WR_RDMA_READ,
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct AckTimeout(u8);
+
+impl AckTimeout {
+    pub(super) fn after(round_trip: Duration) -> Self {
+        let wanted = round_trip.saturating_mul(ROUND_TRIPS_PER_ACK_TIMEOUT);
+        let exponent = ACK_TIMEOUT_EXPONENTS
+            .clone()
+            .find(|exponent| ACK_TIMEOUT_UNIT * (1 << exponent) >= wanted)
+            .unwrap_or(*ACK_TIMEOUT_EXPONENTS.end());
+        Self(exponent)
     }
 }
 
@@ -409,10 +426,16 @@ impl QueuePair {
         }
     }
 
-    pub(super) fn connect(&self, port: &Port, remote: &Endpoint, admits: Admits) -> io::Result<()> {
+    pub(super) fn connect(
+        &self,
+        port: &Port,
+        remote: &Endpoint,
+        admits: Admits,
+        timeout: AckTimeout,
+    ) -> io::Result<()> {
         self.modify(Self::initialised(port, admits), Self::INIT_MASK)?;
         self.modify(self.ready_to_receive(port, remote), Self::RTR_MASK)?;
-        self.modify(self.ready_to_send(), Self::RTS_MASK)
+        self.modify(self.ready_to_send(timeout), Self::RTS_MASK)
     }
 
     pub(super) fn post(&self, transfer: &Transfer) -> io::Result<()> {
@@ -484,10 +507,10 @@ impl QueuePair {
         }
     }
 
-    fn ready_to_send(&self) -> ffi::IbvQpAttr {
+    fn ready_to_send(&self, timeout: AckTimeout) -> ffi::IbvQpAttr {
         ffi::IbvQpAttr {
             qp_state: ffi::QPS_RTS,
-            timeout: ACK_TIMEOUT,
+            timeout: timeout.0,
             retry_cnt: RETRIES,
             rnr_retry: RETRIES,
             sq_psn: self.psn,
@@ -526,5 +549,22 @@ impl Drop for QueuePair {
     fn drop(&mut self) {
         // SAFETY: the queue pair was created once; destroying it stops the NIC from touching the memory its requests named
         unsafe { ffi::ibv_destroy_qp(self.qp.as_ptr()) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LOOPBACK: Duration = Duration::from_micros(30);
+    const ACROSS_A_RACK: Duration = Duration::from_millis(1);
+    const ACROSS_A_CONTINENT: Duration = Duration::from_millis(40);
+
+    #[test]
+    fn the_ack_timeout_is_the_smallest_exponent_covering_sixteen_round_trips() {
+        assert_eq!(AckTimeout::after(Duration::ZERO), AckTimeout(10));
+        assert_eq!(AckTimeout::after(LOOPBACK), AckTimeout(10));
+        assert_eq!(AckTimeout::after(ACROSS_A_RACK), AckTimeout(12));
+        assert_eq!(AckTimeout::after(ACROSS_A_CONTINENT), AckTimeout(14));
     }
 }

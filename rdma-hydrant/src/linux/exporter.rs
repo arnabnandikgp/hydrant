@@ -4,7 +4,7 @@ use {
         port::Port,
         push::Push,
         socket::Watched,
-        verbs::{Admits, Domain, QueuePair},
+        verbs::{AckTimeout, Admits, Domain, QueuePair},
     },
     crate::{
         Pace,
@@ -91,13 +91,13 @@ struct Link {
 }
 
 impl Link {
-    fn admit<M: Plain>(&self, hello: &Hello) -> Result<Admitted<M>, Refusal> {
+    fn admit<M: Plain>(&self, hello: &Hello, timeout: AckTimeout) -> Result<Admitted<M>, Refusal> {
         let mut follower = Follower::<M>::attach(&self.share, hello.schema)?;
         if let Start::Slot(slot) = hello.start {
             follower.seek(slot).map_err(Refusal::Incomplete)?;
         }
         let pair = QueuePair::create(&self.domain)?;
-        pair.connect(&self.port, &hello.endpoint, Admits::Nothing)?;
+        pair.connect(&self.port, &hello.endpoint, Admits::Nothing, timeout)?;
         Ok(Admitted {
             shape: Shape::offered::<M>(follower.largest_payload()),
             follower,
@@ -174,7 +174,8 @@ impl<M: Plain> Connection<M> {
     fn admit(stream: TcpStream, link: &Link) -> io::Result<Self> {
         let mut greeting = Greeting::new(stream)?;
         let hello = Hello::decode(&greeting.receive()?)?;
-        let admitted = match link.admit::<M>(&hello) {
+        let timeout = AckTimeout::after(greeting.stream.round_trip()?);
+        let admitted = match link.admit::<M>(&hello, timeout) {
             Ok(admitted) => admitted,
             Err(refusal) => {
                 greeting.send(&Offer::Refused(refusal))?;

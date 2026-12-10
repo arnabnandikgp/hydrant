@@ -2,8 +2,8 @@ use {
     super::{
         handshake::{HANDSHAKE_DEADLINE, Hello, Landing, Offer, Refusal, Start},
         port::Port,
-        socket,
-        verbs::{Access, Admits, Domain, QueuePair, Region},
+        socket::{self, Watched},
+        verbs::{Access, AckTimeout, Admits, Domain, QueuePair, Region},
     },
     crate::{
         ConnectError,
@@ -67,7 +67,8 @@ impl<M: Schema> Remote<M> {
         let reader = LandingReader::new(shape, key, Peer(stream.try_clone()?))?;
         let control = domain.register(reader.control_at(), CONTROL_BYTES, Access::Control)?;
         let ring = domain.register(reader.ring_at(), reader.capacity(), Access::Ring)?;
-        pair.connect(&port, &endpoint, Admits::WritesAndReads)?;
+        let timeout = AckTimeout::after(stream.round_trip()?);
+        pair.connect(&port, &endpoint, Admits::WritesAndReads, timeout)?;
         Landing {
             control_at: reader.control_at().as_ptr() as u64,
             control_rkey: control.rkey(),
