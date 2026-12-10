@@ -1,12 +1,17 @@
 mod event;
 mod publish;
 mod receive;
-mod serve;
 
 use {
     clap::Parser,
-    rdma_hydrant::Pace,
-    std::{error::Error, net::SocketAddr, path::PathBuf},
+    event::Message,
+    hydrant::Pumped,
+    rdma_hydrant::{Exporter, Pace},
+    std::{
+        error::Error,
+        net::SocketAddr,
+        path::{Path, PathBuf},
+    },
 };
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -52,8 +57,19 @@ impl Command {
                 share,
                 listen,
                 pace,
-            } => serve::serve(&events, &share, listen, pace),
+            } => serve(&events, &share, listen, pace),
             Self::Receive { server } => receive::receive(server),
         }
     }
+}
+
+fn serve(
+    events: &Path,
+    share: &Path,
+    listen: SocketAddr,
+    pace: Pace,
+) -> Result<(), Box<dyn Error>> {
+    let _pumped = Pumped::shared::<Message>(events, share)?;
+    Exporter::<Message>::bind(share, listen)?.serve(pace)?;
+    Ok(())
 }
