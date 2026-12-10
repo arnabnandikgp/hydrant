@@ -10,6 +10,7 @@ use {
 };
 
 const FIRST_SEQ: u64 = 1;
+const WARMED_PER_CALL: u64 = 8 * LINE as u64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Mark {
@@ -73,6 +74,7 @@ pub(super) struct Stream<B> {
     seq: u64,
     entry: Mark,
     horizon: u64,
+    warmed: u64,
 }
 
 impl<B: DerefMut<Target = [u8]>> Stream<B> {
@@ -92,6 +94,7 @@ impl<B: DerefMut<Target = [u8]>> Stream<B> {
                 seq: FIRST_SEQ,
             },
             horizon: 0,
+            warmed: 0,
         }
     }
 
@@ -221,6 +224,9 @@ impl<B: DerefMut<Target = [u8]>> Stream<B> {
     }
 
     pub(super) fn run(&self, sent: u64, room: Room) -> Run {
+        if sent >= self.ready {
+            return Run::Idle;
+        }
         let from = self.frames.partition_point(|frame| frame.end() <= sent);
         let Some(first) = self.frames.get(from) else {
             return Run::Idle;
@@ -272,6 +278,15 @@ impl<B: DerefMut<Target = [u8]>> Stream<B> {
         self.ready == self.head && sent >= self.head
     }
 
+    pub(super) fn warm(&mut self, ahead: usize) {
+        let from = self.warmed.max(self.head.next_multiple_of(LINE as u64));
+        let to = (self.head + ahead as u64).min(from + WARMED_PER_CALL);
+        for at in (from..to).step_by(LINE) {
+            prefetch_for_write(&self.slab[self.offset(at)]);
+        }
+        self.warmed = self.warmed.max(to);
+    }
+
     pub(super) fn slab_range(&self, range: Range<u64>) -> Range<usize> {
         let start = self.offset(range.start);
         start..start + (range.end - range.start) as usize
@@ -311,3 +326,14 @@ impl<B: DerefMut<Target = [u8]>> Stream<B> {
         *self.frames.back().expect("a staged frame")
     }
 }
+
+#[cfg(target_arch = "x86_64")]
+fn prefetch_for_write(byte: &u8) {
+    // SAFETY: a prefetch reads nothing into the program and never faults or writes
+    unsafe {
+        std::arch::asm!("prefetchw [{}]", in(reg) std::ptr::from_ref(byte), options(nostack, preserves_flags, readonly));
+    }
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+fn prefetch_for_write(_byte: &u8) {}

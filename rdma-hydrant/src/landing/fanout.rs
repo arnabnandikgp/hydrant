@@ -124,9 +124,13 @@ impl<M: Plain, S: Source<M>, W: Wire> Fanout<M, S, W> {
         self.collect()?;
         let pulled = self.pull();
         let offered = self.offer();
+        let turned = pulled.or(offered);
+        if turned == Turned::Idle {
+            self.stream.warm(self.batch);
+        }
         Ok(match self.ended() {
             true => Turned::Ended,
-            false => pulled.or(offered),
+            false => turned,
         })
     }
 
