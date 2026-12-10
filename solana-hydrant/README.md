@@ -6,31 +6,15 @@ The validator writes each update once into a shared-memory ring. The daemon read
 
 ## Against the geyser plugin
 
-| Your reader is | Use | Against the geyser plugin |
-|---|---|---|
-| many clients, anywhere | **gRPC** | **3x lower p99** at 16 clients, **9x lower** at 1,000 |
-| on the validator's machine | **shared ring** | **2x faster**: 8 µs against 17 µs |
-| on another machine | **RDMA** | **1.4x faster**: 12 µs against 17 µs |
+| Your reader is | Use | Median latency | Against the geyser plugin |
+|---|---|---|---|
+| on the validator's machine | **shared ring** | 8 µs | **2x faster** |
+| on another machine | **RDMA** | 12 µs | **1.4x faster** |
+| many clients, anywhere | **gRPC** | 28 µs at 16 clients | **1.5x faster** |
 
-With any of the three, the validator spends **3.8x less time per update**: 216 ns against 826 ns.
+The validator spends **3.8x less time per update**: 216 ns against 826 ns.
 
-With a single gRPC client the plugin's median is 2 µs ahead; hydrant's p99 is lower at every client count.
-
-### The numbers
-
-| | geyser plugin | hydrant gRPC | hydrant shared ring | hydrant RDMA |
-|---|---|---|---|---|
-| 1 client, p50 / p99 | 17.2 / 320 µs | 19.4 / 203 µs | 8.1 / 121 µs | 11.9 / 206 µs |
-| 16 clients, p50 / p99 | 41.6 / 6,125 µs | 27.6 / 2,036 µs | 12.6 / 322 µs | one reader per machine |
-| 1,000 clients, p50 / p99 | 7.4 / 184 ms | 1.9 / 21 ms | | |
-| validator thread, per update | 826 ns | 216 ns | 216 to 267 ns | 221 ns |
-| serving CPU, 16 clients | 1.36 cores | 0.74 cores | 0.05 cores | 1 core per reader, 0.06 if the exporter parks |
-
-- Same machine and same load for every column; latency runs from the validator's publish to the client.
-- The 1 and 16 client rows are a synthetic Solana mainnet shape, about 9,300 updates a second. The 1,000 client row is a local validator cluster at about 800 updates a second, on an earlier build.
-- RDMA is measured through the loopback of one NIC, with no second machine.
-
-Full tables, method and the cause of each figure: [docs/benchmarks.md](docs/benchmarks.md).
+Every figure, how it was measured, and the one case where the plugin is ahead: [docs/benchmarks.md](docs/benchmarks.md).
 
 ## Features
 

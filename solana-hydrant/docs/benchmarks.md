@@ -28,6 +28,24 @@
 
 A first measurement was wrong: a test-harness helper ran once a second on any CPU and held sleeping threads' CPUs for one scheduler slice, adding about 2.4 ms to hydrant's p99.9 at one client (2,343 µs for gRPC, 2,487 µs for a sleeping reader). The plugin's harness never had that helper, and the rows above confine the helpers to CPUs no measured thread uses.
 
+## A reader on another machine: RDMA
+
+- One session on 2026-12-10, one run of 330 s per row, same load and probes as above.
+- Measured through the internal loopback of one RDMA NIC (ConnectX-4 Lx, RoCE v2): both ends are on the same machine, so the figures contain the NIC and both processes but no cable, no switch and no second machine.
+- One reader. RDMA serves one reader per remote machine; several readers on one machine share the NIC and each other's large updates.
+
+| | p50 | p99 | p99.9 | CPU of the serving side |
+|---|---|---|---|---|
+| geyser plugin, 2 gRPC clients | 17.6 µs | 345 µs | 839 µs | |
+| hydrant gRPC, 2 clients | 19.5 µs | 189 µs | 797 µs | 0.12 cores |
+| hydrant shared ring, spinning reader | 6.9 µs | 116 µs | 557 µs | 0.04 cores, and the reader holds one core |
+| hydrant RDMA, spinning exporter | 11.9 µs | 206 µs | 700 µs | 0.04 cores, one exporter core, and the reader holds one core |
+| hydrant RDMA, sleeping exporter (another session) | 13.9 µs | 220 µs | 700 µs | 0.04 cores and 0.06 for the exporter, and the reader holds one core |
+
+- After the journal's first fill the RDMA reader's p50 is 10.5 µs and its p99 83 to 98 µs, against 6.2 µs and 26 to 33 µs for the shared ring.
+- A 1 MB update takes about 270 µs to cross the NIC, and the updates behind it wait: that sets the RDMA p99.
+- With a publish timer on the synthetic load (60 s per run), one publish takes 221 ns at the median with an RDMA exporter attached, spinning or sleeping, the same as with a shared-ring reader, and 230 ns with no consumer.
+
 ## What causes each figure
 
 - **hydrant gRPC median, 2.2 µs above the plugin at 1 client:** a stage in front of the gRPC server (ring, pump, journal), and a pump that sleeps between bursts, about 1,900 times a second against about 2,080 bursts a second. A never-sleeping pump gives 18.6 µs (2 runs of 210 s, 18.5 and 18.7) and uses a whole core, so the wake-up is 0.8 µs and the rest of the stage, not broken down further, is 1.4 µs.

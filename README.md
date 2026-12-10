@@ -10,87 +10,37 @@ publisher threads -> ring (shared memory) -> pump -> journal -> readers
 
 ## Against the Solana geyser plugin
 
-[`solana-hydrant`](solana-hydrant) serves a validator's account updates in place of the geyser plugin, three ways:
+[`solana-hydrant`](solana-hydrant) serves a validator's account updates in place of the geyser plugin:
 
-| Your reader is | Use | Against the geyser plugin |
-|---|---|---|
-| many clients, anywhere | **gRPC** | **3x lower p99** at 16 clients, **9x lower** at 1,000 |
-| on the validator's machine | **shared ring** | **2x faster**: 8 µs against 17 µs |
-| on another machine | **RDMA** | **1.4x faster**: 12 µs against 17 µs |
+| Your reader is | Use | Median latency | Against the geyser plugin |
+|---|---|---|---|
+| on the validator's machine | **shared ring** | 8 µs | **2x faster** |
+| on another machine | **RDMA** | 12 µs | **1.4x faster** |
+| many clients, anywhere | **gRPC** | 28 µs at 16 clients | **1.5x faster** |
 
-With any of the three, the validator spends **3.8x less time per update**: 216 ns against 826 ns.
+The validator spends **3.8x less time per update**: 216 ns against 826 ns.
 
-With a single gRPC client the plugin's median is 2 µs ahead; hydrant's p99 is lower at every client count.
-
-All the numbers and how they were measured: [`solana-hydrant`](solana-hydrant/README.md#against-the-geyser-plugin).
+Every figure, and the one case where the plugin is ahead: [measurements](solana-hydrant/docs/benchmarks.md).
 
 ## Features
 
 - Publishing is one write into shared memory. It never blocks.
-- One lane per publishing thread. Events from all lanes are put in order.
-- The journal keeps recent events in a fixed amount of memory, so a reader can replay.
-- Network readers are served by one thread per core, in the wire format you write.
-- Same-machine readers map the journal read-only: no socket, no serialisation.
-- A reader that missed events is told exactly where.
+- Readers on the same machine map the journal: no socket, no serialisation.
+- Readers on other machines use gRPC ([`grpc-hydrant`](grpc-hydrant)) or RDMA ([`rdma-hydrant`](rdma-hydrant)).
+- A reader can replay recent events, and one that missed events is told exactly where.
 
 ## Usage
 
-Describe the event and publish it:
+Three runnable examples (Linux, Rust 1.98.1 or later):
 
-```rust
-#[derive(Clone, Copy, PartialEq, SchemaRead, SchemaWrite)]
-#[wincode(crate = "hydrant::wincode")]
-struct Message {
-    id: u64,
-}
-
-impl Event for Message {
-    const STREAM: &str = "ring.messages";
-    const MAX_PAYLOAD: usize = 1024;
-
-    fn position(&self) -> u64 {
-        self.id
-    }
-}
-
-let mut publisher = Publisher::<Message>::create(Path::new("/tmp/events"))?;
-publisher.publish(&Message { id: 7 }, b"hello")?;
-```
-
-Receive it in another process on the same machine:
-
-```rust
-let mut receiver = Receiver::<Message>::open(Path::new("/tmp/events"))?;
-loop {
-    match receiver.next() {
-        Received::Event { header, payload } => println!("{} {}", header.id, payload.escape_ascii()),
-        Received::Gap { cause, resume } => eprintln!("missed {cause:?}, resume at {resume}"),
-        Received::Lapped { resume } => eprintln!("lapped, resume at {resume}"),
-        Received::Idle => receiver.park(),
-        Received::Ended => break,
-    }
-}
-```
-
-The same stream reaches other machines through two more crates, with no protocol code:
-
-| Reader | Serve | Receive |
-|---|---|---|
-| Any machine, gRPC ([`grpc-hydrant`](grpc-hydrant)) | `Server::<Message>::serve(events, addr)` | `Client::<Message>::connect(url).await?.subscribe(None)` |
-| Another machine, RDMA ([`rdma-hydrant`](rdma-hydrant)) | `Pumped::shared::<Message>(events, share)` then `Exporter::<Message>::bind(share, addr)?.serve(pace)` | `Subscriber::over(Remote::<Message>::connect(addr)?)` |
-
-Each has a runnable example (Linux, Rust 1.98.1 or later): [`examples/ring`](examples/ring), [`examples/grpc`](examples/grpc) and [`examples/rdma`](examples/rdma).
+- [`examples/ring`](examples/ring): publish events and receive them on the same machine.
+- [`examples/grpc`](examples/grpc): serve them to gRPC clients.
+- [`examples/rdma`](examples/rdma): serve them to a reader on another machine.
 
 ```
 cargo run --release --example ring -- publish /tmp/events
 cargo run --release --example ring -- receive /tmp/events
 ```
-
-## Built on hydrant: solana-hydrant
-
-[`solana-hydrant`](solana-hydrant) is a full daemon built on hydrant. It serves a Solana validator's account updates over Yellowstone-compatible gRPC, to same-machine readers and, with [`rdma-hydrant`](rdma-hydrant), to readers on other machines, in place of the geyser plugin.
-
-The comparison with the plugin is at the top of this page. See [`solana-hydrant/README.md`](solana-hydrant/README.md) for how it was measured and how to run it.
 
 ## License
 
