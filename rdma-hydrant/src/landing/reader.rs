@@ -236,10 +236,14 @@ impl<M: Plain, L: Liveness> LandingReader<M, L> {
             return Next::Idle;
         }
         self.empty_polls = 0;
-        match self.liveness.gone() {
+        match self.departed() {
             true => self.end(Finish::Gone),
             false => Next::Idle,
         }
+    }
+
+    fn departed(&mut self) -> bool {
+        self.liveness.gone() && matches!(self.landed(), Landed::Pending)
     }
 
     fn offset(&self) -> usize {
@@ -325,7 +329,7 @@ impl<M: Plain, L: Liveness> Source<M> for LandingReader<M, L> {
             }
             std::hint::spin_loop();
         }
-        match self.liveness.gone() {
+        match self.departed() {
             true => {
                 self.finished = Some(Finish::Gone);
                 Parked::Gone

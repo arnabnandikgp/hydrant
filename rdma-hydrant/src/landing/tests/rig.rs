@@ -159,6 +159,10 @@ impl<M: Tagged> Rig<M> {
         Self::with_liveness(shape, Landing::Whole, 1, || true, Payloads::Copied)
     }
 
+    pub(super) fn watched(shape: Shape, landing: Landing, liveness: Alive) -> Self {
+        Self::with_liveness(shape, landing, 1, liveness, Payloads::Copied)
+    }
+
     fn with_liveness(
         shape: Shape,
         landing: Landing,
@@ -326,10 +330,12 @@ impl<M: Tagged> Rig<M> {
     }
 
     pub(super) fn land_rest(&self) {
-        let mut wiring = self.wiring.borrow_mut();
-        while let Some(pending) = wiring.pending.pop_front() {
-            wiring.apply(pending);
-        }
+        self.wiring.borrow_mut().land_rest();
+    }
+
+    pub(super) fn lander(&self) -> impl FnOnce() + 'static {
+        let wiring = Rc::clone(&self.wiring);
+        move || wiring.borrow_mut().land_rest()
     }
 
     pub(super) fn land_half_of_next(&self) {
@@ -760,6 +766,12 @@ impl Wiring {
             self.pending.push_back(rest);
         }
         Posted::Sent
+    }
+
+    fn land_rest(&mut self) {
+        while let Some(pending) = self.pending.pop_front() {
+            self.apply(pending);
+        }
     }
 
     fn apply(&mut self, pending: Pending) {

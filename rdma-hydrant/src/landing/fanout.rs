@@ -115,9 +115,7 @@ impl<M: Plain, S: Source<M>, W: Wire> Fanout<M, S, W> {
     }
 
     pub fn shut(&mut self) {
-        if self.flow == Flow::Open {
-            self.flow = Flow::Closing;
-        }
+        self.flow = self.flow.shut();
     }
 
     pub fn turn(&mut self) -> io::Result<Turned> {
@@ -127,6 +125,9 @@ impl<M: Plain, S: Source<M>, W: Wire> Fanout<M, S, W> {
         let turned = pulled.or(offered);
         if turned == Turned::Idle {
             self.stream.warm(self.batch);
+        }
+        if self.flow == Flow::Shut {
+            self.cut_stalled();
         }
         Ok(match self.ended() {
             true => Turned::Ended,
@@ -305,7 +306,7 @@ impl<M: Plain, S: Source<M>, W: Wire> Fanout<M, S, W> {
         let frame = self.open(Kind::Ended, FINISH_BODY, horizon);
         put(frame, FINISH_AT, &finish.code().to_le_bytes());
         self.stream.commit_last();
-        self.flow = Flow::Ended;
+        self.flow = self.flow.finished();
         frame_bytes(FINISH_BODY)
     }
 
@@ -351,8 +352,20 @@ impl<M: Plain, S: Source<M>, W: Wire> Fanout<M, S, W> {
         turned
     }
 
+    fn cut_stalled(&mut self) {
+        let now = Instant::now();
+        for slot in 0..self.readers.len() {
+            let Some(cursor) = self.readers[slot].cursor.as_mut() else {
+                continue;
+            };
+            if cursor.stalled(&self.stream, now, &self.wire) {
+                self.cut(slot);
+            }
+        }
+    }
+
     fn ended(&self) -> bool {
-        self.flow == Flow::Ended
+        matches!(self.flow, Flow::Ended | Flow::Shut)
             && self.cursors().all(|cursor| cursor.settled(&self.stream))
             && self.readers.iter().all(|slot| slot.fence.is_none())
     }
@@ -467,6 +480,24 @@ enum Flow {
     Open,
     Closing,
     Ended,
+    Shut,
+}
+
+impl Flow {
+    fn shut(self) -> Self {
+        match self {
+            Self::Open => Self::Closing,
+            Self::Ended => Self::Shut,
+            flow => flow,
+        }
+    }
+
+    fn finished(self) -> Self {
+        match self {
+            Self::Closing => Self::Shut,
+            _ => Self::Ended,
+        }
+    }
 }
 
 struct Counted<W> {

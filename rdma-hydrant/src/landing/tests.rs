@@ -17,6 +17,7 @@ use {
     },
     rig::{Got, Item, Landing, Rig, Sent, horizon_of, pattern, position_of},
     std::{
+        cell::RefCell,
         ops::Range,
         thread,
         time::{Duration, Instant},
@@ -52,6 +53,10 @@ const DEAD: usize = 1;
 const SHORT_GRACE: Duration = Duration::from_millis(20);
 const MANY_GONE: usize = 300;
 const DIES_AT: [u64; 3] = [0, 4, 8];
+const PENDING: usize = 0;
+const CHOKED: usize = 2;
+const TAKING: [usize; 3] = [PENDING, 1, CHOKED];
+const NEVER_CONSUMES: usize = 3;
 
 fn small() -> Shape {
     let largest_frame = frame_bytes(event_body::<u64>(SMALL_PAYLOAD));
@@ -538,6 +543,87 @@ fn a_shut_fan_out_ends_every_reader_with_a_shutdown_after_what_was_staged() {
         assert_eq!(delivered, events(0..delivered.len() as u64, small_len));
     }
     assert_eq!(rig.turn(), Turned::Ended);
+}
+
+#[test]
+fn a_stop_delivers_what_was_staged_then_the_end_and_cuts_a_reader_that_never_consumes() {
+    let mut jumped_at_the_stop = 0;
+    for fill in 0..SMALL_RING / LINE {
+        let mut rig = Rig::new(small(), Landing::Whole, TAKING.len() + 1);
+        rig.set_grace(NEVER_CONSUMES, SHORT_GRACE);
+        let filled = FLOOD + fill as u64;
+        for meta in 0..filled {
+            rig.push(Item::event(meta, TINY));
+        }
+        let mut got = rig.settle(&TAKING);
+        let (pulls, jumps) = (rig.pulls(), rig.jumps(PENDING));
+        rig.set_landing(PENDING, Landing::Halves);
+        rig.choke(CHOKED);
+        for meta in filled..filled + BURST {
+            rig.push(Item::event(meta, small_len(meta)));
+        }
+
+        rig.turn();
+        let stopped = Instant::now();
+        rig.shut();
+        rig.turn();
+        rig.unchoke(CHOKED);
+        while rig.turn() != Turned::Ended {
+            rig.land_rest();
+            for (lane, into) in TAKING.into_iter().zip(&mut got) {
+                into.extend(rig.drain(lane));
+            }
+            assert!(stopped.elapsed() < A_MINUTE, "fill {fill}");
+        }
+        let ended_after = stopped.elapsed();
+
+        let read = filled + (rig.pulls() - pulls) as u64;
+        let mut expected = events(0..filled, |_| TINY);
+        expected.extend(events(filled..read, small_len));
+        expected.push(Got::Ended(Ended::Shutdown));
+        for (lane, got) in TAKING.into_iter().zip(got) {
+            assert_eq!(got, expected, "fill {fill} lane {lane}");
+        }
+        assert!(rig.closed(NEVER_CONSUMES));
+        assert!(TAKING.iter().all(|lane| !rig.closed(*lane)));
+        assert_eq!(rig.tally().dropped, 1);
+        assert!(ended_after >= SHORT_GRACE, "{ended_after:?}");
+        jumped_at_the_stop += usize::from(rig.jumps(PENDING) > jumps);
+    }
+    assert!(jumped_at_the_stop > 0);
+}
+
+thread_local! {
+    static ON_LIVENESS: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+}
+
+fn lands_then_gone() -> bool {
+    if let Some(land) = ON_LIVENESS.with_borrow_mut(Option::take) {
+        land();
+    }
+    true
+}
+
+#[test]
+fn a_reader_that_finds_the_exporter_gone_first_delivers_what_landed_before_it_left() {
+    let mut rig = Rig::watched(small(), Landing::Halves, lands_then_gone);
+    for meta in 0..BURST {
+        rig.push(Item::event(meta, TINY));
+    }
+    rig.turn();
+    rig.shut();
+    rig.turn();
+    let read = rig.pulls() as u64;
+    ON_LIVENESS.set(Some(Box::new(rig.lander())));
+
+    let mut got = Vec::new();
+    for _ in 0..=EMPTY_POLLS_PER_LIVENESS_CHECK {
+        got.extend(rig.drain(0));
+    }
+
+    let mut expected = events(0..read, |_| TINY);
+    expected.push(Got::Ended(Ended::Shutdown));
+    assert_eq!(got, expected);
 }
 
 #[test]

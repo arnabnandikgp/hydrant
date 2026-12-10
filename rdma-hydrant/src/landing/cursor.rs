@@ -122,6 +122,19 @@ impl<P> Cursor<P> {
         }
     }
 
+    pub(super) fn stalled<W: Wire<Peer = P>>(
+        &mut self,
+        stream: &Stream<W::Slab>,
+        now: Instant,
+        wire: &W,
+    ) -> bool {
+        if self.settled(stream) {
+            return false;
+        }
+        let since = *self.holding_since.get_or_insert(now);
+        now.saturating_duration_since(since) >= wire.grace(&self.peer)
+    }
+
     pub(super) fn writing_below(&self, floor: u64) -> bool {
         self.in_flight.oldest().is_some_and(|oldest| oldest < floor)
     }

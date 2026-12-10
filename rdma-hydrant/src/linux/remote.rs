@@ -19,6 +19,7 @@ use {
         net::{SocketAddr, TcpStream, ToSocketAddrs},
         ops::Range,
         os::fd::AsRawFd,
+        time::Instant,
     },
 };
 
@@ -116,7 +117,7 @@ impl<M: Schema> Remote<M> {
             key,
             mut pact,
         } = offer(&mut stream, &hello, secret.as_ref())?;
-        let reader = LandingReader::new(shape, key, Peer(stream.try_clone()?), payloads)?;
+        let mut reader = LandingReader::new(shape, key, Peer(stream.try_clone()?), payloads)?;
         let control = domain.register(reader.control_at(), CONTROL_BYTES, Access::Control)?;
         let ring = domain.register(reader.ring_at(), reader.capacity(), Access::Ring)?;
         let timeout = AckTimeout::after(stream.round_trip()?);
@@ -128,6 +129,7 @@ impl<M: Schema> Remote<M> {
             ring_rkey: ring.rkey(),
         };
         stream.write_all(&landing.frame(pact.as_mut()))?;
+        joined(&mut reader)?;
         Ok(Self {
             addr,
             secret,
@@ -169,6 +171,18 @@ impl<M: Schema> Source<M> for Remote<M> {
         )?;
         Ok(())
     }
+}
+
+fn joined<M: Schema>(reader: &mut LandingReader<M, Peer>) -> io::Result<()> {
+    let started = Instant::now();
+    while started.elapsed() < HANDSHAKE_DEADLINE {
+        match reader.park() {
+            Parked::Woken => return Ok(()),
+            Parked::Gone => return Err(io::ErrorKind::ConnectionReset.into()),
+            Parked::TimedOut => {}
+        }
+    }
+    Err(io::ErrorKind::TimedOut.into())
 }
 
 struct Offered {

@@ -12,6 +12,7 @@ use {
         net::{Ipv4Addr, SocketAddr},
         path::{Path, PathBuf},
         process::{self, Child, ChildStdout, Command, Stdio},
+        slice,
         thread::{self, JoinHandle},
         time::{Duration, Instant},
     },
@@ -55,6 +56,7 @@ const LATE_AFTER: u64 = FLEET_EVENTS / 4;
 const COUNTED_READERS: usize = 2;
 const STOPPED_READERS: usize = 3;
 const STOP_WITHIN: Duration = Duration::from_secs(5);
+const REPEATED_STOPS: u64 = 50;
 const SETTLE: Duration = Duration::from_millis(1);
 const PATIENCE: Duration = Duration::from_secs(30);
 const GONE_WITHIN: Duration = Duration::from_millis(250);
@@ -303,6 +305,37 @@ fn a_stopped_exporter_returns_and_every_reader_sees_the_end() {
         assert_eq!(finish(&mut reader.remote), Finished::Ended(Ended::Shutdown));
     }
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[ignore = "needs an RDMA device"]
+fn a_stop_delivers_what_each_reader_had_pending_and_then_the_end_every_time() {
+    for pending in 0..REPEATED_STOPS {
+        let dir = scratch(STOPPED);
+        let mut daemon = Spawned::daemon(&dir, FLEET);
+        let _same_box = Follower::<Id>::attach_when_serving(&dir, SCHEMA).unwrap();
+        let mut exporter = Serving::start(&dir, Pace::Parking);
+        let remotes = exporter.connect(STOPPED_READERS);
+
+        daemon.go();
+        let mut tracked =
+            follow_on_threads(tracked(remotes), FLEET_EVENTS - 1 - pending, fleet_payload);
+        exporter.snapshot_when(|snapshot| snapshot.events == FLEET_EVENTS);
+        exporter.stop().unwrap();
+
+        for reader in &mut tracked {
+            round_robin(slice::from_mut(reader), FLEET_EVENTS - 1, fleet_payload);
+            assert_eq!(
+                reader.ids,
+                (0..FLEET_EVENTS).collect::<Vec<_>>(),
+                "{pending}"
+            );
+            assert!(reader.intact);
+            let finished = finish(&mut reader.remote);
+            assert_eq!(finished, Finished::Ended(Ended::Shutdown), "{pending}");
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
 
 #[test]
