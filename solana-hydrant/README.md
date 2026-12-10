@@ -22,7 +22,7 @@ Against the geyser plugin, on the same machine and the same load:
 - With 16 clients, p99 latency is **3x lower over gRPC** and **19x lower over the shared ring**.
 - Serving 16 clients takes **45% less CPU over gRPC**, and 0.05 cores over the shared ring.
 
-hydrant serves the same updates two ways. gRPC is for clients anywhere. The shared ring is for programs on the validator's machine, which read the updates straight from shared memory.
+hydrant serves the same updates three ways. gRPC is for clients anywhere. The shared ring is for programs on the validator's machine, which read the updates straight from shared memory. RDMA is for a few readers on other machines that each have a core to spend.
 
 | | geyser plugin | hydrant gRPC | hydrant shared ring |
 |---|---|---|---|
@@ -33,6 +33,8 @@ hydrant serves the same updates two ways. gRPC is for clients anywhere. The shar
 | 16 clients, p99 | 6,125 µs | 2,036 µs | **322 µs** |
 | 16 clients, p99.9 | 11,508 µs | 3,157 µs | **875 µs** |
 | serving CPU, 16 clients | 1.36 cores | 0.74 cores | **0.05 cores** |
+
+One reader over RDMA measured 11.9 µs p50 and 206 µs p99 on the same load, through the loopback of one NIC: no cable, no switch and no second machine. More in [`rdma-hydrant`](../rdma-hydrant/README.md#performance).
 
 Full tables, method and the cause of each figure: [docs/benchmarks.md](docs/benchmarks.md).
 
