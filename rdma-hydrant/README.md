@@ -42,7 +42,7 @@ loop {
 }
 ```
 
-`Message` is a `#[repr(C)]` `hydrant::Event` that is also `Plain`. `seek`, from `hydrant::journal::Source`, moves a `Remote` to a slot as it moves a same-machine follower, and returns `Incomplete` and reads on from the head when the journal no longer holds the slot. `solana_hydrant::Receiver::over(Remote::connect(addr)?)` reads accounts the same way, and its `seek` works as on the same machine.
+`Message` is a `#[repr(C)]` `hydrant::Event` that is also `Plain`. `seek`, from `hydrant::journal::Source`, moves a `Remote` to a slot as it moves a same-machine follower. It opens a new connection at the slot and switches to it only once that connection is up. When the journal no longer holds the slot, or the new connection fails, `seek` returns `Incomplete` and the `Remote` reads on where it was, with no event skipped. `solana_hydrant::Receiver::over(Remote::connect(addr)?)` reads accounts the same way, and its `seek` works as on the same machine.
 
 [`examples/rdma`](../examples/rdma) shares a stream of messages, exports it and prints it on another machine. Both example exporters park unless given `spin` after the address:
 

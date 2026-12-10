@@ -100,20 +100,20 @@ fn a_remote_reader_delivers_what_a_same_box_follower_does_and_sees_the_exporter_
 
 #[test]
 #[ignore = "needs an RDMA device"]
-fn a_remote_reader_seeks_to_a_slot_and_reads_on_from_the_head_when_the_journal_no_longer_holds_one()
-{
+fn a_remote_reader_refused_a_slot_reads_on_where_it_was_and_seeks_to_a_held_one() {
     let dir = scratch(SEEK);
     let mut daemon = Spawned::daemon(&dir, MIXED);
     let mut same_box = Follower::<Id>::attach_when_serving(&dir, SCHEMA).unwrap();
     let mut exporter = Spawned::exporter(&dir, PARK);
+    let mut remote = Remote::<Id>::connect(exporter.listening()).unwrap();
+
     daemon.go();
     let expected = follow(&mut same_box, EVENTS - 1);
-
-    let mut remote = Remote::<Id>::connect(exporter.listening()).unwrap();
+    let mut delivered = follow(&mut remote, SLOT - 1);
     let below = remote.seek(BELOW_FLOOR);
-    let at_head = matches!(remote.next(), Next::Idle);
+    delivered.extend(follow(&mut remote, EVENTS - 1));
     remote.seek(SLOT).unwrap();
-    let delivered = follow(&mut remote, EVENTS - 1);
+    let sought = follow(&mut remote, EVENTS - 1);
 
     assert_eq!(
         below,
@@ -121,9 +121,9 @@ fn a_remote_reader_seeks_to_a_slot_and_reads_on_from_the_head_when_the_journal_n
             complete_from: Some(FIRST_FLOOR)
         })
     );
-    assert!(at_head);
-    assert!(delivered.len() < EVENTS as usize);
-    assert_eq!(from_slot(delivered), from_slot(expected));
+    assert_eq!(delivered, expected);
+    assert!(sought.len() < EVENTS as usize);
+    assert_eq!(from_slot(&sought), from_slot(&expected));
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -292,8 +292,8 @@ fn pattern(id: u64, len: usize) -> Vec<u8> {
     (0..len).map(|at| (id as usize * 31 + at) as u8).collect()
 }
 
-fn from_slot(rows: Vec<Row>) -> Vec<Row> {
-    rows.into_iter().filter(|row| row.meta >= SLOT).collect()
+fn from_slot(rows: &[Row]) -> Vec<&Row> {
+    rows.iter().filter(|row| row.meta >= SLOT).collect()
 }
 
 fn follow(source: &mut impl Source<Id>, last: u64) -> Vec<Row> {

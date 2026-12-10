@@ -12,7 +12,7 @@ use {
     hydrant::journal::{Copied, Incomplete, Next, Parked, Schema, Source},
     std::{
         io,
-        net::{Shutdown, SocketAddr, TcpStream, ToSocketAddrs},
+        net::{SocketAddr, TcpStream, ToSocketAddrs},
         ops::Range,
         os::fd::AsRawFd,
     },
@@ -22,7 +22,6 @@ const PEEKED_BYTE: usize = 1;
 
 pub struct Remote<M: Schema> {
     addr: SocketAddr,
-    stream: TcpStream,
     _pair: QueuePair,
     _control: Region,
     _ring: Region,
@@ -32,19 +31,6 @@ pub struct Remote<M: Schema> {
 impl<M: Schema> Remote<M> {
     pub fn connect(addr: impl ToSocketAddrs) -> Result<Self, ConnectError> {
         Ok(Self::start(addr, Start::Head)?)
-    }
-
-    fn restart(&mut self, start: Start) -> Result<(), Unstarted> {
-        match Self::start(self.addr, start) {
-            Ok(remote) => {
-                *self = remote;
-                Ok(())
-            }
-            Err(unstarted) => {
-                self.reader.close();
-                Err(unstarted)
-            }
-        }
     }
 
     fn start(addr: impl ToSocketAddrs, start: Start) -> Result<Self, Unstarted> {
@@ -79,7 +65,6 @@ impl<M: Schema> Remote<M> {
         .send(&mut stream)?;
         Ok(Self {
             addr,
-            stream,
             _pair: pair,
             _control: control,
             _ring: ring,
@@ -110,17 +95,8 @@ impl<M: Schema> Source<M> for Remote<M> {
     }
 
     fn seek(&mut self, slot: u64) -> Result<(), Incomplete> {
-        self.stream.shutdown(Shutdown::Both).ok();
-        match self.restart(Start::Slot(slot)) {
-            Ok(()) => Ok(()),
-            Err(Unstarted::Incomplete(incomplete)) => {
-                self.restart(Start::Head).ok();
-                Err(incomplete)
-            }
-            Err(Unstarted::Failed(_)) => Err(Incomplete {
-                complete_from: None,
-            }),
-        }
+        *self = Self::start(self.addr, Start::Slot(slot))?;
+        Ok(())
     }
 }
 
@@ -140,6 +116,17 @@ impl From<Refusal> for Unstarted {
         match refusal {
             Refusal::Incomplete(incomplete) => Self::Incomplete(incomplete),
             refusal => Self::Failed(refusal.into()),
+        }
+    }
+}
+
+impl From<Unstarted> for Incomplete {
+    fn from(unstarted: Unstarted) -> Self {
+        match unstarted {
+            Unstarted::Incomplete(incomplete) => incomplete,
+            Unstarted::Failed(_) => Self {
+                complete_from: None,
+            },
         }
     }
 }
