@@ -112,16 +112,18 @@ cargo run --release --example rdma -- receive 192.168.1.5:9100
 
 ## Built on hydrant: solana-hydrant
 
-[`solana-hydrant`](solana-hydrant) is a full daemon built on hydrant. It serves a Solana validator's account updates over Yellowstone-compatible gRPC and to same-machine readers, in place of the geyser plugin.
+[`solana-hydrant`](solana-hydrant) is a full daemon built on hydrant. It serves a Solana validator's account updates over Yellowstone-compatible gRPC, to same-machine readers and, with [`rdma-hydrant`](rdma-hydrant), to readers on other machines, in place of the geyser plugin.
 
-| | geyser plugin | hydrant gRPC | hydrant shared ring |
-|---|---|---|---|
-| validator thread, per update | 826 ns | 216 ns | 216 to 267 ns |
-| 16 clients, p50 | 41.6 µs | 27.6 µs | 12.6 µs |
-| 16 clients, p99 | 6,125 µs | 2,036 µs | 322 µs |
-| serving CPU, 16 clients | 1.36 cores | 0.74 cores | 0.05 cores |
+| | geyser plugin | hydrant gRPC | hydrant shared ring | hydrant RDMA |
+|---|---|---|---|---|
+| validator thread, per update | 826 ns | 216 ns | 216 to 267 ns | not measured |
+| 1 client, p50 | 17.2 µs | 19.4 µs | 8.1 µs | 11.9 µs |
+| 1 client, p99 | 320 µs | 203 µs | 121 µs | 206 µs |
+| 16 clients, p50 | 41.6 µs | 27.6 µs | 12.6 µs | not measured |
+| 16 clients, p99 | 6,125 µs | 2,036 µs | 322 µs | not measured |
+| serving CPU, 16 clients | 1.36 cores | 0.74 cores | 0.05 cores | not measured |
 
-See [`solana-hydrant/README.md`](solana-hydrant/README.md) for how it was measured and how to run it.
+The RDMA column is one reader on the loopback of one NIC, with no second machine. See [`solana-hydrant/README.md`](solana-hydrant/README.md) for how it was measured and how to run it.
 
 ## License
 

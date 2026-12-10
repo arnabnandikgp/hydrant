@@ -24,17 +24,17 @@ Against the geyser plugin, on the same machine and the same load:
 
 hydrant serves the same updates three ways. gRPC is for clients anywhere. The shared ring is for programs on the validator's machine, which read the updates straight from shared memory. RDMA is for a few readers on other machines that each have a core to spend.
 
-| | geyser plugin | hydrant gRPC | hydrant shared ring |
-|---|---|---|---|
-| validator thread, per update | 826 ns | 216 ns | 216 to 267 ns |
-| 1 client, p50 | 17.2 µs | 19.4 µs | **8.1 µs** |
-| 1 client, p99 | 320 µs | 203 µs | **121 µs** |
-| 16 clients, p50 | 41.6 µs | 27.6 µs | **12.6 µs** |
-| 16 clients, p99 | 6,125 µs | 2,036 µs | **322 µs** |
-| 16 clients, p99.9 | 11,508 µs | 3,157 µs | **875 µs** |
-| serving CPU, 16 clients | 1.36 cores | 0.74 cores | **0.05 cores** |
+| | geyser plugin | hydrant gRPC | hydrant shared ring | hydrant RDMA |
+|---|---|---|---|---|
+| validator thread, per update | 826 ns | 216 ns | 216 to 267 ns | not measured |
+| 1 client, p50 | 17.2 µs | 19.4 µs | **8.1 µs** | 11.9 µs |
+| 1 client, p99 | 320 µs | 203 µs | **121 µs** | 206 µs |
+| 16 clients, p50 | 41.6 µs | 27.6 µs | **12.6 µs** | not measured |
+| 16 clients, p99 | 6,125 µs | 2,036 µs | **322 µs** | not measured |
+| 16 clients, p99.9 | 11,508 µs | 3,157 µs | **875 µs** | not measured |
+| serving CPU, 16 clients | 1.36 cores | 0.74 cores | **0.05 cores** | not measured |
 
-One reader over RDMA measured 11.9 µs p50 and 206 µs p99 on the same load, through the loopback of one NIC: no cable, no switch and no second machine. More in [`rdma-hydrant`](../rdma-hydrant/README.md#performance).
+The RDMA column is one reader with a spinning exporter, measured through the loopback of one NIC: no cable, no switch and no second machine. More in [`rdma-hydrant`](../rdma-hydrant/README.md#performance).
 
 Full tables, method and the cause of each figure: [docs/benchmarks.md](docs/benchmarks.md).
 
