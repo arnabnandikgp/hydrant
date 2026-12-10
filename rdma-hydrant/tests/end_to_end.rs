@@ -387,6 +387,10 @@ fn only_a_reader_holding_the_exporters_secret_is_admitted() {
         .secret(&wrong)
         .connect();
     let without_a_secret = Remote::<Id>::connect(exporter.addr);
+    let mut unguarded = Serving::start(&dir, Pace::Parking);
+    let proving_to_the_unguarded = Remote::<Id>::dialing(unguarded.addr)
+        .secret(&secret)
+        .connect();
 
     daemon.go();
     let followed = follow_on_threads(tracked(vec![admitted]), FLEET_EVENTS - 1, fleet_payload);
@@ -399,6 +403,11 @@ fn only_a_reader_holding_the_exporters_secret_is_admitted() {
         without_a_secret,
         Err(ConnectError::Unauthenticated)
     ));
+    assert!(matches!(
+        proving_to_the_unguarded,
+        Err(ConnectError::Unauthenticated)
+    ));
+    unguarded.stop().unwrap();
     assert_eq!(followed[0].ids, (0..FLEET_EVENTS).collect::<Vec<_>>());
     assert!(followed[0].intact);
     exporter.stop().unwrap();

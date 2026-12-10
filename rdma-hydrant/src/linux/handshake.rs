@@ -4,7 +4,7 @@ use {
         proof::{NONCE, Nonce, Pact, Role, TAG},
     },
     crate::{
-        ConnectError,
+        ConnectError, Secret,
         landing::{CONTROL_BYTES, Key, Shape},
     },
     hydrant::journal::{AttachError, Incomplete, Why},
@@ -14,7 +14,7 @@ use {
 pub(super) const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(5);
 
 const MAGIC: [u8; 8] = *b"HYDRRDMA";
-const VERSION: u32 = 8;
+const VERSION: u32 = 9;
 const HALF: usize = size_of::<u32>();
 const WORD: usize = size_of::<u64>();
 const GID: usize = size_of::<Ipv6Addr>();
@@ -35,6 +35,7 @@ const MISMATCH: u32 = 2;
 const INCOMPLETE: u32 = 3;
 const FAILED: u32 = 4;
 const UNAUTHENTICATED: u32 = 5;
+const CHALLENGED: u32 = 6;
 const PLAIN: u32 = 0;
 const PROVEN: u32 = 1;
 const NO_NONCE: Nonce = [0; NONCE];
@@ -152,7 +153,7 @@ impl Offer {
         }
     }
 
-    pub(super) fn nonce(frame: &[u8; Self::FRAME]) -> Nonce {
+    fn nonce(frame: &[u8; Self::FRAME]) -> Nonce {
         let mut nonce = NO_NONCE;
         nonce.copy_from_slice(&frame[Self::HEAD..][..NONCE]);
         nonce
@@ -204,6 +205,52 @@ impl Offer {
             }),
             refused => Refusal::of(refused, detail).map(Self::Refused),
         }
+    }
+}
+
+pub(super) struct Challenge;
+
+impl Challenge {
+    pub(super) const FRAME: usize = Offer::FRAME;
+
+    pub(super) fn frame(pact: &mut Pact) -> Vec<u8> {
+        let mut frame = Frame::new();
+        frame.word(CHALLENGED);
+        frame.0.resize(Offer::HEAD, 0);
+        frame.0.extend_from_slice(pact.exporter_nonce());
+        frame.0.resize(Self::FRAME, 0);
+        pact.hear(&frame.0);
+        frame.0
+    }
+
+    pub(super) fn read(
+        frame: &[u8; Self::FRAME],
+        secret: &Secret,
+        reader: &Nonce,
+        hello: &[u8],
+    ) -> Option<Pact> {
+        let mut fields = Fields::after_preamble(frame).ok()?;
+        if fields.word().ok()? != CHALLENGED {
+            return None;
+        }
+        let mut pact = Pact::new(secret, reader, &Offer::nonce(frame), hello);
+        pact.hear(frame);
+        Some(pact)
+    }
+}
+
+pub(super) struct Proof;
+
+impl Proof {
+    pub(super) const FRAME: usize = PREAMBLE + TAG;
+
+    pub(super) fn frame(pact: &mut Pact) -> Vec<u8> {
+        pact.sign(Role::Reader, Frame::new().0)
+    }
+
+    pub(super) fn holds(frame: &[u8; Self::FRAME], pact: &mut Pact) -> bool {
+        pact.check(Role::Reader, frame)
+            .is_some_and(|body| Fields::after_preamble(body).is_ok())
     }
 }
 
@@ -455,6 +502,8 @@ mod tests {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum Message {
         Hello,
+        Challenge,
+        Proof,
         Offer,
         Landing,
     }
@@ -488,40 +537,57 @@ mod tests {
     ) -> Ended {
         let key = Key::random();
         let nonce = proof::claim(reader).unwrap();
-        let hello = Hello {
+        let said = Hello {
             schema: SLOT,
             endpoint: endpoint(),
             start: Start::Head,
             nonce,
         }
         .frame();
-        let heard = tampered(hello.clone(), Message::Hello, tamper);
-        let Ok(decoded) = Hello::decode(heard.as_slice().try_into().unwrap()) else {
+        let heard = tampered(said.clone(), Message::Hello, tamper);
+        let Ok(hello) = Hello::decode(sized(&heard)) else {
             return Ended::Malformed;
         };
-        let (offer, mut exporter_pact) = match Pact::answering(exporter, decoded.nonce, &heard) {
-            Ok(mut pact) => (admitting(key).frame(pact.as_mut()), pact),
+        let (first, mut exporter_pact) = match Pact::answering(exporter, hello.nonce, &heard) {
+            Ok(Some(mut pact)) => (Challenge::frame(&mut pact), Some(pact)),
+            Ok(None) => (admitting(key).frame(None), None),
             Err(refusal) => (Offer::Refused(refusal).frame(None), None),
         };
-        let offer: [u8; Offer::FRAME] = tampered(offer, Message::Offer, tamper).try_into().unwrap();
-        let mut reader_pact = Pact::reading(reader, nonce, &Offer::nonce(&offer), &hello);
-        let got = match Offer::read(&offer, reader_pact.as_mut()) {
+        let mut reader_pact = None;
+        let mut offer = first;
+        if let Some((secret, nonce)) = reader.zip(nonce) {
+            let challenge = tampered(offer, Message::Challenge, tamper);
+            let Some(mut pact) = Challenge::read(sized(&challenge), secret, &nonce, &said) else {
+                return Ended::Refused(Refusal::Unauthenticated);
+            };
+            let proof = tampered(Proof::frame(&mut pact), Message::Proof, tamper);
+            offer = match exporter_pact.as_mut() {
+                Some(exporting) => match Proof::holds(sized(&proof), exporting) {
+                    true => admitting(key).frame(Some(exporting)),
+                    false => Offer::Refused(Refusal::Unauthenticated).frame(None),
+                },
+                None => Offer::Refused(Refusal::Unauthenticated).frame(None),
+            };
+            reader_pact = Some(pact);
+        }
+        let offer = tampered(offer, Message::Offer, tamper);
+        let got = match Offer::read(sized(&offer), reader_pact.as_mut()) {
             Ok(Offer::Admitted { key, .. }) => key,
             Ok(Offer::Refused(refusal)) => return Ended::Refused(refusal),
             Err(_) => return Ended::Malformed,
         };
         let sent = landing(ADDRESS, ADDRESS + CONTROL_BYTES as u64).frame(reader_pact.as_mut());
         let sent = tampered(sent, Message::Landing, tamper);
-        match Landing::read(
-            sent.as_slice().try_into().unwrap(),
-            shape(),
-            exporter_pact.as_mut(),
-        ) {
+        match Landing::read(sized(&sent), shape(), exporter_pact.as_mut()) {
             Ok(_) if got == key => Ended::Joined,
             Ok(_) => Ended::WrongKey,
             Err(error) if error.kind() == io::ErrorKind::PermissionDenied => Ended::Unproven,
             Err(_) => Ended::Malformed,
         }
+    }
+
+    fn sized<const N: usize>(frame: &[u8]) -> &[u8; N] {
+        frame.try_into().unwrap()
     }
 
     fn admitting(key: Key) -> Offer {
@@ -744,6 +810,8 @@ mod tests {
         let shared = secret(SECRET_BYTE);
         let messages = [
             (Message::Hello, Hello::FRAME),
+            (Message::Challenge, Challenge::FRAME),
+            (Message::Proof, Proof::FRAME),
             (Message::Offer, Offer::FRAME),
             (Message::Landing, Landing::FRAME),
         ];

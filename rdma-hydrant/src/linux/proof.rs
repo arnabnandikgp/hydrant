@@ -61,21 +61,10 @@ impl Pact {
         hello: &[u8],
     ) -> Result<Option<Self>, Refusal> {
         match (secret, reader) {
-            (None, _) => Ok(None),
-            (Some(_), None) => Err(Refusal::Unauthenticated),
+            (None, None) => Ok(None),
+            (None, Some(_)) | (Some(_), None) => Err(Refusal::Unauthenticated),
             (Some(secret), Some(reader)) => Ok(Some(Self::new(secret, &reader, &fresh()?, hello))),
         }
-    }
-
-    pub(super) fn reading(
-        secret: Option<&Secret>,
-        reader: Option<Nonce>,
-        exporter: &Nonce,
-        hello: &[u8],
-    ) -> Option<Self> {
-        secret
-            .zip(reader)
-            .map(|(secret, reader)| Self::new(secret, &reader, exporter, hello))
     }
 
     pub(super) fn exporter_nonce(&self) -> &Nonce {
@@ -84,6 +73,10 @@ impl Pact {
 
     pub(super) fn pad(&self) -> u64 {
         self.pad
+    }
+
+    pub(super) fn hear(&mut self, frame: &[u8]) {
+        self.heard.extend_from_slice(frame);
     }
 
     pub(super) fn sign(&mut self, role: Role, mut frame: Vec<u8>) -> Vec<u8> {

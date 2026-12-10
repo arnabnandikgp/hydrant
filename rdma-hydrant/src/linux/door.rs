@@ -1,6 +1,8 @@
 use {
     super::{
-        handshake::{Endpoint, HANDSHAKE_DEADLINE, Hello, Landing, Offer, Refusal, Start},
+        handshake::{
+            Challenge, Endpoint, HANDSHAKE_DEADLINE, Hello, Landing, Offer, Proof, Refusal, Start,
+        },
         port::Port,
         proof::Pact,
         push::Lane,
@@ -356,6 +358,14 @@ impl<M: Plain> Greeting<M> {
 
 enum Step<M: Plain> {
     Hello(Inbox),
+    Challenging {
+        outbox: Outbox,
+        proving: Box<Proving>,
+    },
+    Proving {
+        inbox: Inbox,
+        proving: Box<Proving>,
+    },
     Offering {
         outbox: Outbox,
         answer: Answer<M>,
@@ -364,6 +374,11 @@ enum Step<M: Plain> {
         inbox: Inbox,
         admitted: Box<Admitted<M>>,
     },
+}
+
+struct Proving {
+    hello: Hello,
+    pact: Pact,
 }
 
 enum Answer<M: Plain> {
@@ -381,8 +396,8 @@ enum Stepped<M: Plain> {
 impl<M: Plain> Step<M> {
     fn wanted(&self) -> i16 {
         match self {
-            Self::Offering { .. } => libc::POLLOUT,
-            Self::Hello(_) | Self::Landing { .. } => libc::POLLIN,
+            Self::Offering { .. } | Self::Challenging { .. } => libc::POLLOUT,
+            Self::Hello(_) | Self::Proving { .. } | Self::Landing { .. } => libc::POLLIN,
         }
     }
 
@@ -397,8 +412,31 @@ impl<M: Plain> Step<M> {
                 Filled::Whole => {
                     let heard = inbox.frame()?;
                     let hello = Hello::decode(heard)?;
-                    Ok(Stepped::Next(admission.answer(&hello, heard, stream)))
+                    Ok(Stepped::Next(admission.answer(hello, heard, stream)))
                 }
+            },
+            Self::Challenging {
+                mut outbox,
+                proving,
+            } => match outbox.flush(stream)? {
+                Filled::Partly => Ok(Stepped::Wait(Self::Challenging { outbox, proving })),
+                Filled::Whole => Ok(Stepped::Next(Self::Proving {
+                    inbox: Inbox::new(Proof::FRAME),
+                    proving,
+                })),
+            },
+            Self::Proving {
+                mut inbox,
+                mut proving,
+            } => match inbox.fill(stream)? {
+                Filled::Partly => Ok(Stepped::Wait(Self::Proving { inbox, proving })),
+                Filled::Whole => match Proof::holds(inbox.frame()?, &mut proving.pact) {
+                    true => Ok(Stepped::Next(admission.proven(*proving, stream))),
+                    false => Ok(Stepped::Next(offering(refused(
+                        Refusal::Unauthenticated,
+                        None,
+                    )))),
+                },
             },
             Self::Offering { mut outbox, answer } => match (outbox.flush(stream)?, answer) {
                 (Filled::Partly, answer) => Ok(Stepped::Wait(Self::Offering { outbox, answer })),
@@ -525,15 +563,20 @@ struct Admission<M: Plain> {
 }
 
 impl<M: Plain> Admission<M> {
-    fn answer(&mut self, hello: &Hello, heard: &[u8], stream: &TcpStream) -> Step<M> {
-        let (offer, answer) = match Pact::answering(self.secret.as_ref(), hello.nonce, heard) {
-            Ok(pact) => self.offer(hello, stream, pact),
-            Err(refusal) => refused(refusal, None),
-        };
-        Step::Offering {
-            outbox: Outbox::of(offer),
-            answer,
+    fn answer(&mut self, hello: Hello, heard: &[u8], stream: &TcpStream) -> Step<M> {
+        match Pact::answering(self.secret.as_ref(), hello.nonce, heard) {
+            Ok(None) => offering(self.offer(&hello, stream, None)),
+            Ok(Some(mut pact)) => Step::Challenging {
+                outbox: Outbox::of(Challenge::frame(&mut pact)),
+                proving: Box::new(Proving { hello, pact }),
+            },
+            Err(refusal) => offering(refused(refusal, None)),
         }
+    }
+
+    fn proven(&mut self, proving: Proving, stream: &TcpStream) -> Step<M> {
+        let Proving { hello, pact } = proving;
+        offering(self.offer(&hello, stream, Some(pact)))
     }
 
     fn offer(
@@ -638,6 +681,13 @@ impl Device {
     }
 }
 
+fn offering<M: Plain>((offer, answer): (Vec<u8>, Answer<M>)) -> Step<M> {
+    Step::Offering {
+        outbox: Outbox::of(offer),
+        answer,
+    }
+}
+
 fn refused<M: Plain>(refusal: Refusal, mut pact: Option<Pact>) -> (Vec<u8>, Answer<M>) {
     let why = format!("{refusal:?}");
     (
@@ -685,4 +735,170 @@ fn waiting(error: &io::Error) -> bool {
 
 fn report(addr: SocketAddr, why: impl Display) {
     eprintln!("error: the reader at {addr} ended: {why}");
+}
+
+#[cfg(test)]
+mod tests {
+    use {
+        super::{
+            super::proof::{self, TAG},
+            *,
+        },
+        std::{net::Ipv6Addr, process},
+    };
+
+    const SECRET_BYTE: u8 = 0x5a;
+    const WRONG_BYTE: u8 = 0xa5;
+    const MTU: u32 = 3;
+    const SCHEMA: u64 = 42;
+    const LOOPBACK: &str = "127.0.0.1:0";
+
+    struct Peer {
+        stream: TcpStream,
+        secret: Secret,
+        said: Vec<u8>,
+        nonce: proof::Nonce,
+    }
+
+    impl Peer {
+        fn holding(secret: Secret, stream: TcpStream) -> Self {
+            let nonce = proof::claim(Some(&secret)).unwrap().unwrap();
+            let said = Hello {
+                schema: SCHEMA,
+                endpoint: Endpoint {
+                    qpn: 1,
+                    psn: 2,
+                    gid: Ipv6Addr::LOCALHOST,
+                    mtu: MTU,
+                },
+                start: Start::Head,
+                nonce: Some(nonce),
+            }
+            .frame();
+            Self {
+                stream,
+                secret,
+                said,
+                nonce,
+            }
+        }
+
+        fn prove(&mut self) -> Vec<u8> {
+            let mut challenge = [0; Challenge::FRAME];
+            self.stream.read_exact(&mut challenge).unwrap();
+            let mut pact =
+                Challenge::read(&challenge, &self.secret, &self.nonce, &self.said).unwrap();
+            Proof::frame(&mut pact)
+        }
+    }
+
+    fn secret(byte: u8) -> Secret {
+        Secret::from_bytes([byte; Secret::BYTES])
+    }
+
+    fn guarded() -> Admission<u64> {
+        Admission {
+            share: std::env::temp_dir().join(format!("rdma-hydrant-unshared-{}", process::id())),
+            key: Key::random(),
+            secret: Some(secret(SECRET_BYTE)),
+            devices: Vec::new(),
+            shared: Sharing::Unsent,
+            meta: PhantomData,
+        }
+    }
+
+    fn greeted(held: Secret) -> (Peer, Greeting<u64>) {
+        let listener = TcpListener::bind(LOOPBACK).unwrap();
+        let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (accepted, addr) = listener.accept().unwrap();
+        (
+            Peer::holding(held, stream),
+            Greeting::new(accepted, addr).unwrap(),
+        )
+    }
+
+    fn stepped(greeting: Greeting<u64>, admission: &mut Admission<u64>) -> Greeted<u64> {
+        let mut watched = [watch(&greeting.stream, greeting.step.wanted())];
+        wait(&mut watched, HANDSHAKE_DEADLINE).unwrap();
+        greeting.advance(admission).unwrap()
+    }
+
+    fn challenged(greeted: Greeted<u64>) -> Greeting<u64> {
+        match greeted {
+            Greeted::Waiting(greeting) => greeting,
+            _ => panic!("a greeting waiting for the proof"),
+        }
+    }
+
+    fn refusal(mut greeting: Greeting<u64>, admission: &mut Admission<u64>) -> String {
+        loop {
+            match stepped(greeting, admission) {
+                Greeted::Waiting(waiting) => greeting = waiting,
+                Greeted::Refused(why) => return why,
+                Greeted::Admitted(_) => panic!("a refusal"),
+            }
+        }
+    }
+
+    fn answered(held: Secret, forge: impl FnOnce(Vec<u8>) -> Vec<u8>) -> Answered {
+        let mut admission = guarded();
+        let (mut peer, greeting) = greeted(held);
+        peer.stream.write_all(&peer.said).unwrap();
+        let greeting = challenged(stepped(greeting, &mut admission));
+        let proof = forge(peer.prove());
+        peer.stream.write_all(&proof).unwrap();
+        Answered {
+            why: refusal(greeting, &mut admission),
+            admission,
+            hello: peer.said,
+            proof,
+        }
+    }
+
+    struct Answered {
+        why: String,
+        admission: Admission<u64>,
+        hello: Vec<u8>,
+        proof: Vec<u8>,
+    }
+
+    fn unauthenticated() -> String {
+        format!("{:?}", Refusal::Unauthenticated)
+    }
+
+    #[test]
+    fn a_reader_proving_the_secret_reaches_the_journal() {
+        let honest = answered(secret(SECRET_BYTE), |proof| proof);
+
+        assert_ne!(honest.why, unauthenticated());
+    }
+
+    #[test]
+    fn a_wrong_or_missing_proof_is_refused_before_anything_is_attached() {
+        let wrong = answered(secret(WRONG_BYTE), |proof| proof);
+        let missing = answered(secret(SECRET_BYTE), |mut proof| {
+            let len = proof.len();
+            proof[len - TAG..].fill(0);
+            proof
+        });
+
+        for refused in [wrong, missing] {
+            assert_eq!(refused.why, unauthenticated());
+            assert!(refused.admission.devices.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_replayed_hello_and_proof_are_refused_before_anything_is_attached() {
+        let recorded = answered(secret(SECRET_BYTE), |proof| proof);
+        let mut admission = guarded();
+        let (mut replayer, greeting) = greeted(secret(WRONG_BYTE));
+        replayer.stream.write_all(&recorded.hello).unwrap();
+        replayer.stream.write_all(&recorded.proof).unwrap();
+
+        let why = refusal(greeting, &mut admission);
+
+        assert_eq!(why, unauthenticated());
+        assert!(admission.devices.is_empty());
+    }
 }

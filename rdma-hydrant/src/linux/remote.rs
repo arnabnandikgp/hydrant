@@ -1,8 +1,10 @@
 use {
     super::{
-        handshake::{Endpoint, HANDSHAKE_DEADLINE, Hello, Landing, Offer, Refusal, Start},
+        handshake::{
+            Challenge, Endpoint, HANDSHAKE_DEADLINE, Hello, Landing, Offer, Proof, Refusal, Start,
+        },
         port::Port,
-        proof::{self, Pact},
+        proof::{self, Nonce, Pact},
         socket::{self, Watched},
         verbs::{Access, AckTimeout, Admits, Block, Domain, QueuePair, Region},
     },
@@ -183,9 +185,9 @@ fn offer(
 ) -> Result<Offered, Unstarted> {
     let said = hello.frame();
     stream.write_all(&said)?;
+    let mut pact = prove(stream, secret.zip(hello.nonce), &said)?;
     let mut heard = [0; Offer::FRAME];
     stream.read_exact(&mut heard)?;
-    let mut pact = Pact::reading(secret, hello.nonce, &Offer::nonce(&heard), &said);
     match Offer::read(&heard, pact.as_mut())? {
         Offer::Admitted {
             endpoint,
@@ -199,6 +201,21 @@ fn offer(
         }),
         Offer::Refused(refusal) => Err(refusal.into()),
     }
+}
+
+fn prove(
+    stream: &mut TcpStream,
+    claim: Option<(&Secret, Nonce)>,
+    said: &[u8],
+) -> Result<Option<Pact>, Unstarted> {
+    let Some((secret, nonce)) = claim else {
+        return Ok(None);
+    };
+    let mut heard = [0; Challenge::FRAME];
+    stream.read_exact(&mut heard)?;
+    let mut pact = Challenge::read(&heard, secret, &nonce, said).ok_or(Refusal::Unauthenticated)?;
+    stream.write_all(&Proof::frame(&mut pact))?;
+    Ok(Some(pact))
 }
 
 enum Unstarted {
