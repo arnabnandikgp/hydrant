@@ -61,7 +61,11 @@ A first measurement was wrong: a test-harness helper ran once a second on any CP
 
 - The plugin serves from inside the validator, so its serving CPU is part of the validator's; hydrant's is a separate process.
 - Memory per client: about 81 KB in hydrant's daemon, against 408 KB in the validator for the plugin.
-- RDMA was not run on this load, and has not been measured with many readers on separate machines.
+- RDMA was not run on this load. The READMEs give estimates for small updates and readers on separate machines:
+  - Basis: a probe on the NIC in which one thread writes the same 328-byte frame to N queue pairs, one write each, and a spinning reader times when it becomes visible. With 16 readers the first, middle and last see it after 1.5, 2.9 and 3.9 µs; with 64, after 5.9, 9.4 and 12.1 µs; with 256, after 5.9, 22.7 and 42.9 µs. That is 0.16 µs per reader. Posting costs the thread 150 ns per reader.
+  - A reader's median is taken as the shared ring's median on this load (2.2 µs) plus the middle reader's delay, and its p99 as the shared ring's p99 (14.2 µs) plus the last reader's delay: 5 / 18 µs at 16 readers and 25 / 57 µs at 256. The 1,000 row extends the 0.16 µs per reader: 0.09 / 0.18 ms.
+  - Larger updates are bounded by the link, not the thread: with 6 KB frames and 256 readers on this NIC's loopback the middle and last readers wait 105 and 221 µs.
+  - The exporter on `main` does not work this way yet: it uses a thread and a copy of every update per reader. The one that does is being built.
 
 ## What causes each figure
 

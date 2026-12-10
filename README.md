@@ -23,13 +23,13 @@ The validator spends **3.8x less time per update** with one client, 216 ns again
 
 On a lighter load (about 800 updates a second, an earlier build), up to 1,000 clients, p50 / p99:
 
-| Clients | geyser plugin | hydrant gRPC |
-|---|---|---|
-| 16 | 37 µs / 190 µs | **21 µs / 83 µs** |
-| 256 | 1.8 ms / 32 ms | **0.3 ms / 1.4 ms** |
-| 1,000 | 7.4 ms / 184 ms | **1.9 ms / 21 ms** |
+| Clients | geyser plugin | hydrant gRPC | hydrant RDMA (estimated) |
+|---|---|---|---|
+| 16 | 37 µs / 190 µs | **21 µs / 83 µs** | 5 µs / 18 µs |
+| 256 | 1.8 ms / 32 ms | **0.3 ms / 1.4 ms** | 25 µs / 57 µs |
+| 1,000 | 7.4 ms / 184 ms | **1.9 ms / 21 ms** | 0.09 ms / 0.18 ms |
 
-gRPC serves 1,000 clients with 0.7 cores outside the validator, against 2.2 cores inside it for the plugin. RDMA is measured with one reader, where it is faster than gRPC: 12 µs against 19 µs.
+gRPC is measured at every row, and it serves 1,000 clients with 0.7 cores outside the validator, against 2.2 cores inside it for the plugin. RDMA is measured with one reader, where it is faster than gRPC: 12 µs against 19 µs. Its other rows are estimates for small updates and readers on separate machines, from the measured cost of one thread writing to that many readers through the NIC (0.16 µs per reader); the exporter that serves many readers that way is being built.
 
 All figures are measured on one machine. Every figure and how it was measured: [measurements](solana-hydrant/docs/benchmarks.md).
 
