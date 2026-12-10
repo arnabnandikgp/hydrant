@@ -16,7 +16,7 @@ enum Command {
         pace: Pace,
     },
     /// Print every account exported at ADDR, from SLOT if the journal still holds it
-    Follow { addr: SocketAddr, slot: Option<u64> },
+    Receive { addr: SocketAddr, slot: Option<u64> },
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -26,11 +26,11 @@ fn main() -> Result<(), Box<dyn Error>> {
             addr,
             pace,
         } => Ok(Exporter::<AccountMeta>::bind(&share_dir, addr)?.serve(pace)?),
-        Command::Follow { addr, slot } => follow(addr, slot),
+        Command::Receive { addr, slot } => receive(addr, slot),
     }
 }
 
-fn follow(addr: SocketAddr, slot: Option<u64>) -> Result<(), Box<dyn Error>> {
+fn receive(addr: SocketAddr, slot: Option<u64>) -> Result<(), Box<dyn Error>> {
     let mut receiver = Receiver::over(Remote::connect(addr)?);
     if let Some(slot) = slot
         && let Err(incomplete) = receiver.seek(slot)

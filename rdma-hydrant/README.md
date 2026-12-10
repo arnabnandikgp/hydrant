@@ -56,7 +56,7 @@ cargo run --release --example rdma -- receive 192.168.1.5:9100
 
 ```
 cargo run --release -p solana-hydrant --example rdma -- export /tmp/share 192.168.1.5:9100
-cargo run --release -p solana-hydrant --example rdma -- follow 192.168.1.5:9100 [SLOT]
+cargo run --release -p solana-hydrant --example rdma -- receive 192.168.1.5:9100 [SLOT]
 ```
 
 ## How it works

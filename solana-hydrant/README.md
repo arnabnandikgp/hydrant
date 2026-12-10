@@ -77,47 +77,24 @@ AGAVE_EVENTS=accounts.update agave-validator --ledger <ledger> --account-update-
 Use any Yellowstone client. Updates can be larger than tonic's 4 MiB default, so raise the limit:
 
 ```rust
-use {
-    solana_pubkey::Pubkey,
-    std::{env, error::Error},
-    tokio::runtime::Builder,
-    tokio_stream::once,
-    yellowstone_grpc_proto::geyser::{
-        SubscribeRequest, SubscribeRequestFilterAccounts, geyser_client::GeyserClient,
-        subscribe_update::UpdateOneof,
-    },
+let client = GeyserClient::connect("http://127.0.0.1:10000").await?;
+let mut client = client.max_decoding_message_size(64 << 20);
+let request = SubscribeRequest {
+    accounts: [("all".to_owned(), SubscribeRequestFilterAccounts::default())].into(),
+    ..Default::default()
 };
-
-const DEFAULT_ADDRESS: &str = "http://127.0.0.1:10000";
-const LARGEST_MESSAGE: usize = 64 << 20;
-
-fn main() -> Result<(), Box<dyn Error>> {
-    let address = env::args().nth(1).unwrap_or(DEFAULT_ADDRESS.to_owned());
-    let runtime = Builder::new_current_thread().enable_all().build()?;
-    runtime.block_on(subscribe(address))
-}
-
-async fn subscribe(address: String) -> Result<(), Box<dyn Error>> {
-    let client = GeyserClient::connect(address).await?;
-    let request = SubscribeRequest {
-        accounts: [("all".to_owned(), SubscribeRequestFilterAccounts::default())].into(),
-        ..Default::default()
-    };
-    let mut client = client.max_decoding_message_size(LARGEST_MESSAGE);
-    let mut updates = client.subscribe(once(request)).await?.into_inner();
-    while let Some(update) = updates.message().await? {
-        if let Some(UpdateOneof::Account(account)) = update.update_oneof
-            && let Some(info) = account.account
-        {
-            let pubkey = Pubkey::try_from(info.pubkey.as_slice())?;
-            println!("{pubkey} {} {}", account.slot, info.data.len());
-        }
+let mut updates = client.subscribe(once(request)).await?.into_inner();
+while let Some(update) = updates.message().await? {
+    if let Some(UpdateOneof::Account(account)) = update.update_oneof
+        && let Some(info) = account.account
+    {
+        let pubkey = Pubkey::try_from(info.pubkey.as_slice())?;
+        println!("{pubkey} {} {}", account.slot, info.data.len());
     }
-    Ok(())
 }
 ```
 
-[`examples/grpc.rs`](examples/grpc.rs) is this program.
+[`examples/grpc.rs`](examples/grpc.rs) is the complete program. It also takes a slot to replay from.
 
 Filters, statuses and differences from the plugin: [docs/grpc.md](docs/grpc.md).
 
@@ -145,7 +122,13 @@ loop {
 
 ## Reading from another machine
 
-With [`rdma-hydrant`](../rdma-hydrant), a program on another machine follows the same journal through a ring the exporter fills with RDMA writes. [`examples/rdma.rs`](examples/rdma.rs) runs the exporter next to the daemon and prints accounts on the other machine.
+With [`rdma-hydrant`](../rdma-hydrant), a program on another machine follows the same journal through a ring the exporter fills with RDMA writes. The reader differs from the same-machine one by its first line:
+
+```rust
+let mut receiver = Receiver::over(Remote::connect("192.168.1.5:9100")?);
+```
+
+[`examples/rdma.rs`](examples/rdma.rs) is the complete program: `export` runs next to the daemon and `receive` prints accounts on the other machine.
 
 ## Documentation
 

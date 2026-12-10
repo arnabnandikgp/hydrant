@@ -1,7 +1,10 @@
 use {
     clap::Parser,
     solana_hydrant::{Received, Receiver},
-    std::{error::Error, path::PathBuf},
+    std::{
+        error::Error,
+        path::{Path, PathBuf},
+    },
 };
 
 #[derive(Parser)]
@@ -12,8 +15,12 @@ struct Args {
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args = Args::parse();
-    let mut receiver = Receiver::attach_when_serving(&args.share_dir)?;
-    if let Some(slot) = args.slot
+    receive(&args.share_dir, args.slot)
+}
+
+fn receive(share_dir: &Path, slot: Option<u64>) -> Result<(), Box<dyn Error>> {
+    let mut receiver = Receiver::attach_when_serving(share_dir)?;
+    if let Some(slot) = slot
         && let Err(incomplete) = receiver.seek(slot)
     {
         eprintln!("no replay: {incomplete:?}");
