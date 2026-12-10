@@ -4,7 +4,7 @@ use {
         account::{AccountMeta, SCHEMA},
         suffix,
     },
-    hydrant::journal::{Copied, Followed, Follower, Next},
+    hydrant::journal::{Copied, Followed, Follower, Next, Source},
     solana_pubkey::Pubkey,
     std::{ops::Range, path::Path},
 };
@@ -32,8 +32,8 @@ pub enum Received<'r> {
     Ended,
 }
 
-pub struct Receiver {
-    follower: Follower<AccountMeta>,
+pub struct Receiver<S: Source<AccountMeta> = Follower<AccountMeta>> {
+    source: S,
     buffer: Vec<u8>,
     floor: u64,
 }
@@ -47,17 +47,27 @@ impl Receiver {
     pub fn attach_when_serving(share_dir: &Path) -> Result<Self, AttachError> {
         Follower::attach_when_serving(share_dir, SCHEMA).map(Self::over)
     }
+}
+
+impl<S: Source<AccountMeta>> Receiver<S> {
+    pub fn over(source: S) -> Self {
+        Self {
+            source,
+            buffer: Vec::new(),
+            floor: 0,
+        }
+    }
 
     /// Updates below the slot are skipped until the first gap.
     pub fn seek(&mut self, slot: u64) -> Result<(), Incomplete> {
         self.floor = slot;
-        self.follower.seek(slot)
+        self.source.seek(slot)
     }
 
     #[expect(clippy::should_implement_trait, reason = "next borrows the receiver")]
     pub fn next(&mut self) -> Received<'_> {
         loop {
-            let stored = match self.follower.next() {
+            let stored = match self.source.next() {
                 Next::Event(event) => Stored::from(&event),
                 Next::Gap { cause, resume } => {
                     self.floor = 0;
@@ -68,35 +78,33 @@ impl Receiver {
                 Next::Ended(_) | Next::Gone => return Received::Ended,
             };
             if stored.slot >= self.floor
-                && let Some(kept) = self.copy(&stored)
+                && let Some(data) = self.fetch(&stored)
             {
-                return self.account(&stored, kept);
+                return self.account(&stored, data);
             }
         }
     }
 
     pub fn park(&mut self) {
-        self.follower.park();
+        self.source.park();
     }
 
-    fn over(follower: Follower<AccountMeta>) -> Self {
-        Self {
-            follower,
-            buffer: Vec::new(),
-            floor: 0,
-        }
-    }
-
-    fn copy(&mut self, stored: &Stored) -> Option<usize> {
+    fn fetch(&mut self, stored: &Stored) -> Option<Range<usize>> {
         let data = stored.data_range()?;
-        let copied = self
-            .follower
-            .copy_into(data.start..stored.len, &mut self.buffer);
-        (copied == Copied::Whole).then_some(data.len())
+        let fetched = self.source.lend(data.start..stored.len).is_some()
+            || self
+                .source
+                .copy_into(data.start..stored.len, &mut self.buffer)
+                == Copied::Whole;
+        fetched.then_some(data)
     }
 
-    fn account(&self, stored: &Stored, kept: usize) -> Received<'_> {
-        let (data, suffix) = self.buffer.split_at(kept);
+    fn account(&self, stored: &Stored, data: Range<usize>) -> Received<'_> {
+        let fetched = self
+            .source
+            .lend(data.start..stored.len)
+            .unwrap_or(&self.buffer);
+        let (data, suffix) = fetched.split_at(data.len());
         let suffix = suffix::decode(suffix).unwrap_or_default();
         let meta = &stored.meta;
         Received::Account(Account {
@@ -140,7 +148,7 @@ impl Stored {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use {super::*, crate::suffix::captured, hydrant::journal::Parked};
 
     const PREFIX: u8 = 10;
     const SUFFIX: u8 = 20;
@@ -163,11 +171,111 @@ mod tests {
         assert_eq!(stored_of(0).data_range(), None);
     }
 
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Hands {
+        Lent,
+        Copied,
+    }
+
+    struct Handing {
+        updates: Vec<(u64, Vec<u8>)>,
+        held: Option<(u64, Vec<u8>)>,
+        meta: AccountMeta,
+        hands: Hands,
+    }
+
+    impl Handing {
+        fn of(hands: Hands) -> Self {
+            let suffix = captured::full();
+            let wire = |data: &[u8]| [&[0; PREFIX as usize], data, &suffix].concat();
+            Self {
+                updates: vec![(SECOND_SLOT, wire(&DATA[..2])), (FIRST_SLOT, wire(&DATA))],
+                held: None,
+                meta: AccountMeta::framed_by(PREFIX, suffix.len() as u8),
+                hands,
+            }
+        }
+
+        fn held(&self, range: Range<usize>, wanted: Hands) -> Option<&[u8]> {
+            let (_, wire) = self.held.as_ref().filter(|_| self.hands == wanted)?;
+            wire.get(range)
+        }
+    }
+
+    impl Source<AccountMeta> for Handing {
+        fn next(&mut self) -> Next<'_, AccountMeta> {
+            self.held = self.updates.pop();
+            match &self.held {
+                Some((slot, wire)) => Next::Event(Followed {
+                    seq: *slot,
+                    horizon: *slot,
+                    position: *slot,
+                    meta: &self.meta,
+                    len: wire.len(),
+                }),
+                None => Next::Idle,
+            }
+        }
+
+        fn copy(&mut self, range: Range<usize>, out: &mut [u8]) -> Copied {
+            match self.held(range, Hands::Copied) {
+                Some(bytes) => {
+                    out.copy_from_slice(bytes);
+                    Copied::Whole
+                }
+                None => Copied::Refused,
+            }
+        }
+
+        fn copy_into(&mut self, range: Range<usize>, out: &mut Vec<u8>) -> Copied {
+            out.resize(range.len(), 0);
+            self.copy(range, out)
+        }
+
+        fn lend(&self, range: Range<usize>) -> Option<&[u8]> {
+            self.held(range, Hands::Lent)
+        }
+
+        fn park(&mut self) -> Parked {
+            Parked::TimedOut
+        }
+
+        fn seek(&mut self, _slot: u64) -> Result<(), Incomplete> {
+            Err(Incomplete {
+                complete_from: None,
+            })
+        }
+    }
+
+    const FIRST_SLOT: u64 = 7;
+    const SECOND_SLOT: u64 = 8;
+    const DATA: [u8; 5] = [1, 2, 3, 4, 5];
+
+    #[test]
+    fn a_receiver_reads_the_same_data_and_suffix_whether_its_source_lends_or_copies() {
+        for hands in [Hands::Lent, Hands::Copied] {
+            let mut receiver = Receiver::over(Handing::of(hands));
+
+            let Received::Account(account) = receiver.next() else {
+                panic!("an account");
+            };
+            assert_eq!((account.slot, account.data), (FIRST_SLOT, &DATA[..]));
+            assert_eq!(account.write_version, 0x1234_5678_9abc);
+            assert_eq!(account.bank_id, 7);
+            assert_eq!(account.created_at_ns, captured::CREATED_AT_NS);
+            assert_eq!(account.txn_signature, Some(&[0xab; 64]));
+            let Received::Account(account) = receiver.next() else {
+                panic!("a second account");
+            };
+            assert_eq!((account.slot, account.data), (SECOND_SLOT, &DATA[..2]));
+            assert_eq!(receiver.next(), Received::Idle);
+        }
+    }
+
     #[cfg(all(target_os = "linux", not(miri)))]
     mod shared {
         use {
             super::*,
-            crate::suffix::captured,
             hydrant::journal::{
                 Ended, JournalConfig, Lost, Observer, Opened, Port, Share, SweepStats, Writer, open,
             },
@@ -181,7 +289,6 @@ mod tests {
 
         const BUDGET: usize = 2 << 20;
         const LARGEST_UPDATE: usize = 256 << 10;
-        const DATA: [u8; 5] = [1, 2, 3, 4, 5];
         const FLOOD: u64 = 1024;
         const FLOODED_DATA: usize = 8 << 10;
 

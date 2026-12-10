@@ -82,6 +82,10 @@ impl AccountMeta {
 // SAFETY: the meta is integers and byte arrays only, so every bit pattern is a valid value
 unsafe impl hydrant::journal::Plain for AccountMeta {}
 
+impl hydrant::journal::Schema for AccountMeta {
+    const SCHEMA: u64 = SCHEMA;
+}
+
 const _: () =
     assert!(hydrant::journal::record_bytes::<AccountMeta>() == hydrant::journal::RECORD_BYTES);
 

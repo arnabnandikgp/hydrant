@@ -52,5 +52,6 @@ pub mod bench {
     pub use grpc_hydrant::frames::Head;
 }
 
+pub use account::{AccountMeta, SCHEMA};
 pub use account_event::{AccountHeader, AccountPublisher};
 pub use client::{Account, AttachError, Cause, Incomplete, Received, Receiver};
