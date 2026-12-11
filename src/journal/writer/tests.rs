@@ -943,6 +943,27 @@ fn a_first_event_at_the_largest_horizon_leaves_no_replay_complete() {
 }
 
 #[test]
+fn a_floor_past_a_horizon_one_below_the_largest_position_is_the_floor_past_the_largest() {
+    let floor_past = |horizon: u64| {
+        let Opened {
+            mut writer,
+            mut ports,
+            observer,
+        } = open_tiny::<Id>(SEGMENT, 8, 1);
+        writer.put(&[1; SMALL], Id(1), horizon);
+        writer.put(&[1; SMALL], Id(1), u64::MAX);
+        writer.end_sweep(SweepStats::default());
+        (observer.complete_from(), ports[0].cursor_from(u64::MAX))
+    };
+
+    let (below, replay) = floor_past(u64::MAX - 2);
+    assert_eq!(below, Some(u64::MAX - 1));
+    assert!(replay.is_ok());
+    assert_eq!(floor_past(u64::MAX - 1), (Some(u64::MAX), NO_REPLAY));
+    assert_eq!(floor_past(u64::MAX), (Some(u64::MAX), NO_REPLAY));
+}
+
+#[test]
 fn a_loss_of_unknown_extent_at_the_largest_horizon_resumes_at_it_and_leaves_no_replay_complete() {
     let Opened {
         mut writer,

@@ -39,6 +39,10 @@ pub struct Incomplete {
 
 impl Incomplete {
     /// A floor at the largest position stands for one past it, which no position reaches: no replay is complete.
+    ///
+    /// That also refuses a replay from the largest position when the horizon stopped one below it, which would be complete. The refusal is forced by what a floor is, not chosen:
+    /// the floor is one `u64` in the journal's control page, which a follower in another process reads and which the wire carries as it is, and the step past a horizon at the largest position saturates to the same value as the step past the one below it.
+    /// Telling the two apart takes a bit the page and the wire do not have, so the ambiguous value is read as the case in which a replay would miss events.
     pub(super) fn refuses(floor: u64, position: u64) -> bool {
         position < floor || floor == u64::MAX
     }
