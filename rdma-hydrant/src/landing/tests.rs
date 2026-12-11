@@ -10,6 +10,8 @@ use {
             frame_bytes, line,
         },
         reader::{EMPTY_POLLS_PER_LIVENESS_CHECK, STEPS_PER_NEXT, UNSETTLED_FOR},
+        stream::Stream,
+        sum::Seed,
     },
     hydrant::{
         Event, Received, Subscriber,
@@ -25,24 +27,24 @@ use {
     },
 };
 
-const SIZES: [usize; 6] = [0, 1, 200, 4096, 65_536, 3 << 20];
-const LARGEST: usize = 3 << 20;
+const SIZES: [usize; 6] = [0, 1, 200, 4096, CHUNK, LARGEST];
+const LARGEST: usize = if cfg!(miri) { 32 << 10 } else { 3 << 20 };
 const SMALL_PAYLOAD: usize = 200;
 const SMALL_RING: usize = 2048;
 const TINY: usize = 8;
 const BURST: u64 = 10;
-const MEGABYTE: usize = 1 << 20;
+const BIG: usize = if cfg!(miri) { 8 << 10 } else { 1 << 20 };
 const CHUNKS: usize = 4;
 const LAPS: usize = 8;
 const FLOOD: u64 = 100;
 const STALE_SEQ: u64 = 0;
 const ABSURD_BODY: usize = u32::MAX as usize;
 const BAD_KIND: u32 = 9;
-const READER_COUNTS: [usize; 4] = [1, 2, 16, 300];
+const READER_COUNTS: [usize; 4] = [1, 2, 5, if cfg!(miri) { 9 } else { 300 }];
 const SCRIPTED: u64 = 24;
 const JOIN_ORDERS: [[u64; 3]; 5] = [[0, 0, 0], [0, 3, 7], [7, 3, 0], [2, 2, 9], [11, 0, 5]];
 const LAND_ALL_EVERY: u64 = 3;
-const FUZZ_ROUNDS: u64 = 3000;
+const FUZZ_ROUNDS: u64 = if cfg!(miri) { 40 } else { 3000 };
 const FUZZ_NEXTS: usize = 8;
 const FUZZ_KINDS: u64 = 8;
 const FUZZ_SEED: u64 = 0x9E37_79B9_7F4A_7C15;
@@ -51,17 +53,21 @@ const AHEAD_SEQ: u64 = 5;
 const COALESCED: u64 = 6;
 const A_MINUTE: Duration = Duration::from_secs(60);
 const DEAD: usize = 1;
-const SHORT_GRACE: Duration = Duration::from_millis(20);
-const MANY_GONE: usize = 300;
+const SHORT_GRACE: Duration = Duration::from_millis(if cfg!(miri) { 1000 } else { 20 });
+const MANY_GONE: usize = if cfg!(miri) { 9 } else { 300 };
 const DIES_AT: [u64; 3] = [0, 4, 8];
 const PENDING: usize = 0;
 const CHOKED: usize = 2;
 const TAKING: [usize; 3] = [PENDING, 1, CHOKED];
 const NEVER_CONSUMES: usize = 3;
-const QUIET_READERS: [usize; 2] = [1, 1000];
+const QUIET_READERS: [usize; 2] = [1, if cfg!(miri) { 12 } else { 1000 }];
+/// Miri tries every eighth fill level, which keeps two at which a stop meets a jump.
+const FILL_STEP: usize = if cfg!(miri) { 8 } else { 1 };
 const DUE_TOGETHER: usize = 2;
 const LONE_BURST: u64 = 2;
-const LONGEST_WRITE: usize = 5 * LINE;
+const LONGEST_WRITE: usize = 7 * LINE;
+const STAGED: [usize; 5] = [0, 1, 200, 4096, 20_000];
+const PIECES: [usize; 6] = [1, 63, 64, 500, 4096, 10_001];
 const CHOKED_LANE: usize = 0;
 
 fn small() -> Shape {
@@ -153,12 +159,45 @@ fn a_burst_longer_than_one_write_may_carry_goes_out_in_whole_lines_of_at_most_th
     let frames: usize = (0..BURST)
         .map(|meta| frame_bytes(event_body::<u64>(meta as usize * 100)))
         .sum();
+    let ragged = frames % LONGEST_WRITE;
+    assert!(
+        ragged > 0,
+        "the burst ends in a write shorter than the most"
+    );
     let mut lens = vec![LONGEST_WRITE; frames / LONGEST_WRITE];
-    lens.push(frames % LONGEST_WRITE);
+    lens.push(ragged);
     for (lane, got) in got.iter().enumerate() {
         assert_eq!(rig.data_lens(lane), lens);
         assert_eq!(*got, events(0..BURST, |meta| meta as usize * 100));
     }
+}
+
+#[test]
+fn an_event_of_several_chunks_goes_out_in_order_in_whole_lines_of_at_most_one_write() {
+    let mut rig = Rig::new(Shape::offered::<u64>(LARGEST), Landing::Whole, 0);
+    rig.carry_at_most(LONGEST_WRITE + WORD);
+    rig.join();
+    let len = CHUNKS * CHUNK;
+    rig.push(Item::event(1, len));
+
+    let got = rig.settle(&[0]);
+
+    let data: Vec<_> = rig
+        .posts(0)
+        .into_iter()
+        .filter(|post| post.sent == Sent::Data)
+        .collect();
+    let frame = frame_bytes(event_body::<u64>(len));
+    assert!(
+        data.iter()
+            .all(|post| post.len <= LONGEST_WRITE && post.len.is_multiple_of(LINE))
+    );
+    assert!(
+        data.windows(2)
+            .all(|pair| pair[1].at == pair[0].at + pair[0].len as u64)
+    );
+    assert_eq!(data.iter().map(|post| post.len).sum::<usize>(), frame);
+    assert_eq!(got, [vec![Got::event(1, len)]]);
 }
 
 #[test]
@@ -205,7 +244,7 @@ fn a_half_landed_batch_delivers_only_the_frames_that_landed_whole() {
 
 #[test]
 fn a_frame_that_does_not_fit_before_the_ring_end_follows_a_jump_at_every_fill_level() {
-    for fill in 0..SMALL_RING / LINE {
+    for fill in (0..SMALL_RING / LINE).step_by(FILL_STEP) {
         let mut rig = Rig::new(small(), Landing::Whole, 1);
         for meta in 0..fill as u64 {
             rig.push(Item::event(meta, TINY));
@@ -470,7 +509,8 @@ fn readers_that_stop_acknowledging_at_different_points_are_cut_on_one_clock() {
     assert_eq!(survivor, events(0..FLOOD, |_| TINY));
     assert!(dead.iter().all(|lane| rig.closed(*lane)));
     assert_eq!(rig.tally().dropped, DIES_AT.len() as u64);
-    assert!(cut_within < SHORT_GRACE, "{cut_within:?}");
+    // Under Miri the settling alone runs longer than a grace, so its clock says nothing about how many graces were waited.
+    assert!(cfg!(miri) || cut_within < SHORT_GRACE, "{cut_within:?}");
 }
 
 #[test]
@@ -677,7 +717,7 @@ fn a_shut_fan_out_ends_every_reader_with_a_shutdown_after_what_was_staged() {
 #[test]
 fn a_stop_delivers_what_was_staged_then_the_end_and_cuts_a_reader_that_never_consumes() {
     let mut jumped_at_the_stop = 0;
-    for fill in 0..SMALL_RING / LINE {
+    for fill in (0..SMALL_RING / LINE).step_by(FILL_STEP) {
         let mut rig = Rig::new(small(), Landing::Whole, TAKING.len() + 1);
         rig.set_grace(NEVER_CONSUMES, SHORT_GRACE);
         let filled = FLOOD + fill as u64;
@@ -799,12 +839,11 @@ fn a_large_event_goes_out_one_write_per_chunk_with_the_tail_seal_in_the_last() {
 
     rig.settle(&[]);
 
-    let head = BODY_AT + event_body::<u64>(0);
     let frame = frame_bytes(event_body::<u64>(len));
-    let mut lens = vec![head + CHUNK];
-    lens.extend([CHUNK; CHUNKS - 1]);
-    lens.push(frame - head - CHUNKS * CHUNK);
+    let mut lens = vec![CHUNK; CHUNKS];
+    lens.push(frame - CHUNKS * CHUNK);
     assert_eq!(rig.data_lens(0), lens);
+    assert!(lens.iter().all(|len| len.is_multiple_of(LINE)));
     assert!(lens[CHUNKS] > WORD);
     assert_eq!(rig.drain(0), vec![Got::event(1, len)]);
 }
@@ -946,6 +985,70 @@ fn a_frame_whose_first_and_last_lines_landed_before_a_middle_one_waits_for_it() 
 }
 
 #[test]
+fn a_frame_staged_in_pieces_carries_the_sum_of_the_frame_it_ends_up_as() {
+    let shape = Shape::offered::<u64>(STAGED[STAGED.len() - 1]);
+    let key = Key::random();
+    let slab = vec![0; shape.capacity()].into_boxed_slice();
+    let mut stream = Stream::new(slab, shape, key);
+    let mut at = 0;
+
+    for (tag, len) in STAGED.into_iter().enumerate() {
+        let body = event_body::<u64>(len);
+        stream.open(Kind::Event, body, 0);
+        for piece in PIECES
+            .into_iter()
+            .take_while(|piece| BODY_AT + piece + LINE < frame_bytes(body))
+        {
+            stream.body(body)[..piece].copy_from_slice(&pattern(tag as u64, piece));
+            stream.publish(BODY_AT + piece);
+        }
+        stream
+            .body(body)
+            .copy_from_slice(&pattern(tag as u64, body));
+        stream.commit();
+
+        let frame = &stream.slab()[at..][..frame_bytes(body)];
+        let stored = frame[frame.len() - TRAILER..][..WORD].try_into().unwrap();
+        assert_eq!(
+            u64::from_le_bytes(stored),
+            Seed::of(key).sum_of(frame),
+            "{len}"
+        );
+        at += frame.len();
+    }
+}
+
+#[test]
+fn a_middle_line_changed_after_the_reader_summed_the_frame_is_not_in_what_it_delivers() {
+    let mut rig = Rig::new(small(), Landing::Whole, 1);
+    rig.push(Item::event(1, SMALL_PAYLOAD));
+    rig.turn();
+    let whole = rig.snapshot(0);
+    let frame = LINE..LINE + frame_bytes(event_body::<u64>(SMALL_PAYLOAD));
+    let Next::Event(event) = rig.reader(0).next() else {
+        panic!("the event that landed whole");
+    };
+    let fields = (event.seq, event.horizon, event.position, *event.meta);
+
+    for changed in frame.clone().step_by(LINE) {
+        let mut ring = whole.clone();
+        ring[changed..][..LINE].fill(u8::MAX);
+        rig.restore(0, &ring);
+        let (mut all, mut part) = (Vec::new(), [0; TINY]);
+        let last = SMALL_PAYLOAD - TINY..SMALL_PAYLOAD;
+
+        assert_eq!(
+            rig.reader(0).copy_into(0..SMALL_PAYLOAD, &mut all),
+            Copied::Whole
+        );
+        assert_eq!(rig.reader(0).copy(last.clone(), &mut part), Copied::Whole);
+        assert_eq!(all, pattern(1, SMALL_PAYLOAD), "line {changed}");
+        assert_eq!(part, pattern(1, SMALL_PAYLOAD)[last], "line {changed}");
+    }
+    assert_eq!(fields, (1, horizon_of(1), position_of(1), 1));
+}
+
+#[test]
 fn a_sealed_frame_whose_sum_never_matches_ends_the_stream_once_it_had_time_to_settle() {
     let mut rig = Rig::new(small(), Landing::Whole, 1);
     rig.push(Item::event(1, SMALL_PAYLOAD));
@@ -980,8 +1083,8 @@ fn a_torn_frame_is_stepped_over_whatever_its_unfinished_body_and_sum_hold() {
 #[test]
 fn a_frame_half_landed_is_not_delivered_and_its_staging_is_kept_until_it_completes() {
     let mut rig = Rig::new(Shape::offered::<u64>(LARGEST), Landing::Halves, 1);
-    rig.push(Item::event(1, MEGABYTE));
-    rig.push(Item::event(2, MEGABYTE));
+    rig.push(Item::event(1, BIG));
+    rig.push(Item::event(2, BIG));
 
     rig.settle(&[]);
     assert!(matches!(rig.reader(0).next(), Next::Idle));
@@ -990,7 +1093,7 @@ fn a_frame_half_landed_is_not_delivered_and_its_staging_is_kept_until_it_complet
 
     assert_eq!(
         rig.settle(&[0]),
-        [vec![Got::event(1, MEGABYTE), Got::event(2, MEGABYTE)]]
+        [vec![Got::event(1, BIG), Got::event(2, BIG)]]
     );
 }
 

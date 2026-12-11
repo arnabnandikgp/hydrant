@@ -193,10 +193,12 @@ impl<B: DerefMut<Target = [u8]>> Stream<B> {
         self.horizon = horizon;
     }
 
-    /// Lets the last frame's first `through` bytes be sent, which stops short of its last line and are final from here on.
+    /// Lets the whole lines in the last frame's first `through` bytes be sent, which stop short of its last line and are final from here on.
+    ///
+    /// A frame starts on a line, so what is ready always ends on one, and every write is a whole number of lines.
     pub(super) fn publish(&mut self, through: usize) {
-        self.ready = self.last().at + through as u64;
-        self.sum_lines(self.ready - self.ready % LINE as u64);
+        self.ready = self.last().at + (through - through % LINE) as u64;
+        self.sum_lines(self.ready);
     }
 
     pub(super) fn published(&self) -> bool {

@@ -20,8 +20,9 @@ use {
     },
 };
 
-pub(super) const CHUNK: usize = 64 << 10;
-const BATCH_BYTES: usize = 256 << 10;
+/// How much of an event is copied and published at a time; Miri runs the same paths over small chunks.
+pub(super) const CHUNK: usize = if cfg!(miri) { 4 << 10 } else { 64 << 10 };
+const BATCH_BYTES: usize = 4 * CHUNK;
 const BATCHES_PER_STAGING: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -145,14 +145,6 @@ impl Region {
         }
     }
 
-    pub(super) fn field(&self, at: usize) -> u64 {
-        u64::from_le(self.read(at))
-    }
-
-    pub(super) fn half(&self, at: usize) -> u32 {
-        u32::from_le(self.read(at))
-    }
-
     pub(super) fn read<T: Plain>(&self, at: usize) -> T {
         assert!(at + size_of::<T>() <= self.capacity);
         let mut value = MaybeUninit::<T>::uninit();
