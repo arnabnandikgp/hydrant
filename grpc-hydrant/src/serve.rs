@@ -136,7 +136,6 @@ pub fn start<P: Protocol>(
     let stats = Stats {
         observer: observer.clone(),
         subscribers: subscribers.clone(),
-        quotas: quotas.clone(),
         dropped: dropped.clone(),
         discarded: config.discarded.clone(),
         loads: loads.clone(),

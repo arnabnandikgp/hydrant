@@ -466,7 +466,7 @@ mod tests {
         }
         drop(fixture.body);
 
-        let closed = fixture.subscribers.traffic().read(Vec::new()).closed;
+        let closed = fixture.subscribers.traffic().read().closed;
         assert_eq!((closed.messages, closed.bytes), (PINGS as u64, sent));
     }
 
@@ -542,7 +542,7 @@ mod tests {
         assert_eq!(Delivered::of(&messages[0]).data, event.data());
         let trailers = received.trailers.expect("the shutdown status follows");
         assert_eq!(trailers.get("grpc-status").unwrap().as_bytes(), UNAVAILABLE);
-        let closed = subscribers.traffic().read(Vec::new()).closed;
+        let closed = subscribers.traffic().read().closed;
         assert_eq!((closed.messages, closed.bytes), (1, sent));
     }
 

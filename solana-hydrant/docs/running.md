@@ -245,10 +245,10 @@ Close reasons: `gap`, `lagged`, `overrun`, `incomplete`, `shutdown`, `source_exh
 | `hydrant_subscriber_messages_total{subscriber}` | counter | Messages framed (plugin: `message_sent_count`). |
 | `hydrant_subscriber_bytes_total{subscriber}` | counter | gRPC bytes sent, 5-byte prefix included, compressed size under gzip/zstd (plugin: `service_outbound_bytes`). |
 | `hydrant_subscriber_streams{subscriber}` | gauge | Open streams. |
-| `hydrant_closed_subscribers_messages_total`, `hydrant_closed_subscribers_bytes_total` | counter | Same counts, summed, for subscribers with no open stream. |
+| `hydrant_closed_subscribers_messages_total`, `hydrant_closed_subscribers_bytes_total` | counter | Same counts, summed, for subscribers with no open stream, and for those without a row. |
 
 - Streams report at each ping (10 s) and at end, so values lag by up to 10 s. Bytes trail messages by up to one unflushed chunk.
-- Rows exist while the subscriber has an open stream (zero until its first ping). At the next scrape after its last stream ends, they fold into `hydrant_closed_subscribers_*`. Client-chosen ids cannot grow cardinality.
+- Rows exist while the subscriber has an open stream (zero until its first ping). When its last stream ends, they fold into `hydrant_closed_subscribers_*`, scraped or not. At most 1024 subscribers have a row at once, and the streams of any further one count straight into `hydrant_closed_subscribers_*`. Client-chosen ids cannot grow cardinality.
 - A reconnecting subscriber starts from zero. `rate()` handles it.
 - Labels are escaped (backslash, quote, newline) and cut at 128 bytes. Ids equal in the first 128 bytes share a row.
 

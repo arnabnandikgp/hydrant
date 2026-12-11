@@ -453,7 +453,6 @@ mod tests {
         let stats = Stats {
             observer,
             subscribers: subscribers.clone(),
-            quotas: quotas.clone(),
             dropped: dropped.clone(),
             discarded: Discarded::default(),
             loads: vec![load.clone()],

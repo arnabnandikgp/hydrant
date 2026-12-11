@@ -72,13 +72,6 @@ impl<K: Hash + Eq + Clone> Quota<K> {
         self.counts.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    pub(crate) fn held(&self) -> Vec<(K, usize)> {
-        self.counts()
-            .iter()
-            .map(|(key, held)| (key.clone(), *held))
-            .collect()
-    }
-
     pub(crate) fn take(&self, key: K) -> Fit<K> {
         let mut counts = self.counts();
         let held = counts.entry(key.clone()).or_default();
@@ -158,10 +151,6 @@ impl Quotas {
                 Ok(permit)
             }
         }
-    }
-
-    pub(crate) fn streams(&self) -> Vec<(String, usize)> {
-        self.subscriptions.held()
     }
 
     pub(crate) fn connection(
