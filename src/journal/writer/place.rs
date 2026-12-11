@@ -10,7 +10,7 @@ use {
 };
 
 impl<M: Meta> Writer<M> {
-    fn has_room(&self, arena: usize) -> bool {
+    pub(super) fn has_room(&self, arena: usize) -> bool {
         let geometry = &self.geometry;
         self.open.as_ref().is_some_and(|open| {
             let slots = u64::from(open.records) + u64::from(open.reserved);
@@ -99,13 +99,24 @@ impl<M: Meta> Writer<M> {
         {
             self.relocations += 1;
         }
-        self.ensure_room(len);
+        // the draft is no longer counted open, so opening the next segment may recycle the one it lies in, and into the very slot: its bytes are carried out first
+        let carried = !self.has_room(len);
+        if carried {
+            self.scratch.clear();
+            // SAFETY: the draft was counted open until this commit and nothing was reaped since, so its segment is not recycled and only this thread writes the range
+            let source = unsafe { self.journal.layout.pool[from_slot].inline(from, len) };
+            self.scratch.extend_from_slice(source);
+            self.open_next();
+        }
         let open = self.open.as_mut().expect("an open segment");
         open.back -= len;
         let (to_slot, to) = (open.slot(), open.back);
         let pool = &self.journal.layout.pool;
-        // SAFETY: the source is an open draft of another segment, which is not recycled while the draft is open
-        let source = unsafe { pool[from_slot].inline(from, len) };
+        let source = match carried {
+            true => &self.scratch[..len],
+            // SAFETY: the open segment had room, so nothing was reaped since the draft was counted open: its segment is another one and is not recycled
+            false => unsafe { pool[from_slot].inline(from, len) },
+        };
         // SAFETY: `to..to + len` was just reserved in the open segment and no record or draft overlaps it
         let target = unsafe { pool[to_slot].arena_mut(to, len) };
         target.copy_from_slice(source);

@@ -1,12 +1,16 @@
 use crate::journal::{Cause, Ended};
 
+/// A later version may add a field: it is built with `new` and read by field.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Close {
     pub reason: Reason,
     pub resume: Option<u64>,
 }
 
+/// A later version may add a variant: match it with a wildcard arm.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Reason {
     Gap(Cause),
     Lagged,
@@ -17,7 +21,7 @@ pub enum Reason {
 }
 
 impl Reason {
-    pub const NAMES: [&'static str; 6] = [
+    pub const NAMES: &'static [&'static str] = &[
         "gap",
         "lagged",
         "overrun",
@@ -43,6 +47,10 @@ impl Reason {
 }
 
 impl Close {
+    pub const fn new(reason: Reason, resume: Option<u64>) -> Self {
+        Self { reason, resume }
+    }
+
     pub(crate) fn gap(cause: Cause, resume: u64) -> Self {
         Self::resuming(Reason::Gap(cause), resume)
     }

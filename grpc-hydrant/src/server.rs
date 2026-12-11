@@ -14,7 +14,9 @@ use {
 
 pub struct Server<E>(PhantomData<fn() -> E>);
 
+/// A later version may add a variant: match it with a wildcard arm.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum ServeError {
     Start(StartError),
     Io(io::Error),

@@ -310,11 +310,11 @@ mod tests {
     ) -> (ShardThread<Echo>, hydrant::journal::Writer<()>) {
         let Opened {
             writer, mut ports, ..
-        } = open::<()>(JournalConfig {
-            budget: JOURNAL_BUDGET,
-            ports: 1,
-            ..JournalConfig::default()
-        })
+        } = open::<()>(
+            JournalConfig::default()
+                .with_budget(JOURNAL_BUDGET)
+                .with_ports(1),
+        )
         .unwrap();
         let keepalive = Keepalive {
             timeout: KEEPALIVE_TIMEOUT,

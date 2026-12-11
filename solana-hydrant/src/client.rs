@@ -9,7 +9,9 @@ use {
     std::{ops::Range, path::Path},
 };
 
+/// A later version may add a field: it is read by field and never built or matched in full outside this crate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Account<'r> {
     pub slot: u64,
     pub pubkey: Pubkey,
@@ -277,7 +279,7 @@ mod tests {
         use {
             super::*,
             hydrant::journal::{
-                Ended, JournalConfig, Lost, Observer, Opened, Port, Share, SweepStats, Writer, open,
+                Ended, JournalConfig, Lost, Observer, Opened, Port, SweepStats, Writer, open,
             },
             std::{
                 fs,
@@ -313,16 +315,15 @@ mod tests {
                     writer,
                     ports,
                     observer,
-                } = open::<AccountMeta>(JournalConfig {
-                    budget: BUDGET,
-                    largest_update: LARGEST_UPDATE,
-                    open_drafts: 1,
-                    share: Some(Share {
-                        dir: dir.clone(),
-                        schema: SCHEMA,
-                    }),
-                    ..JournalConfig::default()
-                })
+                    ..
+                } = open::<AccountMeta>(
+                    JournalConfig::default()
+                        .with_budget(BUDGET)
+                        .with_largest_update(LARGEST_UPDATE)
+                        .with_open_drafts(1)
+                        .shared_at(dir.clone(), SCHEMA)
+                        .unwrap(),
+                )
                 .unwrap();
                 Self {
                     dir,

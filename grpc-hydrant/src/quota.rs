@@ -10,19 +10,53 @@ use {
 
 pub const DEFAULT_SUBSCRIPTIONS: usize = 1000;
 
+/// A later version may add a variant: match it with a wildcard arm.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Enforcement {
     #[default]
     Log,
     Refuse,
 }
 
+/// A later version may add a setting: start from `default()` and change settings with the `with_` methods or by assigning the fields.
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub struct QuotaConfig {
     pub subscriptions: usize,
     pub enforcement: Enforcement,
     pub connections_per_ip: usize,
     pub trust_subscription_id: bool,
+}
+
+impl QuotaConfig {
+    pub fn with_subscriptions(self, subscriptions: usize) -> Self {
+        Self {
+            subscriptions,
+            ..self
+        }
+    }
+
+    pub fn with_enforcement(self, enforcement: Enforcement) -> Self {
+        Self {
+            enforcement,
+            ..self
+        }
+    }
+
+    pub fn with_connections_per_ip(self, connections_per_ip: usize) -> Self {
+        Self {
+            connections_per_ip,
+            ..self
+        }
+    }
+
+    pub fn with_trust_subscription_id(self, trust_subscription_id: bool) -> Self {
+        Self {
+            trust_subscription_id,
+            ..self
+        }
+    }
 }
 
 impl Default for QuotaConfig {

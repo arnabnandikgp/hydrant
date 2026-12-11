@@ -235,10 +235,7 @@ async fn gzip_and_zstd_sessions_receive_every_capture_account_byte_identical_to_
 async fn the_scrape_counts_every_message_and_the_framed_and_compressed_bytes_the_sessions_received()
 {
     let address = free_address();
-    let server = support::replay_capture(ServeConfig {
-        metrics: Some(address),
-        ..config(1, 2)
-    });
+    let server = support::replay_capture(config(1, 2).with_metrics(Some(address)));
     let target = support::address(&server).to_string();
 
     let (plain, gzip) = tokio::join!(

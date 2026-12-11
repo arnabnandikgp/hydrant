@@ -3,7 +3,7 @@ mod toy;
 use {
     hydrant::{
         journal::{Cause, Ended, JournalConfig, Lost, Opened, Port, Read, Writer, open},
-        pump::{Polled, Pump, Source, SourceState, SourceStats},
+        pump::{INLINE_DRAFTS, Polled, Pump, Source, SourceState, SourceStats},
         shutdown::ShutdownSignal,
     },
     std::{collections::VecDeque, sync::mpsc},
@@ -24,6 +24,7 @@ struct Script(VecDeque<Step>);
 
 impl Source for Script {
     type Meta = Item;
+    const LARGEST_DRAFT: usize = INLINE_DRAFTS;
 
     fn poll(&mut self, writer: &mut Writer<Item>) -> Polled {
         match self.0.pop_front() {
@@ -91,6 +92,7 @@ struct CountingScript {
 
 impl Source for CountingScript {
     type Meta = Item;
+    const LARGEST_DRAFT: usize = INLINE_DRAFTS;
 
     fn poll(&mut self, writer: &mut Writer<Item>) -> Polled {
         self.script.poll(writer)
@@ -109,8 +111,12 @@ fn a_loss_gap_lands_between_the_updates_it_was_reported_between_and_is_counted_i
         writer,
         mut ports,
         observer,
+        ..
     } = opened();
     let lost = Cause::Dropped { lane: 5, events: 3 };
+    let mut stats = SourceStats::default();
+    stats.cells = 12;
+    stats.rejected_cells = 45;
     let source = CountingScript {
         script: Script(VecDeque::from([
             item(1, 10, 8),
@@ -118,10 +124,7 @@ fn a_loss_gap_lands_between_the_updates_it_was_reported_between_and_is_counted_i
             Step::Gap(lost, Lost::Unknown),
             item(2, 20, 8),
         ])),
-        stats: SourceStats {
-            cells: 12,
-            rejected_cells: 45,
-        },
+        stats,
     };
 
     let report = Pump::new(source, writer, ShutdownSignal::process())
@@ -165,6 +168,7 @@ fn an_empty_poll_ends_the_sweep_and_a_requested_shutdown_closes_the_journal() {
         writer,
         mut ports,
         observer,
+        ..
     } = opened();
     let (signal, trigger) = ShutdownSignal::manual();
     trigger.request();
@@ -251,6 +255,7 @@ struct Watched {
 
 impl Source for Watched {
     type Meta = Item;
+    const LARGEST_DRAFT: usize = INLINE_DRAFTS;
 
     fn poll(&mut self, writer: &mut Writer<Item>) -> Polled {
         let polled = self.script.poll(writer);
@@ -273,6 +278,7 @@ fn a_publisher_death_is_appended_once_per_transition_into_the_dead_state() {
         writer,
         mut ports,
         observer,
+        ..
     } = opened();
     let source = Watched {
         script: Script(VecDeque::from([
@@ -327,6 +333,7 @@ impl Holding {
 
 impl Source for Holding {
     type Meta = Item;
+    const LARGEST_DRAFT: usize = INLINE_DRAFTS;
 
     fn poll(&mut self, writer: &mut Writer<Item>) -> Polled {
         self.script.poll(writer)
@@ -393,6 +400,7 @@ struct Unreadable(Script);
 
 impl Source for Unreadable {
     type Meta = Item;
+    const LARGEST_DRAFT: usize = INLINE_DRAFTS;
 
     fn poll(&mut self, writer: &mut Writer<Item>) -> Polled {
         self.0.poll(writer)
@@ -438,6 +446,7 @@ struct Releasing {
 
 impl Source for Releasing {
     type Meta = Item;
+    const LARGEST_DRAFT: usize = INLINE_DRAFTS;
 
     fn poll(&mut self, _: &mut Writer<Item>) -> Polled {
         Polled::End

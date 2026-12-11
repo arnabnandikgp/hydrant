@@ -24,11 +24,7 @@ pub fn start_ring(
 ) -> io::Result<RingServer> {
     let Opened {
         writer, observer, ..
-    } = open(hydrant::journal::JournalConfig {
-        ports: 0,
-        ..config.journal.clone()
-    })
-    .map_err(io::Error::other)?;
+    } = open(config.journal.clone().with_ports(0)).map_err(io::Error::other)?;
     if let Some(address) = config.metrics {
         let rejected = config.discarded.clone();
         let stats = Stats::journal_only(observer, rejected, Yellowstone::VOCABULARY);
@@ -46,10 +42,7 @@ impl RingServer {
             .pump
             .join()
             .map_err(|_| io::Error::other("pump thread panicked"))?;
-        Ok(ServeReport {
-            pump,
-            shards: Vec::new(),
-        })
+        Ok(ServeReport::new(pump, Vec::new()))
     }
 }
 
@@ -67,10 +60,7 @@ mod tests {
     fn a_ring_only_daemon_journals_the_capture_without_shards_and_scrapes_only_journal_series() {
         let (shutdown, stop) = ShutdownSignal::manual();
         let metrics = free_address();
-        let config = ServeConfig {
-            metrics: Some(metrics),
-            ..crate::serve::defaults()
-        };
+        let config = crate::serve::defaults().with_metrics(Some(metrics));
 
         let server = start_ring(CaptureSource::open(&capture()).unwrap(), shutdown, config);
         let report = server.unwrap().join().unwrap();

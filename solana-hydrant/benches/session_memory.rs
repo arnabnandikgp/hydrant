@@ -36,12 +36,7 @@ fn main() {
         mut writer,
         mut ports,
         ..
-    } = open::<AccountMeta>(JournalConfig {
-        budget: BUDGET,
-        ports: 1,
-        ..JournalConfig::default()
-    })
-    .unwrap();
+    } = open::<AccountMeta>(JournalConfig::default().with_budget(BUDGET).with_ports(1)).unwrap();
     let (mut shard, opener) = Shard::new(ports.remove(0), Routes::default());
     let mut cx = Context::from_waker(Waker::noop());
     append(&mut writer, 1);

@@ -84,11 +84,12 @@ fn main() {
         mut writer,
         ports,
         observer,
-    } = open::<Blob>(JournalConfig {
-        budget,
-        ports: readers,
-        ..JournalConfig::default()
-    })
+        ..
+    } = open::<Blob>(
+        JournalConfig::default()
+            .with_budget(budget)
+            .with_ports(readers),
+    )
     .unwrap();
     let opened = LIVE.load(Relaxed) - base;
     PEAK.store(base, Relaxed);

@@ -93,11 +93,8 @@ pub fn run<T: Send + 'static>(
         writer,
         mut ports,
         observer,
-    } = open(JournalConfig {
-        ports: config.shards + 1,
-        ..config.journal
-    })
-    .map_err(io::Error::other)?;
+        ..
+    } = open(config.journal.with_ports(config.shards + 1)).map_err(io::Error::other)?;
     let audit = ports.pop().expect("a spare port");
     let pump = Pump::new(source, writer, ShutdownSignal::process()).map_err(io::Error::other)?;
 

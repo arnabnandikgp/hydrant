@@ -175,10 +175,9 @@ impl Source for CaptureSource {
     }
 
     fn stats(&self) -> SourceStats {
-        SourceStats {
-            cells: self.lanes.cells(),
-            rejected_cells: 0,
-        }
+        let mut stats = SourceStats::default();
+        stats.cells = self.lanes.cells();
+        stats
     }
 }
 

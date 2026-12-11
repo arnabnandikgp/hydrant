@@ -67,12 +67,8 @@ fn rig() -> Rig {
         writer,
         mut ports,
         observer,
-    } = open(JournalConfig {
-        budget: BUDGET,
-        ports: 1,
-        ..JournalConfig::default()
-    })
-    .unwrap();
+        ..
+    } = open(JournalConfig::default().with_budget(BUDGET).with_ports(1)).unwrap();
     let (shard, opener) = Shard::ticking(
         ports.remove(0),
         Everyone::default(),
@@ -298,12 +294,8 @@ async fn an_evictor_that_reads_the_shard_and_drops_its_session_while_it_is_calle
 
 #[tokio::test(start_paused = true)]
 async fn a_shard_given_a_zero_ping_interval_ticks_instead_of_panicking() {
-    let Opened { mut ports, .. } = open::<Item>(JournalConfig {
-        budget: BUDGET,
-        ports: 1,
-        ..JournalConfig::default()
-    })
-    .unwrap();
+    let Opened { mut ports, .. } =
+        open::<Item>(JournalConfig::default().with_budget(BUDGET).with_ports(1)).unwrap();
     let (mut shard, _opener) = Shard::ticking(
         ports.remove(0),
         Everyone::default(),

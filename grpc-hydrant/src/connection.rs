@@ -21,11 +21,30 @@ const CLIENT_PREFACE_LEN: usize = 24;
 const DISCARD_BUFFER_LEN: usize = 4096;
 pub const DEFAULT_MAX_STREAMS: u32 = 128;
 
+/// A later version may add a setting: start from `default()` and change settings with the `with_` methods or by assigning the fields.
 #[derive(Clone, Copy)]
+#[non_exhaustive]
 pub struct Keepalive {
     pub interval: Duration,
     pub timeout: Duration,
     pub max_streams: u32,
+}
+
+impl Keepalive {
+    pub fn with_interval(self, interval: Duration) -> Self {
+        Self { interval, ..self }
+    }
+
+    pub fn with_timeout(self, timeout: Duration) -> Self {
+        Self { timeout, ..self }
+    }
+
+    pub fn with_max_streams(self, max_streams: u32) -> Self {
+        Self {
+            max_streams,
+            ..self
+        }
+    }
 }
 
 impl Default for Keepalive {

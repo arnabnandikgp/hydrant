@@ -5,7 +5,7 @@ use {
             Cursor, DRAFT_SLACK, Incomplete, KindRef, Observer, Opened, PIN_SLOTS, Port, Read,
             Watched, area::Octaves, large::Returns, open_tiny, open_tiny_slotted,
         },
-        pump::{Polled, Pump, Source},
+        pump::{INLINE_DRAFTS, Polled, Pump, Source},
         shutdown::ShutdownSignal,
     },
     bytes::Bytes,
@@ -744,6 +744,25 @@ fn a_pump_refuses_a_source_whose_largest_draft_its_shared_journal_has_no_place_f
 }
 
 #[test]
+fn a_source_of_inline_drafts_is_pumped_by_every_journal_and_its_largest_room_is_placed_inline() {
+    const SMALLEST: usize = INLINE_DRAFTS + 1;
+    let octaves = Octaves::sized(AREA_MEMORY, SMALLEST, AREA_DRAFTS).unwrap();
+    let smallest = || open_tiny_slotted::<Id>(LARGE_SEGMENT, LARGE_POOL, 1, octaves);
+
+    assert!(pumped::<INLINE_DRAFTS>(smallest()).is_ok());
+    assert!(pumped::<SMALLEST>(smallest()).is_ok());
+    assert!(pumped::<INLINE_DRAFTS>(open_tiny::<Id>(LARGE_SEGMENT, LARGE_POOL, 1)).is_ok());
+    let Opened { mut writer, .. } = smallest();
+    let draft = writer.draft(Room {
+        prefix: 0,
+        data: INLINE_DRAFTS,
+        suffix: 0,
+    });
+    assert!(matches!(draft.home, Home::Arena { .. }));
+    writer.discard(draft);
+}
+
+#[test]
 fn the_largest_room_a_shared_journal_holds_can_be_drafted_and_one_byte_more_is_refused() {
     let Opened { mut writer, .. } = slotted();
     let Err(ConfigError::DraftTooLarge { largest, .. }) = writer.holds(usize::MAX) else {
@@ -801,6 +820,46 @@ fn the_pool_is_conserved_and_evicted_segments_held_by_ports_stay_within_the_pin_
         assert!(writer.draining.len() <= PIN_SLOTS * PORTS);
         assert!(writer.older.len() < writer.journal.layout.live);
     }
+}
+
+#[test]
+fn a_draft_committed_as_its_evicted_segment_is_recycled_under_it_keeps_its_bytes() {
+    let Opened {
+        mut writer,
+        mut ports,
+        ..
+    } = open_tiny::<Id>(SEGMENT, 2 + PIN_SLOTS, 1);
+    let held = drafted(&mut writer, 0xEE);
+    let Home::Arena {
+        slot: held_slot, ..
+    } = held.home
+    else {
+        panic!("a small draft lives in the arena");
+    };
+    let is_draining = |writer: &Writer<Id>| {
+        let mut draining = writer.draining.iter();
+        draining.any(|draining| draining.slot == held_slot)
+    };
+    while !is_draining(&writer) {
+        put_filled(&mut writer, 1, BIG);
+    }
+    writer.end_sweep(SweepStats::default());
+    payloads(&mut ports[0]);
+    let pinned = writer.open.as_ref().map(|open| open.number);
+    while writer.open.as_ref().map(|open| open.number) == pinned {
+        put_filled(&mut writer, 2, BIG);
+    }
+    while writer.has_room(SMALL) {
+        put_filled(&mut writer, 3, SMALL);
+    }
+
+    writer.commit(Sealed::new(held, Id(0xEE), 0xEE));
+    writer.end_sweep(SweepStats::default());
+
+    assert_eq!(writer.relocations, 1);
+    assert_eq!(writer.open.as_ref().map(|open| open.slot), Some(held_slot));
+    let found = payloads(&mut ports[0]);
+    assert_eq!(found.last(), Some(&(0xEE, vec![0xEE; SMALL])));
 }
 
 #[test]
@@ -881,6 +940,27 @@ fn a_first_event_at_the_largest_horizon_leaves_no_replay_complete() {
 
     assert_eq!(ports[0].cursor_from(u64::MAX), NO_REPLAY);
     assert_eq!(payloads(&mut ports[0]).len(), 1);
+}
+
+#[test]
+fn a_floor_past_a_horizon_one_below_the_largest_position_is_the_floor_past_the_largest() {
+    let floor_past = |horizon: u64| {
+        let Opened {
+            mut writer,
+            mut ports,
+            observer,
+        } = open_tiny::<Id>(SEGMENT, 8, 1);
+        writer.put(&[1; SMALL], Id(1), horizon);
+        writer.put(&[1; SMALL], Id(1), u64::MAX);
+        writer.end_sweep(SweepStats::default());
+        (observer.complete_from(), ports[0].cursor_from(u64::MAX))
+    };
+
+    let (below, replay) = floor_past(u64::MAX - 2);
+    assert_eq!(below, Some(u64::MAX - 1));
+    assert!(replay.is_ok());
+    assert_eq!(floor_past(u64::MAX - 1), (Some(u64::MAX), NO_REPLAY));
+    assert_eq!(floor_past(u64::MAX), (Some(u64::MAX), NO_REPLAY));
 }
 
 #[test]

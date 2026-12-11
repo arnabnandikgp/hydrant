@@ -34,6 +34,8 @@ pub enum Endpoint {
     Unix(PathBuf),
 }
 
+/// A later version may add a field: it is read by field and never built or matched in full outside this crate.
+#[non_exhaustive]
 pub struct Bound {
     pub local: Endpoint,
     pub listener: Listener,

@@ -76,11 +76,12 @@ fn main() {
         mut writer,
         ports,
         observer,
-    } = open(JournalConfig {
-        budget: budget_mib << 20,
-        ports: readers,
-        ..JournalConfig::default()
-    })
+        ..
+    } = open(
+        JournalConfig::default()
+            .with_budget(budget_mib << 20)
+            .with_ports(readers),
+    )
     .unwrap();
     append(&mut writer, &updates.next().unwrap());
     if mode == Mode::Drain {

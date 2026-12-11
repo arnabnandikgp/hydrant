@@ -38,11 +38,13 @@ use {
 const FIXED_THREADS: usize = 3;
 const DRAIN: Duration = Duration::from_secs(5);
 const PING_INTERVAL: Duration = Duration::from_secs(10);
-const NO_SHARDS: &str = "a server needs at least one shard to hand its connections to";
 
+/// A later version may add a setting: start from `new` and change settings with the `with_` methods or by assigning the fields.
+#[non_exhaustive]
 pub struct ServeConfig<P: Protocol> {
     pub listen: Vec<Endpoint>,
-    pub shards: usize,
+    /// At least one: a server without a shard has nowhere to hand its connections.
+    pub shards: NonZeroUsize,
     pub journal: JournalConfig,
     pub wait_for: usize,
     pub drain: Duration,
@@ -63,7 +65,7 @@ impl<P: Protocol> ServeConfig<P> {
     pub fn new(listen: Vec<Endpoint>, journal: JournalConfig) -> Self {
         Self {
             listen,
-            shards: 1,
+            shards: NonZeroUsize::MIN,
             journal,
             wait_for: 0,
             drain: DRAIN,
@@ -81,21 +83,100 @@ impl<P: Protocol> ServeConfig<P> {
         }
     }
 
+    pub fn with_listen(self, listen: Vec<Endpoint>) -> Self {
+        Self { listen, ..self }
+    }
+
+    pub fn with_shards(self, shards: NonZeroUsize) -> Self {
+        Self { shards, ..self }
+    }
+
+    pub fn with_journal(self, journal: JournalConfig) -> Self {
+        Self { journal, ..self }
+    }
+
+    pub fn with_wait_for(self, wait_for: usize) -> Self {
+        Self { wait_for, ..self }
+    }
+
+    pub fn with_drain(self, drain: Duration) -> Self {
+        Self { drain, ..self }
+    }
+
+    pub fn with_ping_interval(self, ping_interval: Duration) -> Self {
+        Self {
+            ping_interval,
+            ..self
+        }
+    }
+
+    pub fn with_metrics(self, metrics: Option<SocketAddr>) -> Self {
+        Self { metrics, ..self }
+    }
+
+    pub fn with_pump_cpu(self, pump_cpu: Option<usize>) -> Self {
+        Self { pump_cpu, ..self }
+    }
+
+    pub fn with_shard_cpus(self, shard_cpus: Vec<usize>) -> Self {
+        Self { shard_cpus, ..self }
+    }
+
+    pub fn with_keepalive(self, keepalive: Keepalive) -> Self {
+        Self { keepalive, ..self }
+    }
+
+    pub fn with_limits(self, limits: P::Limits) -> Self {
+        Self { limits, ..self }
+    }
+
+    pub fn with_quotas(self, quotas: QuotaConfig) -> Self {
+        Self { quotas, ..self }
+    }
+
+    pub fn with_discarded(self, discarded: Discarded) -> Self {
+        Self { discarded, ..self }
+    }
+
+    pub fn with_subscribers(self, subscribers: Subscribers) -> Self {
+        Self {
+            subscribers,
+            ..self
+        }
+    }
+
+    pub fn with_x_token(self, x_token: Option<AsciiMetadataValue>) -> Self {
+        Self { x_token, ..self }
+    }
+
+    pub fn with_tls(self, tls: Option<tls::TlsConfig>) -> Self {
+        Self { tls, ..self }
+    }
+
     pub fn fit_shards_to_cpus(&mut self) {
-        self.shards = match self.shard_cpus.len() {
+        let shards = match self.shard_cpus.len() {
             0 => {
                 let cpus = thread::available_parallelism().map_or(1, NonZeroUsize::get);
-                cpus.saturating_sub(FIXED_THREADS).max(1)
+                cpus.saturating_sub(FIXED_THREADS)
             }
             pinned => pinned,
         };
+        self.shards = NonZeroUsize::new(shards).unwrap_or(NonZeroUsize::MIN);
     }
 }
 
+/// A later version may add a field: it is built with `new` and read by field.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct ServeReport {
     pub pump: pump::PumpReport,
     pub shards: Vec<ShardReport>,
+}
+
+impl ServeReport {
+    pub fn new(pump: pump::PumpReport, shards: Vec<ShardReport>) -> Self {
+        Self { pump, shards }
+    }
 }
 
 pub struct Server {
@@ -111,19 +192,14 @@ pub fn start<P: Protocol>(
     shutdown: ShutdownSignal,
     config: ServeConfig<P>,
 ) -> io::Result<Server> {
-    if config.shards == 0 {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, NO_SHARDS));
-    }
+    let shards = config.shards.get();
     let tls = prepare_tls(&config)?;
     let Opened {
         writer,
         ports,
         observer,
-    } = open(JournalConfig {
-        ports: config.shards,
-        ..config.journal.clone()
-    })
-    .map_err(io::Error::other)?;
+        ..
+    } = open(config.journal.clone().with_ports(shards)).map_err(io::Error::other)?;
     let subscribers = config.subscribers.clone();
     let quotas = Quotas::new(&config.quotas);
     let (accepting, stop_accepting) = ShutdownSignal::manual();
@@ -137,7 +213,7 @@ pub fn start<P: Protocol>(
     );
     let pump = pump::Pump::new(source, writer, shutdown.clone()).map_err(io::Error::other)?;
     let dropped = DroppedConnections::default();
-    let loads: Vec<Load> = (0..config.shards).map(|_| Load::default()).collect();
+    let loads: Vec<Load> = (0..shards).map(|_| Load::default()).collect();
     let stats = Stats {
         observer: observer.clone(),
         subscribers: subscribers.clone(),

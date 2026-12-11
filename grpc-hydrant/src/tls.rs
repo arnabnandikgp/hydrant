@@ -28,7 +28,9 @@ pub(crate) trait Retire {
     fn retire(&self);
 }
 
+/// A later version may add a setting: start from `default()` and change settings with the `with_` methods or by assigning the fields.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct TlsConfig {
     pub cert: PathBuf,
     pub key: PathBuf,
@@ -46,6 +48,14 @@ impl Default for TlsConfig {
 }
 
 impl TlsConfig {
+    pub fn with_cert(self, cert: PathBuf) -> Self {
+        Self { cert, ..self }
+    }
+
+    pub fn with_key(self, key: PathBuf) -> Self {
+        Self { key, ..self }
+    }
+
     #[cfg(target_os = "linux")]
     pub fn with_aes_gcm_records(self, aes_gcm_records: u64) -> Self {
         Self {

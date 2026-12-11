@@ -18,7 +18,7 @@ const CLIENT: usize = Reason::NAMES.len();
 const STALLED: usize = CLIENT + 1;
 
 pub(crate) fn close_names() -> impl Iterator<Item = &'static str> {
-    Reason::NAMES.into_iter().chain(["client", "stalled"])
+    Reason::NAMES.iter().copied().chain(["client", "stalled"])
 }
 
 struct Waiting {

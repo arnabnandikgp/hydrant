@@ -29,18 +29,24 @@ pub struct Updates<E> {
     event: PhantomData<fn() -> E>,
 }
 
+/// A later version may add a field: it is read by field and never built or matched in full outside this crate.
+#[non_exhaustive]
 pub struct Update<E> {
     pub header: E,
     pub payload: Bytes,
 }
 
+/// A later version may add a field: it is read by field and never built or matched in full outside this crate.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct Closed {
     pub status: Status,
     pub resume: Option<u64>,
 }
 
+/// A later version may add a variant: match it with a wildcard arm.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum ConnectError {
     Endpoint(String),
     Transport(TransportError),

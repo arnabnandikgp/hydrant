@@ -509,10 +509,10 @@ mod tests {
         }
         writer.gap(Cause::PublisherGone, Lost::AtMost(3));
         writer.gap(Cause::Reconnected, Lost::Unknown);
-        writer.end_sweep(SweepStats {
-            cells: 5,
-            rejected_cells: 2,
-        });
+        let mut sweep = SweepStats::default();
+        sweep.cells = 5;
+        sweep.rejected_cells = 2;
+        writer.end_sweep(sweep);
         subscribers.joined();
         subscribers.closed(Reason::Lagged);
         subscribers.left();

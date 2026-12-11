@@ -33,6 +33,7 @@ use {
         env,
         io::{Read as _, Write},
         net::{SocketAddr, TcpListener, TcpStream},
+        num::NonZeroUsize,
         path::PathBuf,
         sync::atomic::{AtomicU32, Ordering::Relaxed},
     },
@@ -82,12 +83,10 @@ impl Step {
 }
 
 pub fn config(shards: usize, wait_for: usize) -> ServeConfig {
-    ServeConfig {
-        listen: vec![Endpoint::Tcp(([127, 0, 0, 1], 0).into())],
-        shards,
-        wait_for,
-        ..crate::serve::defaults()
-    }
+    crate::serve::defaults()
+        .with_listen(vec![Endpoint::Tcp(([127, 0, 0, 1], 0).into())])
+        .with_shards(NonZeroUsize::new(shards).expect("a server has at least one shard"))
+        .with_wait_for(wait_for)
 }
 
 pub fn grpc_messages(messages: impl IntoIterator<Item = impl AsRef<[u8]>>) -> Bytes {

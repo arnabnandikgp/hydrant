@@ -12,7 +12,7 @@ use {
     hydrant::{
         acceptor::Endpoint as Listen,
         journal::Writer,
-        pump::{Polled, Source},
+        pump::{INLINE_DRAFTS, Polled, Source},
         shutdown::{ShutdownSignal, Trigger},
     },
     prost::Message,
@@ -53,22 +53,11 @@ const EMPTY_SETTINGS: [u8; 9] = [0, 0, 0, 4, 0, 0, 0, 0, 0];
 const GOAWAY_NO_ERROR: [u8; 17] = [0, 0, 8, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 
 fn bounded() -> ServeConfig {
-    ServeConfig {
-        keepalive: Keepalive {
-            interval: Duration::from_secs(60),
-            timeout: BOUND,
-            ..Keepalive::default()
-        },
-        ..support::config(1, 0)
-    }
-}
-
-#[test]
-fn a_server_asked_for_no_shards_is_refused_at_start() {
-    let refused = start(Quiet, ShutdownSignal::process(), support::config(0, 0)).err();
-
-    let kind = refused.map(|error| error.kind());
-    assert_eq!(kind, Some(std::io::ErrorKind::InvalidInput));
+    support::config(1, 0).with_keepalive(
+        Keepalive::default()
+            .with_interval(Duration::from_secs(60))
+            .with_timeout(BOUND),
+    )
 }
 
 fn serve() -> Server {
@@ -174,6 +163,7 @@ struct Quiet;
 
 impl Source for Quiet {
     type Meta = AccountMeta;
+    const LARGEST_DRAFT: usize = INLINE_DRAFTS;
 
     fn poll(&mut self, _: &mut Writer<AccountMeta>) -> Polled {
         Polled::Empty
@@ -331,10 +321,7 @@ async fn a_request_message_above_the_size_limit_closes_with_a_status() {
     let server = start(
         Quiet,
         ShutdownSignal::process(),
-        ServeConfig {
-            limits,
-            ..bounded()
-        },
+        bounded().with_limits(limits),
     )
     .unwrap();
     let oversized = SubscribeRequest {
@@ -384,15 +371,7 @@ fn an_idle_connection_to_the_metrics_listener_does_not_keep_the_server_from_shut
     let address = probe.local_addr().unwrap();
     drop(probe);
     let (shutdown, trigger) = ShutdownSignal::manual();
-    let server = start(
-        Quiet,
-        shutdown,
-        ServeConfig {
-            metrics: Some(address),
-            ..bounded()
-        },
-    )
-    .unwrap();
+    let server = start(Quiet, shutdown, bounded().with_metrics(Some(address))).unwrap();
     let idle = std::net::TcpStream::connect(address).unwrap();
 
     trigger.request();
@@ -414,12 +393,10 @@ fn socket_path(name: &str) -> PathBuf {
 }
 
 fn draining(listen: Listen, metrics: SocketAddr) -> ServeConfig {
-    ServeConfig {
-        listen: vec![listen],
-        metrics: Some(metrics),
-        drain: DRAIN,
-        ..bounded()
-    }
+    bounded()
+        .with_listen(vec![listen])
+        .with_metrics(Some(metrics))
+        .with_drain(DRAIN)
 }
 
 fn is_open(endpoint: &Listen) -> bool {
@@ -524,6 +501,7 @@ struct Released {
 
 impl Source for Released {
     type Meta = AccountMeta;
+    const LARGEST_DRAFT: usize = INLINE_DRAFTS;
 
     fn poll(&mut self, _: &mut Writer<AccountMeta>) -> Polled {
         Polled::Empty
@@ -555,10 +533,8 @@ fn the_source_is_released_only_after_every_listener_is_closed_and_its_socket_fil
         open,
     };
     let (shutdown, trigger) = ShutdownSignal::manual();
-    let config = ServeConfig {
-        listen: vec![Listen::Tcp(address), Listen::Unix(path)],
-        ..draining(Listen::Tcp(address), metrics)
-    };
+    let config = draining(Listen::Tcp(address), metrics)
+        .with_listen(vec![Listen::Tcp(address), Listen::Unix(path)]);
     let server = start(source, shutdown, config).unwrap();
 
     trigger.request();

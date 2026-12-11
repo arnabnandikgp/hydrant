@@ -356,10 +356,7 @@ mod tests {
         assert_eq!(private.config.journal.share, None);
         assert_eq!(
             shared.config.journal.share,
-            Some(Share {
-                dir: "/run/hydrant".into(),
-                schema: SCHEMA,
-            })
+            Some(Share::new("/run/hydrant", SCHEMA))
         );
     }
 
@@ -419,8 +416,8 @@ mod tests {
     fn the_shards_follow_the_pinned_cpus_and_never_fall_below_one() {
         let pinned = parsed(&["--events-dir", "e", "--pin-shards", "4,5,6"]);
 
-        assert_eq!(pinned.config.shards, 3);
-        assert!(parsed(&["--events-dir", "e"]).config.shards >= 1);
+        assert_eq!(pinned.config.shards.get(), 3);
+        assert!(parsed(&["--events-dir", "e"]).config.shards.get() >= 1);
         assert!(Args::try_parse_from(argv(&["--events-dir", "e", "--shards", "2"])).is_err());
     }
 
