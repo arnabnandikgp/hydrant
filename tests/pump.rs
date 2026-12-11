@@ -52,7 +52,9 @@ fn a_torn_assembly_appends_a_gap_naming_the_lane() {
         item(1, 9, 8),
     ]);
 
-    let report = Pump::new(Script(script), writer, ShutdownSignal::process()).run();
+    let report = Pump::new(Script(script), writer, ShutdownSignal::process())
+        .unwrap()
+        .run();
 
     let port = &mut ports[0];
     let mut cursor = port.start();
@@ -122,7 +124,9 @@ fn a_loss_gap_lands_between_the_updates_it_was_reported_between_and_is_counted_i
         },
     };
 
-    let report = Pump::new(source, writer, ShutdownSignal::process()).run();
+    let report = Pump::new(source, writer, ShutdownSignal::process())
+        .unwrap()
+        .run();
 
     let port = &mut ports[0];
     let mut cursor = port.start();
@@ -166,7 +170,7 @@ fn an_empty_poll_ends_the_sweep_and_a_requested_shutdown_closes_the_journal() {
     trigger.request();
     let source = Script(VecDeque::from([item(1, 1, 8), Step::Empty, item(2, 2, 8)]));
 
-    let report = Pump::new(source, writer, signal).run();
+    let report = Pump::new(source, writer, signal).unwrap().run();
 
     let port = &mut ports[0];
     let mut cursor = port.start();
@@ -187,7 +191,7 @@ fn a_sweep_without_an_empty_poll_ends_after_a_fixed_number_of_polls() {
     trigger.request();
     let source = Script((1..=POLLS).map(|id| item(id, id, 8)).collect());
 
-    let report = Pump::new(source, writer, signal).run();
+    let report = Pump::new(source, writer, signal).unwrap().run();
 
     assert!((1..POLLS).contains(&report.events), "{}", report.events);
 }
@@ -201,6 +205,7 @@ fn complete_from_after(script: impl IntoIterator<Item = Step>) -> Option<u64> {
         writer,
         ShutdownSignal::process(),
     )
+    .unwrap()
     .run();
     observer.complete_from()
 }
@@ -284,7 +289,9 @@ fn a_publisher_death_is_appended_once_per_transition_into_the_dead_state() {
         ended: 0,
     };
 
-    let report = Pump::new(source, writer, ShutdownSignal::process()).run();
+    let report = Pump::new(source, writer, ShutdownSignal::process())
+        .unwrap()
+        .run();
 
     assert_eq!(
         (report.by_cause[Cause::PublisherGone.index()], report.gaps()),
@@ -346,7 +353,7 @@ fn a_requested_shutdown_journals_what_the_source_still_holds_before_it_closes() 
         Script(VecDeque::from([item(1, 1, 8)])),
     );
 
-    let report = Pump::new(source, writer, signal).run();
+    let report = Pump::new(source, writer, signal).unwrap().run();
 
     let port = &mut ports[0];
     let mut cursor = port.start();
@@ -367,7 +374,9 @@ fn the_end_of_a_source_journals_what_it_still_holds_before_it_closes() {
     } = opened();
     let source = Holding::behind([(2, 2, 8)], Script(VecDeque::from([item(1, 1, 8)])));
 
-    let report = Pump::new(source, writer, ShutdownSignal::process()).run();
+    let report = Pump::new(source, writer, ShutdownSignal::process())
+        .unwrap()
+        .run();
 
     let port = &mut ports[0];
     let mut cursor = port.start();
@@ -401,7 +410,9 @@ fn end_of(source: impl Source<Meta = Item>) -> Ended {
         writer, mut ports, ..
     } = opened();
 
-    Pump::new(source, writer, ShutdownSignal::process()).run();
+    Pump::new(source, writer, ShutdownSignal::process())
+        .unwrap()
+        .run();
 
     let port = &mut ports[0];
     let mut cursor = port.start();
@@ -454,7 +465,9 @@ fn the_pump_drops_its_source_when_it_returns_and_only_after_closing_the_journal(
         journal_closed,
     };
 
-    Pump::new(source, writer, ShutdownSignal::process()).run();
+    Pump::new(source, writer, ShutdownSignal::process())
+        .unwrap()
+        .run();
 
     assert_eq!(released.try_recv(), Ok(true));
 }

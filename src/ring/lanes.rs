@@ -94,6 +94,9 @@ impl<E: Assembled> Default for Lanes<E> {
 }
 
 impl<E: Assembled> Lanes<E> {
+    /// The largest room an update is drafted in: the data of the most cells it may have, and both bounds.
+    pub const LARGEST_DRAFT: usize = E::LARGEST_UPDATE + E::PREFIX_BOUND + E::SUFFIX_BOUND;
+
     pub fn new(lanes: usize) -> Self {
         Self::sampling(lanes, SweepClock::sample)
     }

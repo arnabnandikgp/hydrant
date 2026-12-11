@@ -69,7 +69,7 @@ const CLOSED: u64 = 1 << 63;
 const SEQ_MASK: u64 = !CLOSED;
 const DEFAULT_BUDGET: usize = 1 << 30;
 const ADDRESSABLE_BYTES: u64 = isize::MAX as u64;
-const DRAFT_SLACK: usize = INLINE_RESERVATION_MAX;
+pub(crate) const DRAFT_SLACK: usize = INLINE_RESERVATION_MAX;
 
 static JOURNALS: AtomicU64 = AtomicU64::new(0);
 

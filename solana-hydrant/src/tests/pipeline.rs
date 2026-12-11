@@ -34,6 +34,7 @@ impl<S: Source> ReconnectAt<S> {
 
 impl<S: Source> Source for ReconnectAt<S> {
     type Meta = S::Meta;
+    const LARGEST_DRAFT: usize = S::LARGEST_DRAFT;
 
     fn poll(&mut self, writer: &mut Writer<S::Meta>) -> Polled {
         if self.chunks_seen == self.chunks_before_reconnect {

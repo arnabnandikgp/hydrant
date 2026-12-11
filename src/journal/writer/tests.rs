@@ -1,8 +1,12 @@
 use {
     super::*,
-    crate::journal::{
-        Cursor, DRAFT_SLACK, Incomplete, KindRef, Observer, Opened, PIN_SLOTS, Port, Read, Watched,
-        area::Octaves, large::Returns, open_tiny, open_tiny_slotted,
+    crate::{
+        journal::{
+            Cursor, DRAFT_SLACK, Incomplete, KindRef, Observer, Opened, PIN_SLOTS, Port, Read,
+            Watched, area::Octaves, large::Returns, open_tiny, open_tiny_slotted,
+        },
+        pump::{Polled, Pump, Source},
+        shutdown::ShutdownSignal,
     },
     bytes::Bytes,
     std::{
@@ -706,6 +710,63 @@ fn releasing_a_spare_clears_its_slot_and_frees_it_for_its_octave() {
             .all(|byte| *byte == 0)
     );
     assert_eq!(writer.large.free_slots(octave), [0]);
+}
+
+struct Drafting<const ROOM: usize>;
+
+impl<const ROOM: usize> Source for Drafting<ROOM> {
+    type Meta = Id;
+    const LARGEST_DRAFT: usize = ROOM;
+
+    fn poll(&mut self, _: &mut Writer<Id>) -> Polled {
+        Polled::End
+    }
+
+    fn idle(&mut self) {}
+}
+
+fn pumped<const ROOM: usize>(opened: Opened<Id>) -> Result<(), ConfigError> {
+    let (shutdown, _stop) = ShutdownSignal::manual();
+    Pump::new(Drafting::<ROOM>, opened.writer, shutdown).map(drop)
+}
+
+#[test]
+fn a_pump_refuses_a_source_whose_largest_draft_its_shared_journal_has_no_place_for() {
+    const BEYOND: usize = 64 << 20;
+    const WITHIN: usize = AREA_LARGEST + DRAFT_SLACK;
+
+    assert!(matches!(
+        pumped::<BEYOND>(slotted()),
+        Err(ConfigError::DraftTooLarge { room: BEYOND, .. })
+    ));
+    assert!(pumped::<WITHIN>(slotted()).is_ok());
+    assert!(pumped::<BEYOND>(open_tiny::<Id>(LARGE_SEGMENT, LARGE_POOL, 1)).is_ok());
+}
+
+#[test]
+fn the_largest_room_a_shared_journal_holds_can_be_drafted_and_one_byte_more_is_refused() {
+    let Opened { mut writer, .. } = slotted();
+    let Err(ConfigError::DraftTooLarge { largest, .. }) = writer.holds(usize::MAX) else {
+        panic!("no journal holds a room of the whole address space");
+    };
+
+    assert!(writer.holds(largest).is_ok());
+    assert!(writer.holds(largest + 1).is_err());
+    assert!(writer.holds(0).is_ok());
+    let draft = writer.draft(Room {
+        prefix: 0,
+        data: largest,
+        suffix: 0,
+    });
+    writer.discard(draft);
+}
+
+#[test]
+fn no_journal_holds_a_room_longer_than_a_record_can_name() {
+    let Opened { writer, .. } = open_tiny::<Id>(SEGMENT, 4, 1);
+
+    assert!(writer.holds(LARGEST_ROOM).is_ok());
+    assert!(writer.holds(LARGEST_ROOM + 1).is_err());
 }
 
 #[test]

@@ -13,6 +13,32 @@ use {
     },
 };
 
+const SCRIPTED_DRAFT: usize = 3 << 20;
+
+fn largest_draft_of<S: Source>(_: &S) -> usize {
+    S::LARGEST_DRAFT
+}
+
+#[test]
+fn a_ring_source_names_the_largest_draft_of_its_ring_attached_or_not() {
+    let (publication, _) = ScriptedPublication::new([absent()]);
+    let waiting =
+        RingSource::<Scripted, _, _>::new(|| Err(ConnectError::NotPublished), publication).unwrap();
+
+    assert_eq!(largest_draft_of(&attached([])), SCRIPTED_DRAFT);
+    assert_eq!(largest_draft_of(&waiting), SCRIPTED_DRAFT);
+}
+
+#[test]
+fn a_reader_drafts_at_most_the_cells_of_the_largest_update_and_both_bounds() {
+    use crate::ring::{Publishable, Reader, toy::Toy};
+
+    let cells = Toy::MAX_CHUNKS as usize * Toy::CHUNK_CAPACITY;
+
+    assert_eq!(<Reader<Toy> as Ring>::LARGEST_DRAFT, cells);
+    assert!((Toy::MAX_PAYLOAD..Toy::MAX_PAYLOAD + Toy::CHUNK_CAPACITY).contains(&cells));
+}
+
 enum Step {
     Chunk,
     Idle,
@@ -35,6 +61,7 @@ impl Scripted {
 
 impl Ring for Scripted {
     type Meta = ToyMeta;
+    const LARGEST_DRAFT: usize = SCRIPTED_DRAFT;
 
     fn poll(&mut self, writer: &mut Writer<ToyMeta>) -> Polled {
         match self.steps.pop_front() {

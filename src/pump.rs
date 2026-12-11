@@ -1,6 +1,6 @@
 use {
     crate::{
-        journal::{CAUSES, Cause, Ended, Lost, Meta, PumpStats, SweepStats, Writer},
+        journal::{CAUSES, Cause, ConfigError, Ended, Lost, Meta, PumpStats, SweepStats, Writer},
         pin,
         shutdown::ShutdownSignal,
     },
@@ -33,6 +33,9 @@ pub enum Polled {
 
 pub trait Source: Send + 'static {
     type Meta: Meta;
+    /// The largest room the source drafts without having measured it against its writer, which a pump checks before it starts; 0 for a source that makes no such draft.
+    /// A source that wraps another names the other's.
+    const LARGEST_DRAFT: usize = 0;
 
     fn poll(&mut self, writer: &mut Writer<Self::Meta>) -> Polled;
     fn idle(&mut self);
@@ -95,13 +98,19 @@ pub struct Pump<S: Source> {
 }
 
 impl<S: Source> Pump<S> {
-    pub fn new(source: S, writer: Writer<S::Meta>, shutdown: ShutdownSignal) -> Self {
-        Self {
+    /// Refuses a writer whose journal has no place for the largest draft of the source.
+    pub fn new(
+        source: S,
+        writer: Writer<S::Meta>,
+        shutdown: ShutdownSignal,
+    ) -> Result<Self, ConfigError> {
+        writer.holds(S::LARGEST_DRAFT)?;
+        Ok(Self {
             source,
             writer,
             shutdown,
             state: SourceState::Absent,
-        }
+        })
     }
 
     pub fn spawn(self, cpu: Option<usize>) -> io::Result<JoinHandle<PumpReport>> {

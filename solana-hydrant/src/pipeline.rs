@@ -99,7 +99,7 @@ pub fn run<T: Send + 'static>(
     })
     .map_err(io::Error::other)?;
     let audit = ports.pop().expect("a spare port");
-    let pump = Pump::new(source, writer, ShutdownSignal::process());
+    let pump = Pump::new(source, writer, ShutdownSignal::process()).map_err(io::Error::other)?;
 
     let started = Instant::now();
     let shard_threads = ports

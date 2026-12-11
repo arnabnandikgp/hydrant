@@ -3,7 +3,7 @@ mod place;
 
 use {
     super::{
-        CLOSED, INLINE_RESERVATION_MAX, Journal,
+        CLOSED, ConfigError, INLINE_RESERVATION_MAX, Journal,
         draft::{Draft, FrameMut, Home, LARGEST_ROOM, Marks, Room, Sealed},
         header::Control,
         large::{LargeBuf, LargePool},
@@ -203,6 +203,19 @@ impl<M: Meta> Writer<M> {
             bound: bound as u32,
             filled: 0,
             marks: Marks::default(),
+        }
+    }
+
+    /// Whether a draft of this room can always be taken: a shared journal has no place for an update above the largest it was opened for, and `draft` panics on one.
+    pub fn holds(&self, room: usize) -> Result<(), ConfigError> {
+        let largest = self.large.largest();
+        let inline = room <= INLINE_RESERVATION_MAX;
+        match room <= LARGEST_ROOM && (inline || LargePool::class_of(room) <= largest) {
+            true => Ok(()),
+            false => Err(ConfigError::DraftTooLarge {
+                room,
+                largest: largest.min(LARGEST_ROOM),
+            }),
         }
     }
 

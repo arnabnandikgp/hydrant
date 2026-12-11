@@ -135,7 +135,7 @@ pub fn start<P: Protocol>(
         shutdown.clone(),
         listeners,
     );
-    let pump = pump::Pump::new(source, writer, shutdown.clone());
+    let pump = pump::Pump::new(source, writer, shutdown.clone()).map_err(io::Error::other)?;
     let dropped = DroppedConnections::default();
     let loads: Vec<Load> = (0..config.shards).map(|_| Load::default()).collect();
     let stats = Stats {
