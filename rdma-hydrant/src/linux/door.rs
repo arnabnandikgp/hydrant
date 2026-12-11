@@ -39,10 +39,12 @@ const TICK: Duration = Duration::from_millis(20);
 const PAUSE_AFTER_FAILED_ACCEPT: Duration = Duration::from_millis(100);
 const PROBED_BYTE: usize = 1;
 const NO_EVENTS: i16 = 0;
+const MOST_GREETINGS: usize = 256;
+const MOST_SLOT_READERS: usize = 32;
 
 pub(super) enum Begin<M: Plain> {
     Head(Option<Follower<M>>),
-    Slot(Follower<M>),
+    Slot(Follower<M>, Option<Seat>),
 }
 
 /// Whether the serving thread has a journal to share with the readers that start at the head.
@@ -62,6 +64,26 @@ impl Sharing {
     /// True once each time the serving thread wants a journal.
     fn wanted(&self) -> bool {
         self.0.swap(false, Relaxed)
+    }
+}
+
+/// One of the readers that may start from a slot at once, counted until it is dropped.
+pub(super) struct Seat {
+    _held: Arc<()>,
+}
+
+struct Seats(Arc<()>);
+
+impl Seats {
+    fn new() -> Self {
+        Self(Arc::new(()))
+    }
+
+    fn take(&self) -> Option<Seat> {
+        let taken = Arc::strong_count(&self.0) - 1;
+        (taken < MOST_SLOT_READERS).then(|| Seat {
+            _held: Arc::clone(&self.0),
+        })
     }
 }
 
@@ -123,6 +145,7 @@ impl<M: Plain> Door<M> {
                 secret,
                 devices: Vec::new(),
                 shared,
+                seats: Seats::new(),
                 meta: PhantomData,
             },
             stop,
@@ -175,7 +198,7 @@ impl<M: Plain> Door<M> {
     }
 
     fn listening(&self) -> usize {
-        usize::from(!self.stop.stopped())
+        usize::from(!self.stop.stopped() && self.greetings.len() < MOST_GREETINGS)
     }
 
     fn watch_list(&self, listening: usize) -> Vec<libc::pollfd> {
@@ -237,11 +260,12 @@ impl<M: Plain> Door<M> {
             pair,
             timeout,
             shape,
+            seat,
             ..
         } = *admitted;
         let begin = match start {
             Start::Head => Begin::Head(self.admission.shared.wanted().then_some(follower)),
-            Start::Slot(_) => Begin::Slot(follower),
+            Start::Slot(_) => Begin::Slot(follower, seat),
         };
         let arrival = Arrival::Joined(Box::new(Newcomer {
             ticket,
@@ -277,7 +301,7 @@ impl<M: Plain> Door<M> {
     }
 
     fn accept(&mut self) {
-        loop {
+        while self.greetings.len() < MOST_GREETINGS {
             match self.listener.accept() {
                 Ok((stream, addr)) => match Greeting::new(stream, addr) {
                     Ok(greeting) => self.greetings.push(greeting),
@@ -569,6 +593,7 @@ struct Admitted<M: Plain> {
     endpoint: Endpoint,
     shape: Shape,
     pact: Option<Pact>,
+    seat: Option<Seat>,
 }
 
 struct Admission<M: Plain> {
@@ -577,6 +602,7 @@ struct Admission<M: Plain> {
     secret: Option<Secret>,
     devices: Vec<Device>,
     shared: Sharing,
+    seats: Seats,
     meta: PhantomData<fn() -> M>,
 }
 
@@ -621,6 +647,10 @@ impl<M: Plain> Admission<M> {
     }
 
     fn admit(&mut self, hello: &Hello, stream: &TcpStream) -> Result<Admitted<M>, Refusal> {
+        let seat = match hello.start {
+            Start::Head => None,
+            Start::Slot(_) => Some(self.seats.take().ok_or(Refusal::Failed)?),
+        };
         let mut follower = Follower::<M>::attach(&self.share, hello.schema)?;
         if let Start::Slot(slot) = hello.start {
             follower.seek(slot).map_err(Refusal::Incomplete)?;
@@ -637,6 +667,7 @@ impl<M: Plain> Admission<M> {
             pair,
             timeout,
             pact: None,
+            seat,
         })
     }
 
@@ -762,7 +793,7 @@ mod tests {
             super::proof::{self, TAG},
             *,
         },
-        std::{net::Ipv6Addr, process},
+        std::{net::Ipv6Addr, process, sync::mpsc},
     };
 
     const SECRET_BYTE: u8 = 0x5a;
@@ -821,6 +852,7 @@ mod tests {
             secret: Some(secret(SECRET_BYTE)),
             devices: Vec::new(),
             shared: Sharing::new(),
+            seats: Seats::new(),
             meta: PhantomData,
         }
     }
@@ -882,6 +914,73 @@ mod tests {
 
     fn unauthenticated() -> String {
         format!("{:?}", Refusal::Unauthenticated)
+    }
+
+    fn door() -> (Door<u64>, SocketAddr) {
+        let listener = TcpListener::bind(LOOPBACK).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (arrivals, _) = mpsc::channel();
+        let (_, gone) = mpsc::channel();
+        let inside = Inside {
+            arrivals,
+            gone,
+            shared: Sharing::new(),
+        };
+        let share = guarded().share;
+        let door = Door::new(
+            listener,
+            share,
+            Key::random(),
+            None,
+            Stop::default(),
+            inside,
+        );
+        (door, addr)
+    }
+
+    fn accept_until(door: &mut Door<u64>, greetings: usize) {
+        let started = Instant::now();
+        while door.greetings.len() < greetings && started.elapsed() < HANDSHAKE_DEADLINE {
+            door.accept();
+        }
+    }
+
+    #[test]
+    fn a_caller_past_the_most_greetings_is_left_unaccepted_until_one_of_them_ends() {
+        let (mut door, addr) = door();
+        let callers: Vec<_> = (0..=MOST_GREETINGS)
+            .map(|_| {
+                let caller = TcpStream::connect(addr).unwrap();
+                door.accept();
+                caller
+            })
+            .collect();
+        accept_until(&mut door, MOST_GREETINGS);
+        door.accept();
+        let full = (door.greetings.len(), door.listening());
+
+        door.greetings.remove(0);
+        let listening = door.listening();
+        accept_until(&mut door, MOST_GREETINGS);
+
+        assert_eq!(full, (MOST_GREETINGS, 0));
+        assert_eq!(listening, 1);
+        let last = door.greetings.last().map(|greeting| greeting.addr);
+        assert_eq!(last, callers.last().map(|last| last.local_addr().unwrap()));
+    }
+
+    #[test]
+    fn no_more_than_the_most_readers_hold_a_seat_and_one_given_back_is_taken_again() {
+        let seats = Seats::new();
+        let mut held: Vec<_> = (0..MOST_SLOT_READERS).map(|_| seats.take()).collect();
+
+        let refused = seats.take().is_none();
+        held.pop();
+        let retaken = seats.take().is_some();
+
+        assert!(held.iter().all(Option::is_some));
+        assert!(refused && retaken);
     }
 
     #[test]

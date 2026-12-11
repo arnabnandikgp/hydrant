@@ -1,6 +1,6 @@
 use {
     super::{
-        door::{Arrival, Begin, Newcomer, Sharing, Ticket},
+        door::{Arrival, Begin, Newcomer, Seat, Sharing, Ticket},
         push::{Lane, Push},
         reaper::Closing,
     },
@@ -37,6 +37,7 @@ struct Own<M: Plain> {
     reader: Reader,
     fanout: Forwarding<M>,
     turned: Turned,
+    _seat: Option<Seat>,
 }
 
 struct Shared<M: Plain> {
@@ -163,7 +164,7 @@ impl<M: Plain> Serving<M> {
                 shape,
                 follower,
             }),
-            Begin::Slot(follower) => {
+            Begin::Slot(follower, seat) => {
                 let mut fanout = self.fanout(follower, shape)?;
                 let reader = fanout.adopt(lane)?;
                 self.own.push(Own {
@@ -171,6 +172,7 @@ impl<M: Plain> Serving<M> {
                     reader,
                     fanout,
                     turned: Turned::Moved,
+                    _seat: seat,
                 });
             }
         }
