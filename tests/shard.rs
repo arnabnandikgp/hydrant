@@ -728,6 +728,33 @@ fn a_session_drained_inside_the_first_slot_is_given_a_resume_slot_a_new_session_
 }
 
 #[test]
+fn a_draining_session_replaced_with_a_position_replays_up_to_the_drain_and_still_closes() {
+    let Rig {
+        mut writer,
+        mut shard,
+        opener,
+        ..
+    } = roomy();
+    let draining = opener.evicting(Rc::new(NeverEvicted));
+    let mut live = draining.open(Every(1), None).unwrap();
+    for id in 0..6 {
+        put(&mut writer, id + 5, id, 8);
+    }
+    publish(&mut writer);
+    let _ = poll(&mut shard);
+    draining.drain();
+
+    live.replace(Every(1), Some(8)).unwrap();
+    put(&mut writer, 11, 6, 8);
+    publish(&mut writer);
+    let _ = poll(&mut shard);
+
+    let (ids, pulled) = drain(&mut live);
+    assert_eq!(ids, [3, 4, 5]);
+    assert_eq!(close_of(pulled).reason, Reason::Shutdown);
+}
+
+#[test]
 fn a_session_opened_after_the_journal_ended_replays_up_to_the_end_and_closes() {
     let Rig {
         mut writer,

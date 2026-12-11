@@ -62,19 +62,29 @@ impl Ping {
 }
 
 pub(super) struct Ticker {
-    interval: Interval,
+    interval: Option<Interval>,
 }
 
 impl Ticker {
     pub fn start(tick: Tick) -> Self {
-        let period = tick.period();
-        let mut interval = interval_at(Instant::now() + period, period);
-        interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        Self::every(tick.period())
+    }
+
+    /// A period too long for the clock to count never ticks: the first ping the shard owes each session is still sent, and after it no session is pinged or evicted as stalled.
+    fn every(period: Duration) -> Self {
+        let interval = Instant::now().checked_add(period).map(|first| {
+            let mut interval = interval_at(first, period);
+            interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
+            interval
+        });
         Self { interval }
     }
 
     pub fn poll_tick(&mut self, cx: &mut Context<'_>) -> Poll<()> {
-        self.interval.poll_tick(cx).map(drop)
+        match &mut self.interval {
+            Some(interval) => interval.poll_tick(cx).map(drop),
+            None => Poll::Pending,
+        }
     }
 }
 
@@ -90,5 +100,14 @@ mod tests {
             Tick::new(Duration::from_secs(4)).period(),
             Duration::from_secs(1)
         );
+    }
+
+    #[tokio::test]
+    async fn a_ping_interval_too_long_for_the_clock_to_count_never_ticks() {
+        let mut ticker = Ticker::every(Duration::MAX);
+
+        let ticked = ticker.poll_tick(&mut Context::from_waker(std::task::Waker::noop()));
+
+        assert!(ticked.is_pending());
     }
 }

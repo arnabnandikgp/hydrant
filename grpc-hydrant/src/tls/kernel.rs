@@ -36,6 +36,7 @@ const CONTROL_WORDS: usize = 4;
 const DISCARD_BUFFER_LEN: usize = 4096;
 const RECORD_LIMIT_REACHED: &str =
     "the AES-GCM key reached its record limit; the connection was closed with close_notify";
+const KEY_UPDATE_OUTLIVED: &str = "the peer sent a KeyUpdate, after which the kernel can read nothing more, and did not close in time";
 
 pub fn probe() -> io::Result<Vec<Cipher>> {
     let mut supported = Vec::new();
@@ -83,6 +84,7 @@ pub fn install(
         budget: RecordBudget::new(tx.cipher(), aes_gcm_records),
         linger,
         exhausted: None,
+        unreadable: None,
         retire,
     })
 }
@@ -169,6 +171,7 @@ pub struct KtlsStream {
     budget: RecordBudget,
     linger: Duration,
     exhausted: Option<Pin<Box<Sleep>>>,
+    unreadable: Option<Pin<Box<Sleep>>>,
     retire: Rc<dyn Retire>,
 }
 
@@ -340,6 +343,20 @@ impl KtlsStream {
         }
     }
 
+    // a read after a KeyUpdate waits for the peer to close no longer than the linger, so a peer that keeps the connection open does not hold it for good
+    fn poll_unreadable(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let deadline = self
+            .unreadable
+            .get_or_insert_with(|| Box::pin(sleep(self.linger)));
+        if deadline.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(Err(io::Error::new(
+                io::ErrorKind::ConnectionAborted,
+                KEY_UPDATE_OUTLIVED,
+            )));
+        }
+        self.poll_peer_gone(cx).map(Ok)
+    }
+
     fn poll_until_peer_closes(&mut self, cx: &mut Context<'_>) -> Poll<()> {
         if let Reading::KeyExpired = self.reading {
             return self.poll_peer_gone(cx);
@@ -407,7 +424,7 @@ impl AsyncRead for KtlsStream {
     ) -> Poll<io::Result<()>> {
         let this = self.get_mut();
         if let Reading::KeyExpired = this.reading {
-            return this.poll_peer_gone(cx).map(Ok);
+            return this.poll_unreadable(cx);
         }
         let descriptor = this.stream.as_raw_fd();
         loop {
@@ -429,7 +446,7 @@ impl AsyncRead for KtlsStream {
                 Ok(Received::KeyUpdate) => {
                     this.reading = Reading::KeyExpired;
                     this.retire.retire();
-                    return this.poll_peer_gone(cx).map(Ok);
+                    return this.poll_unreadable(cx);
                 }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
                 Err(error) => return Poll::Ready(Err(error)),
@@ -578,6 +595,10 @@ mod tests {
     }
 
     async fn rig(script: Script) -> Option<Rig> {
+        rig_lingering(script, LINGER).await
+    }
+
+    async fn rig_lingering(script: Script, linger: Duration) -> Option<Rig> {
         let ciphers = probe().ok()?;
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let (close, closing) = channel();
@@ -594,7 +615,7 @@ mod tests {
             panic!("a TLS 1.3 connection is handed to the kernel");
         };
         let retirements = Rc::new(Retirements::default());
-        let mut served = install(negotiated, AES_GCM_RECORDS, LINGER, retirements.clone()).unwrap();
+        let mut served = install(negotiated, AES_GCM_RECORDS, linger, retirements.clone()).unwrap();
         let mut ping = [0; PING.len()];
         served.read_exact(&mut ping).await.unwrap();
         assert_eq!(ping, PING);
@@ -671,6 +692,24 @@ mod tests {
 
         assert_eq!(closed.expect("the read was never woken").unwrap(), 0);
         assert_eq!(rig.retirements.0.get(), 1);
+        rig.served.shutdown().await.unwrap();
+        joined(rig.client).await;
+    }
+
+    #[tokio::test]
+    async fn after_a_key_update_a_read_ends_with_an_error_at_the_linger_when_the_peer_never_closes()
+    {
+        let Some(mut rig) = rig_lingering(a_key_update_then_bytes, QUIET).await else {
+            return;
+        };
+        let mut unread = [0; AFTER.len()];
+
+        let lingered = timeout(BOUND, rig.served.read(&mut unread)).await;
+
+        let refused = lingered.expect("the read outlived the linger").unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::ConnectionAborted);
+        assert_eq!(rig.retirements.0.get(), 1);
+        drop(rig.close);
         rig.served.shutdown().await.unwrap();
         joined(rig.client).await;
     }
