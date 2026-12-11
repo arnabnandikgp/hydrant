@@ -140,6 +140,7 @@ impl<'m, E: Assembled> Cell<'m, E> {
         Ok(Self { header, tail, data })
     }
 
+    #[inline(always)]
     fn head<'de>(mut reader: impl Reader<'de>) -> ReadResult<(E::Header, CellTail, usize)> {
         let wire = <E::Wire as SchemaRead<'de, DefaultConfig>>::get(reader.by_ref())?;
         let tail = <CellTail as SchemaRead<'de, DefaultConfig>>::get(reader.by_ref())?.check()?;
