@@ -109,6 +109,16 @@ struct Placed {
     slot: Slot,
 }
 
+/// How far the next event raises the replay floor, after a loss whose extent only that event bounds.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FloorPending {
+    Settled,
+    /// A loss of unknown extent in the generation being written, or no event yet: what was lost lies at or below the horizon the next event leaves.
+    PastHorizon,
+    /// A generation just started, whose events all lie at or above its resume: what the reconnect lost lies below the position of the first, which the generation holds whole.
+    AtPosition,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum HeadStore {
     Batched,
@@ -140,7 +150,7 @@ pub struct Writer<M: Meta> {
     head_store: HeadStore,
     horizon: u64,
     complete_from: u64,
-    floor_pending: bool,
+    floor_pending: FloorPending,
     stats: PumpStats,
     closed: bool,
     published: Option<Shared>,
@@ -177,7 +187,7 @@ impl<M: Meta> Writer<M> {
             head_store: HeadStore::Batched,
             horizon: 0,
             complete_from: 0,
-            floor_pending: true,
+            floor_pending: FloorPending::PastHorizon,
             stats: PumpStats::default(),
             closed: false,
             published: None,
@@ -391,9 +401,8 @@ impl<M: Meta> Writer<M> {
         self.horizon = self.horizon.max(position);
         self.stats.appended += 1;
         self.stats.bytes += wire_len as u64;
-        if self.floor_pending {
-            self.floor_pending = false;
-            self.raise_complete_from(self.past_horizon());
+        if self.floor_pending != FloorPending::Settled {
+            self.settle_floor(position);
         }
         self.append(Kind::Event(meta), position, body, slot);
     }
@@ -408,7 +417,7 @@ impl<M: Meta> Writer<M> {
                 resume
             }
             (false, Lost::Unknown) => {
-                self.floor_pending = true;
+                self.floor_pending = FloorPending::PastHorizon;
                 self.past_horizon()
             }
         };
@@ -424,13 +433,26 @@ impl<M: Meta> Writer<M> {
     }
 
     // records of the new generation are placed at or above `resume` whatever their positions, so a replay from it starts right after the gap
+    // what the reconnect lost is unknown until the generation's first event, and lies below it: an event at the resume or behind it leaves the replay from the resume complete, one past it raises the floor to itself
+    // a loss of unknown extent still pending is not bounded by the reconnect and stays pending
     fn start_generation(&mut self) -> u64 {
         let resume = self.past_horizon();
         self.raise_complete_from(resume);
-        if self.stats.appended > 0 {
-            self.floor_pending = false;
+        if self.floor_pending == FloorPending::Settled {
+            self.floor_pending = FloorPending::AtPosition;
         }
         resume
+    }
+
+    #[cold]
+    fn settle_floor(&mut self, position: u64) {
+        let floor = match self.floor_pending {
+            FloorPending::Settled => return,
+            FloorPending::PastHorizon => self.past_horizon(),
+            FloorPending::AtPosition => position,
+        };
+        self.floor_pending = FloorPending::Settled;
+        self.raise_complete_from(floor);
     }
 
     pub fn end_sweep(&mut self, sweep: SweepStats) {

@@ -1247,10 +1247,71 @@ fn a_loss_pending_on_an_unfinished_update_is_reported_when_the_reader_closes() {
 }
 
 #[test]
-fn after_a_reconnect_the_first_head_starts_the_lane_again() {
+fn after_a_reconnect_the_first_head_of_a_lane_that_goes_on_reports_what_it_published_in_between() {
     let mut lanes = Lanes::<Toy>::default();
     feed(&mut lanes, 0, &single_at(1, 1, 0));
+    feed(&mut lanes, 1, &single_at(2, 1, 0));
     close_with(&mut lanes, Cause::Reconnected);
+    seen(&mut lanes);
+    assert_eq!(
+        feed(&mut lanes, 0, &single_at(1, 2, 6)),
+        [missed(0, 5), update(0, 2)]
+    );
+    assert_eq!(feed(&mut lanes, 1, &single_at(2, 2, 1)), [update(1, 2)]);
+    assert_eq!(feed(&mut lanes, 0, &single_at(1, 3, 7)), [update(0, 3)]);
+    assert_eq!(
+        feed(&mut lanes, 0, &single_at(1, 4, 9)),
+        [dropped(0, 1), update(0, 4)]
+    );
+}
+
+#[test]
+fn after_a_reconnect_the_first_head_of_a_new_publisher_reports_all_it_published_before() {
+    let mut lanes = Lanes::<Toy>::default();
+    feed(&mut lanes, 0, &single_at(1, 1, 9));
+    close_with(&mut lanes, Cause::Reconnected);
+    seen(&mut lanes);
+    let restarted = |version: u32, seq: u64| {
+        let origin = Origin {
+            nonce: 2,
+            seq,
+            horizon: 0,
+        };
+        cells_from(1, version, 1, origin, 0).remove(0)
+    };
+    assert_eq!(
+        feed(&mut lanes, 0, &restarted(2, 4)),
+        [missed(0, 4), update(0, 2)]
+    );
+    assert_eq!(feed(&mut lanes, 0, &restarted(3, 5)), [update(0, 3)]);
+    assert_eq!(
+        feed(&mut lanes, 3, &single_at(1, 4, 2)),
+        [missed(3, 2), update(3, 4)]
+    );
+}
+
+#[test]
+fn a_reader_that_recovered_its_slot_counts_from_the_heads_it_read_and_is_new_to_the_other_lanes_after_a_reconnect()
+ {
+    let mut lanes = Lanes::<Toy>::joined(2, Joined::Recovered);
+    assert_eq!(feed(&mut lanes, 0, &single_at(1, 1, 40)), [update(0, 1)]);
+    close_with(&mut lanes, Cause::Reconnected);
+    seen(&mut lanes);
+    assert_eq!(
+        feed(&mut lanes, 0, &single_at(1, 2, 43)),
+        [missed(0, 2), update(0, 2)]
+    );
+    assert_eq!(
+        feed(&mut lanes, 1, &single_at(2, 2, 5)),
+        [missed(1, 5), update(1, 2)]
+    );
+}
+
+#[test]
+fn a_close_that_is_not_a_reconnect_does_not_count_the_next_head_as_missed() {
+    let mut lanes = Lanes::<Toy>::default();
+    feed(&mut lanes, 0, &single_at(1, 1, 0));
+    close_with(&mut lanes, Cause::Torn { lane: 0 });
     seen(&mut lanes);
     assert_eq!(feed(&mut lanes, 0, &single_at(1, 2, 6)), [update(0, 2)]);
 }

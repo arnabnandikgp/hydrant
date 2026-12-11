@@ -14,26 +14,40 @@ pub(super) enum Ledger {
     Unseen,
     Resuming,
     Following(Next),
+    /// Followed on a queue that the publisher replaced: the first head read on the next queue reports what the lane published in between as missed before the attach.
+    Requeued(Next),
 }
 
 impl Ledger {
     pub(super) fn detach(&mut self) {
         match *self {
-            Self::Following(_) => *self = Self::Resuming,
+            Self::Following(_) | Self::Requeued(_) => *self = Self::Resuming,
             Self::Resuming => *self = Self::Unseen,
             Self::Unseen => {}
         }
     }
 
+    /// A lane that goes on in the next queue keeps its count, and one that showed no head in the queue left behind is new to the next.
+    pub(super) fn requeue(&mut self) {
+        match *self {
+            Self::Following(next) | Self::Requeued(next) => *self = Self::Requeued(next),
+            Self::Resuming | Self::Unseen => *self = Self::Unseen,
+        }
+    }
+
     pub(super) fn observe(&mut self, head: Origin, lane: u32) -> Option<(Cause, Lost)> {
         let events = match *self {
-            Self::Following(next) if next.nonce == head.nonce => head.seq.saturating_sub(next.seq),
+            Self::Following(next) | Self::Requeued(next) if next.nonce == head.nonce => {
+                head.seq.saturating_sub(next.seq)
+            }
             Self::Resuming => 0,
             _ => head.seq,
         };
         let cause = match self {
             Self::Following(_) => Cause::Dropped { lane, events },
-            Self::Unseen | Self::Resuming => Cause::MissedBeforeAttach { lane, events },
+            Self::Unseen | Self::Resuming | Self::Requeued(_) => {
+                Cause::MissedBeforeAttach { lane, events }
+            }
         };
         *self = Self::Following(Next {
             nonce: head.nonce,
@@ -85,7 +99,7 @@ mod tests {
     }
 
     #[test]
-    fn a_resumed_lane_that_showed_nothing_before_a_reconnect_is_new_to_the_next_queue() {
+    fn a_resumed_lane_that_showed_nothing_before_it_was_detached_is_new_at_its_next_head() {
         let mut ledger = Ledger::Resuming;
         ledger.detach();
         assert_eq!(ledger.observe(head(2, 6), 4), missed(6));
@@ -110,12 +124,45 @@ mod tests {
     }
 
     #[test]
-    fn a_reattached_lane_starts_at_the_first_head_of_the_next_queue() {
+    fn a_detached_lane_starts_at_the_next_head_it_reads() {
         let mut ledger = Ledger::Unseen;
         ledger.observe(head(1, 10), 4);
         ledger.detach();
         assert_eq!(ledger.observe(head(1, 14), 4), None);
         assert_eq!(ledger.observe(head(1, 15), 4), None);
+    }
+
+    #[test]
+    fn a_lane_that_goes_on_in_the_next_queue_reports_what_it_published_in_between_as_missed() {
+        let mut ledger = Ledger::Unseen;
+        ledger.observe(head(1, 10), 4);
+        ledger.requeue();
+        assert_eq!(ledger.observe(head(1, 14), 4), missed(3));
+        assert_eq!(ledger.observe(head(1, 16), 4), dropped(1));
+
+        ledger.requeue();
+        ledger.requeue();
+        assert_eq!(ledger.observe(head(1, 17), 4), None);
+    }
+
+    #[test]
+    fn a_new_publisher_on_the_lane_in_the_next_queue_reports_all_it_published_before_the_first_head()
+     {
+        let mut ledger = Ledger::Unseen;
+        ledger.observe(head(1, 10), 4);
+        ledger.requeue();
+        assert_eq!(ledger.observe(head(2, 3), 4), missed(3));
+
+        ledger.requeue();
+        assert_eq!(ledger.observe(head(3, 0), 4), None);
+    }
+
+    #[test]
+    fn a_lane_that_showed_no_head_in_the_queue_left_behind_is_new_to_the_next() {
+        for mut ledger in [Ledger::Unseen, Ledger::Resuming] {
+            ledger.requeue();
+            assert_eq!(ledger.observe(head(1, 6), 4), missed(6));
+        }
     }
 
     #[test]

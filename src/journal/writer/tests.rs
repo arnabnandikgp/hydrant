@@ -1100,6 +1100,102 @@ fn the_floor_never_moves_back_once_it_reached_the_largest_position() {
     assert_eq!(observer.complete_from(), Some(u64::MAX));
 }
 
+fn floor_after_a_generation(first: &[u64]) -> (Option<u64>, Vec<u64>) {
+    let Opened {
+        mut writer,
+        mut ports,
+        observer,
+    } = open_tiny::<Id>(SEGMENT, 8, 1);
+    writer.put(&[1; SMALL], Id(1), 7);
+    writer.gap(Cause::Reconnected, Lost::Unknown);
+    for position in first {
+        writer.put(&[2; SMALL], Id(2), *position);
+    }
+    writer.end_sweep(SweepStats::default());
+    (observer.complete_from(), gap_resumes(&mut ports[0]))
+}
+
+#[test]
+fn the_first_event_of_a_generation_past_its_resume_raises_the_floor_to_itself() {
+    assert_eq!(floor_after_a_generation(&[]), (Some(8), vec![8]));
+    assert_eq!(floor_after_a_generation(&[9]), (Some(9), vec![8]));
+    assert_eq!(floor_after_a_generation(&[12]), (Some(12), vec![8]));
+    assert_eq!(floor_after_a_generation(&[12, 30]), (Some(12), vec![8]));
+    assert_eq!(floor_after_a_generation(&[u64::MAX]).0, Some(u64::MAX));
+}
+
+#[test]
+fn a_generation_whose_first_event_is_at_its_resume_or_behind_it_is_replayed_whole_from_the_resume()
+{
+    assert_eq!(floor_after_a_generation(&[8]), (Some(8), vec![8]));
+    assert_eq!(floor_after_a_generation(&[3]), (Some(8), vec![8]));
+    assert_eq!(floor_after_a_generation(&[7, 12]), (Some(8), vec![8]));
+
+    let Opened {
+        mut writer,
+        mut ports,
+        ..
+    } = open_tiny::<Id>(SEGMENT, 8, 1);
+    writer.put(&[1; SMALL], Id(1), 7);
+    writer.gap(Cause::Reconnected, Lost::Unknown);
+    writer.put(&[2; SMALL], Id(2), 3);
+    writer.end_sweep(SweepStats::default());
+    let mut cursor = ports[0].cursor_from(8).expect("a replay from the resume");
+    let Read::Record(record) = ports[0].read(&mut cursor) else {
+        panic!("the first event of the generation");
+    };
+    assert!(matches!(record.kind(), KindRef::Event(event) if event.position == 3));
+}
+
+#[test]
+fn a_loss_of_unknown_extent_before_the_first_event_of_a_generation_refuses_a_replay_from_its_resume()
+ {
+    let Opened {
+        mut writer,
+        observer,
+        ..
+    } = open_tiny::<Id>(SEGMENT, 8, 1);
+    writer.put(&[1; SMALL], Id(1), 7);
+    writer.gap(Cause::Reconnected, Lost::Unknown);
+    writer.gap(Cause::Torn { lane: 0 }, Lost::Unknown);
+    writer.put(&[2; SMALL], Id(2), 3);
+    writer.end_sweep(SweepStats::default());
+
+    assert_eq!(observer.complete_from(), Some(9));
+}
+
+#[test]
+fn a_loss_of_unknown_extent_still_pending_when_a_generation_starts_refuses_a_replay_from_its_resume()
+ {
+    let Opened {
+        mut writer,
+        observer,
+        ..
+    } = open_tiny::<Id>(SEGMENT, 8, 1);
+    writer.put(&[1; SMALL], Id(1), 7);
+    writer.gap(Cause::Torn { lane: 0 }, Lost::Unknown);
+    writer.gap(Cause::Reconnected, Lost::Unknown);
+    assert_eq!(observer.complete_from(), Some(8));
+    writer.put(&[2; SMALL], Id(2), 3);
+    writer.end_sweep(SweepStats::default());
+
+    assert_eq!(observer.complete_from(), Some(9));
+}
+
+#[test]
+fn a_generation_started_before_any_event_leaves_the_floor_to_its_first_event() {
+    let Opened {
+        mut writer,
+        observer,
+        ..
+    } = open_tiny::<Id>(SEGMENT, 8, 1);
+    writer.gap(Cause::Reconnected, Lost::Unknown);
+    writer.put(&[2; SMALL], Id(2), 5);
+    writer.end_sweep(SweepStats::default());
+
+    assert_eq!(observer.complete_from(), Some(6));
+}
+
 fn gap_resumes(port: &mut Port<Id>) -> Vec<u64> {
     let mut cursor = port.start();
     let mut found = Vec::new();
