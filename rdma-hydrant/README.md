@@ -44,7 +44,7 @@ loop {
 
 `Message` is a `#[repr(C)]` `hydrant::Event` that is also `Plain`. `seek`, from `hydrant::journal::Source`, moves a `Remote` to a slot as it moves a same-machine follower. It opens a new connection at the slot and switches to it only once that connection is up. When the journal no longer holds the slot, or the new connection fails, `seek` returns `Incomplete` and the `Remote` reads on where it was, with no event skipped. `solana_hydrant::Receiver::over(Remote::connect(addr)?)` reads accounts the same way, and its `seek` works as on the same machine.
 
-The reader `connect` returns copies each payload out of its ring. `unsafe { Remote::connect_trusting(addr) }` lends the payload straight from the ring instead, with no copy. It is `unsafe` because the payload stays intact only while the exporter keeps its promise never to write over bytes the reader has not consumed.
+The reader `connect` returns copies each payload out of its ring. `unsafe { Remote::connect_trusting(addr) }` lends the payload straight from the ring instead, with no copy. It is `unsafe` because the caller promises that nothing writes a byte of an event's frame from the moment the reader delivers it until the reader is next borrowed mutably: the exporter is a correct exporter of this crate, and no one on the data path forges RoCE packets. If that is broken, bytes change under a live shared slice, which is undefined behaviour and not merely a wrong payload.
 
 To admit only readers that hold a shared secret, give the same `Secret` to both sides:
 
@@ -125,7 +125,7 @@ A light load (940 events a second, 2.2 KB on average, in bursts of about five):
 - `park` on a remote reader spins for up to 20 ms instead of sleeping, because nothing wakes a reader when its ring is written, so a reader holds its core either way.
 - Without a secret, anyone who can connect to the exporter's address can read the whole stream. See [Security](#security).
 - The reader trusts the exporter it connects to: the exporter writes straight into the reader's memory, so a faulty exporter can corrupt what the reader is reading.
-- The default reader copies each payload out of its ring. `connect_trusting` lends it instead and is `unsafe` because it relies on the exporter.
+- The default reader copies each payload out of its ring. `connect_trusting` lends it instead and is `unsafe`: the caller vouches for the exporter and for the network to it, and a write over a lent frame is undefined behaviour.
 - A child process does not inherit the reader's ring or the exporter's staging. A `fork` in the host process cannot move the pages the NIC uses, and a child that touches them faults.
 
 ## Security
@@ -136,7 +136,7 @@ With a secret, each side sends a fresh random nonce, and each proves it holds th
 
 The event data on the wire is never encrypted. RoCE carries it in clear and anyone who can watch the data path can read it, so keep the data path on a trusted network.
 
-Neither reader trusts anything it reads from its ring before both seals and the checksum of a frame match. The default reader then copies the payload out. `connect_trusting` lends the bytes in the ring instead, after the same check, so it also trusts the exporter, and the network between them, never to write over a frame the reader has not released. If that happens the lent bytes change under the caller, which is undefined behaviour in Rust, and that is why it is `unsafe`.
+Neither reader trusts anything it reads from its ring before both seals and the checksum of a frame match. The default reader copies the frame out of the ring once, checks that copy and delivers only from it, so a later write to the ring cannot change what it delivers. `connect_trusting` lends the bytes in the ring instead, after the same check, so it also trusts the exporter, and the network between them, never to write over a frame the reader has not released. If that happens the lent bytes change under the caller, which is undefined behaviour in Rust, and that is why it is `unsafe`.
 
 ## License
 
