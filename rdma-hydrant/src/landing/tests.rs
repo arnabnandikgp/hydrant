@@ -61,6 +61,7 @@ const NEVER_CONSUMES: usize = 3;
 const QUIET_READERS: [usize; 2] = [1, 1000];
 const DUE_TOGETHER: usize = 2;
 const LONE_BURST: u64 = 2;
+const LONGEST_WRITE: usize = 5 * LINE;
 const CHOKED_LANE: usize = 0;
 
 fn small() -> Shape {
@@ -134,6 +135,30 @@ fn a_reader_first_receives_a_jump_and_then_a_burst_in_one_write() {
     assert_eq!((posts[0].at, posts[1].at), (0, LINE as u64));
     assert_eq!(rig.data_lens(0), [frames]);
     assert_eq!(rig.drain(0), events(0..BURST, |meta| meta as usize * 100));
+}
+
+#[test]
+fn a_burst_longer_than_one_write_may_carry_goes_out_in_whole_lines_of_at_most_that() {
+    let mut rig = Rig::new(Shape::offered::<u64>(LARGEST), Landing::Whole, 0);
+    rig.carry_at_most(LONGEST_WRITE + WORD);
+    for _ in 0..DUE_TOGETHER {
+        rig.join();
+    }
+    for meta in 0..BURST {
+        rig.push(Item::event(meta, meta as usize * 100));
+    }
+
+    let got = rig.settle(&[0, 1]);
+
+    let frames: usize = (0..BURST)
+        .map(|meta| frame_bytes(event_body::<u64>(meta as usize * 100)))
+        .sum();
+    let mut lens = vec![LONGEST_WRITE; frames / LONGEST_WRITE];
+    lens.push(frames % LONGEST_WRITE);
+    for (lane, got) in got.iter().enumerate() {
+        assert_eq!(rig.data_lens(lane), lens);
+        assert_eq!(*got, events(0..BURST, |meta| meta as usize * 100));
+    }
 }
 
 #[test]

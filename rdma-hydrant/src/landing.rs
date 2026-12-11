@@ -107,6 +107,9 @@ pub trait Wire {
     /// The next completion, without waiting; writes to one reader complete in the order they were posted.
     fn poll(&mut self) -> io::Result<Option<Completion>>;
 
+    /// The most bytes one `write` to this reader may carry.
+    fn longest_write(&self, peer: &Self::Peer) -> usize;
+
     /// How long a write to this reader may go unacknowledged before its path counts as dead.
     fn grace(&self, peer: &Self::Peer) -> Duration;
 

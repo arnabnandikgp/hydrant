@@ -36,6 +36,7 @@ const ROUND_TRIPS_PER_ACK_TIMEOUT: u32 = 16;
 const ACK_TIMEOUT_EXPONENTS: RangeInclusive<u8> = 10..=14;
 const RETRIES: u8 = 7;
 const PSN_MASK: u32 = (1 << 24) - 1;
+const UNREPORTED: u32 = 0;
 
 #[derive(Clone, Copy)]
 pub(super) enum Access {
@@ -105,6 +106,12 @@ impl AckTimeout {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct Link {
+    mtu: u32,
+    longest_write: u32,
+}
+
 pub(super) struct Transfer {
     pub(super) op: Op,
     pub(super) id: u64,
@@ -134,8 +141,8 @@ impl Domain {
         Ok(Arc::new(Self { pd, context }))
     }
 
-    pub(super) fn mtu(&self, port: u8) -> io::Result<u32> {
-        self.context.active_mtu(port)
+    pub(super) fn link(&self, port: u8) -> io::Result<Link> {
+        self.context.link(port)
     }
 
     pub(super) fn register(
@@ -176,11 +183,17 @@ impl Context {
             .ok_or_else(io::Error::last_os_error)
     }
 
-    fn active_mtu(&self, port: u8) -> io::Result<u32> {
+    fn link(&self, port: u8) -> io::Result<Link> {
         let mut attributes = ffi::IbvPortAttr::default();
         // SAFETY: the context is open, and the attributes have room for every field the library writes
         match unsafe { ffi::ibv_query_port(self.0.as_ptr(), port, &mut attributes) } {
-            0 if ffi::MTUS.contains(&attributes.active_mtu) => Ok(attributes.active_mtu),
+            0 if ffi::MTUS.contains(&attributes.active_mtu) => Ok(Link {
+                mtu: attributes.active_mtu,
+                longest_write: match attributes.max_msg_sz {
+                    UNREPORTED => u32::MAX,
+                    longest => longest,
+                },
+            }),
             0 => Err(io::Error::other("the port reports no active MTU")),
             error => Err(io::Error::from_raw_os_error(error)),
         }
@@ -416,7 +429,7 @@ impl Drop for Block {
 pub(super) struct QueuePair {
     handle: Handle,
     psn: u32,
-    mtu: u32,
+    link: Link,
     room: Room,
 }
 
@@ -451,7 +464,7 @@ impl Drop for Room {
 }
 
 impl QueuePair {
-    pub(super) fn create(block: &Arc<Block>, mtu: u32) -> io::Result<Option<Self>> {
+    pub(super) fn create(block: &Arc<Block>, link: Link) -> io::Result<Option<Self>> {
         let cq = block.cq.as_ptr();
         let mut attributes = ffi::IbvQpInitAttr {
             qp_context: ptr::null_mut(),
@@ -485,7 +498,7 @@ impl QueuePair {
         Ok(Some(Self {
             handle,
             psn: Self::starting_psn(),
-            mtu,
+            link,
             room: Room {
                 block: Arc::clone(block),
                 entries,
@@ -505,6 +518,10 @@ impl QueuePair {
         self.room.entries
     }
 
+    pub(super) fn longest_write(&self) -> usize {
+        self.link.longest_write as usize
+    }
+
     /// Destroys the queue pair and hands back its room in the block, which may still hold completions of what the pair posted until a poll finds the block empty.
     pub(super) fn retire(self) -> Room {
         let Self { handle, room, .. } = self;
@@ -518,7 +535,7 @@ impl QueuePair {
             qpn: unsafe { self.handle.0.as_ref() }.qp_num,
             psn: self.psn,
             gid: port.gid,
-            mtu: self.mtu,
+            mtu: self.link.mtu,
         }
     }
 
@@ -600,7 +617,7 @@ impl QueuePair {
     fn ready_to_receive(&self, port: &Port, remote: &Endpoint) -> ffi::IbvQpAttr {
         ffi::IbvQpAttr {
             qp_state: ffi::QPS_RTR,
-            path_mtu: self.mtu.min(remote.mtu),
+            path_mtu: self.link.mtu.min(remote.mtu),
             dest_qp_num: remote.qpn,
             rq_psn: remote.psn,
             max_dest_rd_atomic: READS_IN_FLIGHT,

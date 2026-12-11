@@ -95,6 +95,7 @@ impl<M: Plain, S: Source<M>, W: Wire> Fanout<M, S, W> {
             generation: self.readers[slot].generation,
         };
         self.wire.admit(reader, &peer, self.stream.slab())?;
+        self.stream.bound_writes(self.wire.longest_write(&peer));
         self.readers[slot].cursor = Some(Cursor::new(reader, peer, self.stream.entry()));
         self.attached += 1;
         self.visits.grow(self.readers.len());
@@ -622,6 +623,10 @@ impl<W: Wire> Wire for Counted<W> {
 
     fn poll(&mut self) -> io::Result<Option<Completion>> {
         self.wire.poll()
+    }
+
+    fn longest_write(&self, peer: &W::Peer) -> usize {
+        self.wire.longest_write(peer)
     }
 
     fn grace(&self, peer: &W::Peer) -> Duration {

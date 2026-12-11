@@ -103,7 +103,7 @@ impl<M: Schema> Remote<M> {
         let port = Port::carrying(stream.local_addr()?.ip())?;
         let domain = Domain::open(&port.device)?;
         let block = Block::open(&domain, ONLY_DEVICE)?;
-        let pair = QueuePair::create(&block, domain.mtu(port.number)?)?
+        let pair = QueuePair::create(&block, domain.link(port.number)?)?
             .ok_or_else(|| io::Error::other("a fresh completion queue has no room"))?;
         let hello = Hello {
             schema: M::SCHEMA,

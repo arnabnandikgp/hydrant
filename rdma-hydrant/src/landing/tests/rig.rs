@@ -308,6 +308,10 @@ impl<M: Tagged> Rig<M> {
         self.wiring.borrow_mut().releasing = true;
     }
 
+    pub(super) fn carry_at_most(&self, bytes: usize) {
+        self.wiring.borrow_mut().longest_write = bytes;
+    }
+
     pub(super) fn set_grace(&self, lane: usize, grace: Duration) {
         self.wiring.borrow_mut().lanes[lane].grace = grace;
     }
@@ -737,6 +741,7 @@ struct Wiring {
     held: bool,
     closed: VecDeque<Reader>,
     releasing: bool,
+    longest_write: usize,
 }
 
 impl Wiring {
@@ -749,6 +754,7 @@ impl Wiring {
             held: false,
             closed: VecDeque::new(),
             releasing: true,
+            longest_write: usize::MAX,
         }
     }
 
@@ -921,6 +927,10 @@ impl Wire for TestWire {
 
     fn poll(&mut self) -> io::Result<Option<Completion>> {
         Ok(self.0.borrow_mut().poll())
+    }
+
+    fn longest_write(&self, _lane: &usize) -> usize {
+        self.0.borrow().longest_write
     }
 
     fn grace(&self, lane: &usize) -> Duration {

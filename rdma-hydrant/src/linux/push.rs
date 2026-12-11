@@ -360,6 +360,10 @@ impl Wire for Push {
         }
     }
 
+    fn longest_write(&self, lane: &Lane) -> usize {
+        lane.pair.longest_write()
+    }
+
     fn grace(&self, lane: &Lane) -> Duration {
         lane.timeout.span()
     }
@@ -432,7 +436,7 @@ mod tests {
         let domain = Domain::open(&port.device).unwrap();
         let block = Block::open(&domain, ONLY_DEVICE).unwrap();
         let whole = block.room();
-        let pair = QueuePair::create(&block, domain.mtu(port.number).unwrap())
+        let pair = QueuePair::create(&block, domain.link(port.number).unwrap())
             .unwrap()
             .unwrap();
         let taken = pair.entries();

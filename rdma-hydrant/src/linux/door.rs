@@ -7,7 +7,7 @@ use {
         proof::Pact,
         push::Lane,
         socket::Watched,
-        verbs::{AckTimeout, Admits, Block, Domain, QueuePair},
+        verbs::{AckTimeout, Admits, Block, Domain, Link, QueuePair},
     },
     crate::{
         Secret, Stop,
@@ -625,10 +625,10 @@ impl<M: Plain> Admission<M> {
     fn pair(&mut self, port: &Port, start: Start) -> io::Result<QueuePair> {
         let index = self.device(port)?;
         let device = &mut self.devices[index];
-        let mtu = device.domain.mtu(port.number)?;
+        let link = device.domain.link(port.number)?;
         match start {
-            Start::Head => device.shared_pair(index, mtu),
-            Start::Slot(_) => device.own_pair(index, mtu),
+            Start::Head => device.shared_pair(index, link),
+            Start::Slot(_) => device.own_pair(index, link),
         }
     }
 
@@ -658,26 +658,26 @@ struct Device {
 }
 
 impl Device {
-    fn shared_pair(&mut self, index: usize, mtu: u32) -> io::Result<QueuePair> {
+    fn shared_pair(&mut self, index: usize, link: Link) -> io::Result<QueuePair> {
         let roomy = self
             .blocks
             .iter()
             .filter(|block| block.room() >= self.entries);
         for block in roomy {
-            if let Some(pair) = QueuePair::create(block, mtu)? {
+            if let Some(pair) = QueuePair::create(block, link)? {
                 self.entries = pair.entries();
                 return Ok(pair);
             }
         }
         let block = Block::open(&self.domain, index)?;
         self.blocks.push(Arc::clone(&block));
-        let pair = fresh_pair(&block, mtu)?;
+        let pair = fresh_pair(&block, link)?;
         self.entries = pair.entries();
         Ok(pair)
     }
 
-    fn own_pair(&self, index: usize, mtu: u32) -> io::Result<QueuePair> {
-        fresh_pair(&Block::open(&self.domain, index)?, mtu)
+    fn own_pair(&self, index: usize, link: Link) -> io::Result<QueuePair> {
+        fresh_pair(&Block::open(&self.domain, index)?, link)
     }
 }
 
@@ -696,8 +696,8 @@ fn refused<M: Plain>(refusal: Refusal, mut pact: Option<Pact>) -> (Vec<u8>, Answ
     )
 }
 
-fn fresh_pair(block: &Arc<Block>, mtu: u32) -> io::Result<QueuePair> {
-    QueuePair::create(block, mtu)?
+fn fresh_pair(block: &Arc<Block>, link: Link) -> io::Result<QueuePair> {
+    QueuePair::create(block, link)?
         .ok_or_else(|| io::Error::other("a fresh completion queue has no room for one reader"))
 }
 

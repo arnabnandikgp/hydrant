@@ -100,6 +100,10 @@ impl Wire for Quiet {
         Ok(None)
     }
 
+    fn longest_write(&self, _peer: &Noted) -> usize {
+        usize::MAX
+    }
+
     fn grace(&self, _peer: &Noted) -> Duration {
         Duration::MAX
     }
