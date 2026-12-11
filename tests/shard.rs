@@ -942,7 +942,7 @@ fn a_shutdown_delivers_every_record_the_pump_appends_after_it_to_sessions_mid_qu
         taken: Arc::clone(&taken),
         lanes: Default::default(),
     };
-    let pump = thread::spawn(move || Pump::new(source, writer, signal).run());
+    let pump = thread::spawn(move || Pump::new(source, writer, signal).unwrap().run());
     let mut shards: Vec<Stopping> = ports
         .drain(..)
         .map(|port| {

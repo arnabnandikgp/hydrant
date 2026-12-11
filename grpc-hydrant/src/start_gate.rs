@@ -44,6 +44,7 @@ impl<S: Source> StartGate<S> {
 
 impl<S: Source> Source for StartGate<S> {
     type Meta = S::Meta;
+    const LARGEST_DRAFT: usize = S::LARGEST_DRAFT;
 
     fn poll(&mut self, writer: &mut Writer<S::Meta>) -> Polled {
         if self.shutdown.requested() {
@@ -112,8 +113,11 @@ mod tests {
 
     struct Counted(Arc<AtomicUsize>);
 
+    const COUNTED_DRAFT: usize = 3 << 20;
+
     impl Source for Counted {
         type Meta = Tick;
+        const LARGEST_DRAFT: usize = COUNTED_DRAFT;
 
         fn poll(&mut self, _: &mut Writer<Tick>) -> Polled {
             self.0.fetch_add(1, Relaxed);
@@ -136,6 +140,11 @@ mod tests {
 
     fn closed_listeners() -> Listeners {
         Listeners::stopped_by(ShutdownSignal::manual().1).0
+    }
+
+    #[test]
+    fn a_gated_source_names_the_largest_draft_of_the_source_behind_the_gate() {
+        assert_eq!(StartGate::<Counted>::LARGEST_DRAFT, COUNTED_DRAFT);
     }
 
     fn gated(wait_for: usize) -> (StartGate<Counted>, Subscribers, Arc<AtomicUsize>) {

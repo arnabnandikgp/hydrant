@@ -37,6 +37,13 @@ pub struct Incomplete {
     pub complete_from: Option<u64>,
 }
 
+impl Incomplete {
+    /// A floor at the largest position stands for one past it, which no position reaches: no replay is complete.
+    pub(super) fn refuses(floor: u64, position: u64) -> bool {
+        position < floor || floor == u64::MAX
+    }
+}
+
 pub enum Read<'p, M> {
     Record(RecordRef<'p, M>),
     Idle,
@@ -222,9 +229,11 @@ impl<M: Meta> Port<M> {
             }
         };
         match self.control.complete_from() {
-            Some(complete_from) if position < complete_from => Err(Incomplete {
-                complete_from: Some(complete_from),
-            }),
+            Some(complete_from) if Incomplete::refuses(complete_from, position) => {
+                Err(Incomplete {
+                    complete_from: Some(complete_from),
+                })
+            }
             _ => Ok(Cursor { next }),
         }
     }

@@ -3,7 +3,7 @@ use {
         cell::{Cell, Origin},
         publishable::Assembled,
     },
-    crate::journal::{Draft, Writer},
+    crate::journal::{DRAFT_SLACK, Draft, Writer},
     std::mem,
 };
 
@@ -91,6 +91,12 @@ impl<E: Assembled> Assembly<E> {
         head: &Cell<'_, E>,
         writer: &mut Writer<E::Meta>,
     ) -> Result<Progress<E>, Torn> {
+        const {
+            assert!(
+                E::CHUNK_CAPACITY + E::PREFIX_BOUND + E::SUFFIX_BOUND <= DRAFT_SLACK,
+                "the last cell of an update and both bounds fit the slack of a journal opened for the largest payload"
+            )
+        };
         *self = Self::Idle;
         if head.count() > E::MAX_CHUNKS {
             return Err(Torn);

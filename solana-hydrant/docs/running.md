@@ -188,6 +188,7 @@ Not supported, unlike the plugin: SNI certificate directory (`cert_dir`), TLS 1.
 Replay window = usable journal bytes / bytes per second of traffic.
 
 - `segment` = largest power of two ≤ `budget / 256`, at least 256 KiB. `pool = budget / segment`.
+- A segment is at most 2 GiB, so a budget of 1 TiB or more is refused at start, like one above the machine's memory.
 - `usable = (pool - 2 x shards) x segment`. Each shard may pin two evicted segments.
 - Update with `d` data bytes, `d + 256 <= 16 KiB`: costs `d + 384`.
 - Larger: `128 + class(d + 256)`, plus 0 to `class` of shared segment arena. `class` rounds up to an eighth of the power of two below (32, 36, 40 KiB, ...), at most 12.5 % over.

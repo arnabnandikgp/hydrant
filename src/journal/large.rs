@@ -230,6 +230,10 @@ impl Slots {
         }
     }
 
+    fn largest(&self) -> usize {
+        self.octaves.last().map_or(0, |octave| octave.bound)
+    }
+
     fn acquire(&mut self, class: usize) -> Span {
         let octave = self
             .octaves
@@ -265,6 +269,13 @@ impl Store {
     fn release_at_exit(&self, span: Span) {
         if matches!(self, Self::Heap) {
             span.free();
+        }
+    }
+
+    fn largest(&self) -> usize {
+        match self {
+            Self::Heap => usize::MAX,
+            Self::Slots(slots) => slots.largest(),
         }
     }
 
@@ -454,6 +465,11 @@ impl LargePool {
     #[inline]
     pub(super) fn class_of(len: usize) -> usize {
         class_of(len)
+    }
+
+    /// The largest class a fresh buffer can be taken in.
+    pub(super) fn largest(&self) -> usize {
+        self.store.largest()
     }
 
     #[cfg(test)]

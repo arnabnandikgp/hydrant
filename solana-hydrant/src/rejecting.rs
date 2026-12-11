@@ -43,6 +43,7 @@ pub struct RejectingReader {
 
 impl Ring for RejectingReader {
     type Meta = AccountMeta;
+    const LARGEST_DRAFT: usize = <AccountReader as Ring>::LARGEST_DRAFT;
 
     fn poll(&mut self, writer: &mut Writer<AccountMeta>) -> Polled {
         let read = AccountReader::poll(&mut self.reader, writer);

@@ -65,6 +65,7 @@ pub enum ConfigError {
     BudgetTooSmall { minimum: usize },
     BudgetTooLarge { maximum: u64 },
     TooManyPorts { maximum: usize },
+    DraftTooLarge { room: usize, largest: usize },
     SharedWithoutLargestUpdate,
     SharedWithoutOpenDrafts,
     Share(io::Error),
@@ -84,6 +85,10 @@ impl std::fmt::Display for ConfigError {
             Self::TooManyPorts { maximum } => write!(
                 out,
                 "a journal has at most {maximum} ports, whatever its budget"
+            ),
+            Self::DraftTooLarge { room, largest } => write!(
+                out,
+                "the source drafts updates of up to {room} bytes and the journal was opened for drafts of at most {largest}"
             ),
             Self::SharedWithoutLargestUpdate => {
                 write!(

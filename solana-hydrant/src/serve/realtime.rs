@@ -50,6 +50,7 @@ impl<S: Source<Meta = AccountMeta> + Stamped> Realtime<S> {
 
 impl<S: Source<Meta = AccountMeta> + Stamped> Source for Realtime<S> {
     type Meta = AccountMeta;
+    const LARGEST_DRAFT: usize = S::LARGEST_DRAFT;
 
     fn poll(&mut self, writer: &mut Writer<AccountMeta>) -> Polled {
         let wait = self

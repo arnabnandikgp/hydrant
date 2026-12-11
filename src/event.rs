@@ -156,6 +156,7 @@ impl Pumped {
         let source = source::<E>(events)?;
         let (shutdown, stop) = ShutdownSignal::manual();
         let pump = Pump::new(source, journal.writer, shutdown)
+            .map_err(StartError::Journal)?
             .spawn(None)
             .map_err(StartError::Pump)?;
         let pumped = Self {

@@ -3,7 +3,7 @@ mod place;
 
 use {
     super::{
-        CLOSED, INLINE_RESERVATION_MAX, Journal,
+        CLOSED, ConfigError, INLINE_RESERVATION_MAX, Journal,
         draft::{Draft, FrameMut, Home, LARGEST_ROOM, Marks, Room, Sealed},
         header::Control,
         large::{LargeBuf, LargePool},
@@ -206,6 +206,19 @@ impl<M: Meta> Writer<M> {
         }
     }
 
+    /// Whether a draft of this room can always be taken: a shared journal has no place for an update above the largest it was opened for, and `draft` panics on one.
+    pub fn holds(&self, room: usize) -> Result<(), ConfigError> {
+        let largest = self.large.largest();
+        let inline = room <= INLINE_RESERVATION_MAX;
+        match room <= LARGEST_ROOM && (inline || LargePool::class_of(room) <= largest) {
+            true => Ok(()),
+            false => Err(ConfigError::DraftTooLarge {
+                room,
+                largest: largest.min(LARGEST_ROOM),
+            }),
+        }
+    }
+
     fn draft_large(&mut self, bound: usize) -> LargeBuf {
         self.large.collect();
         if !self.large.has_spare(bound) {
@@ -365,7 +378,7 @@ impl<M: Meta> Writer<M> {
         self.stats.bytes += wire_len as u64;
         if self.floor_pending {
             self.floor_pending = false;
-            self.raise_complete_from(self.horizon + 1);
+            self.raise_complete_from(self.past_horizon());
         }
         self.append(Kind::Event(meta), position, body, slot);
     }
@@ -381,7 +394,7 @@ impl<M: Meta> Writer<M> {
             }
             (false, Lost::Unknown) => {
                 self.floor_pending = true;
-                self.horizon + 1
+                self.past_horizon()
             }
         };
         self.append(
@@ -397,7 +410,7 @@ impl<M: Meta> Writer<M> {
 
     // records of the new generation are placed at or above `resume` whatever their positions, so a replay from it starts right after the gap
     fn start_generation(&mut self) -> u64 {
-        let resume = self.horizon + 1;
+        let resume = self.past_horizon();
         self.raise_complete_from(resume);
         if self.stats.appended > 0 {
             self.floor_pending = false;
@@ -478,6 +491,11 @@ impl<M: Meta> Writer<M> {
     fn count_gap(&mut self, cause: Cause) {
         self.stats.gaps[cause.index()] += 1;
         self.stats.lost_events = self.stats.lost_events.saturating_add(cause.events());
+    }
+
+    // a publisher may claim the largest position, after which there is none: the floor stops there, and a floor there refuses every replay
+    fn past_horizon(&self) -> u64 {
+        self.horizon.saturating_add(1)
     }
 
     fn raise_complete_from(&mut self, floor: u64) {

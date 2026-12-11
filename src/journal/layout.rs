@@ -1,7 +1,7 @@
 use {
     super::{
-        ADDRESSABLE_BYTES, ConfigError, DRAFT_SLACK, JournalConfig, LARGEST_UPDATES_RESIDENT,
-        MIN_SEGMENT_BYTES, PIN_SLOTS, SEGMENTS_TARGET,
+        ADDRESSABLE_BYTES, ConfigError, DRAFT_SLACK, JournalConfig, LARGEST_SEGMENT_BYTES,
+        LARGEST_UPDATES_RESIDENT, MIN_SEGMENT_BYTES, PIN_SLOTS, SEGMENTS_TARGET,
         area::{Octaves, machine_memory},
         header::{Control, Header},
         large::{Area, Returns, Seating},
@@ -23,6 +23,16 @@ use {
 
 const MOST_SEGMENTS: usize = 2 * SEGMENTS_TARGET - 1;
 pub(super) const MOST_PORTS: usize = (MOST_SEGMENTS - 2) / PIN_SLOTS;
+
+pub(super) const LARGEST_BUDGET: u64 = (2 * SEGMENTS_TARGET * LARGEST_SEGMENT_BYTES - 1) as u64;
+
+const _: () = {
+    assert!(
+        LARGEST_SEGMENT_BYTES <= u32::MAX as usize,
+        "a record names an offset into its segment in a u32"
+    );
+    assert!(LARGEST_SEGMENT_BYTES.is_power_of_two() && MIN_SEGMENT_BYTES <= LARGEST_SEGMENT_BYTES);
+};
 
 const _: () = {
     let table = MOST_SEGMENTS.next_power_of_two();
@@ -58,20 +68,8 @@ pub(crate) struct Layout {
 
 impl Layout {
     pub(super) fn for_config<M>(config: &JournalConfig) -> Result<Self, ConfigError> {
-        if config.ports > MOST_PORTS {
-            return Err(ConfigError::TooManyPorts {
-                maximum: MOST_PORTS,
-            });
-        }
-        let segment_bytes = segment_bytes_for(config.budget);
-        let minimum = minimum_budget(config, segment_bytes);
-        if config.budget < minimum {
-            return Err(ConfigError::BudgetTooSmall { minimum });
-        }
-        let maximum = machine_memory().unwrap_or(ADDRESSABLE_BYTES);
-        if config.budget as u64 > maximum {
-            return Err(ConfigError::BudgetTooLarge { maximum });
-        }
+        let memory = machine_memory().unwrap_or(ADDRESSABLE_BYTES);
+        let segment_bytes = segment_bytes_within(config, memory)?;
         Self::build::<M>(
             segment_bytes,
             config.budget / segment_bytes,
@@ -87,6 +85,10 @@ impl Layout {
         ports: usize,
         site: Site,
     ) -> io::Result<Self> {
+        assert!(
+            segment_bytes <= LARGEST_SEGMENT_BYTES,
+            "a record names an offset into its segment in a u32"
+        );
         let record_bytes = record_bytes::<M>();
         let shift = (segment_bytes / record_bytes).ilog2();
         let live = pool - PIN_SLOTS * ports;
@@ -176,6 +178,24 @@ impl Site {
     }
 }
 
+fn segment_bytes_within(config: &JournalConfig, memory: u64) -> Result<usize, ConfigError> {
+    if config.ports > MOST_PORTS {
+        return Err(ConfigError::TooManyPorts {
+            maximum: MOST_PORTS,
+        });
+    }
+    let segment_bytes = segment_bytes_for(config.budget);
+    let minimum = minimum_budget(config, segment_bytes);
+    if config.budget < minimum {
+        return Err(ConfigError::BudgetTooSmall { minimum });
+    }
+    let maximum = memory.min(LARGEST_BUDGET);
+    if config.budget as u64 > maximum {
+        return Err(ConfigError::BudgetTooLarge { maximum });
+    }
+    Ok(segment_bytes)
+}
+
 fn segment_bytes_for(budget: usize) -> usize {
     match budget / SEGMENTS_TARGET {
         0 => MIN_SEGMENT_BYTES,
@@ -221,6 +241,51 @@ mod tests {
         }
         let widest = (MOST_SEGMENTS + 1) * MIN_SEGMENT_BYTES - 1;
         assert_eq!(widest / segment_bytes_for(widest), MOST_SEGMENTS);
+    }
+
+    fn budgeted(budget: u64) -> JournalConfig {
+        JournalConfig {
+            budget: budget as usize,
+            ..JournalConfig::default()
+        }
+    }
+
+    #[test]
+    fn a_budget_whose_segments_a_record_could_not_name_an_offset_into_is_refused() {
+        let largest = segment_bytes_within(&budgeted(LARGEST_BUDGET), u64::MAX);
+        let beyond = segment_bytes_within(&budgeted(LARGEST_BUDGET + 1), u64::MAX);
+
+        assert!(matches!(largest, Ok(LARGEST_SEGMENT_BYTES)));
+        assert!(
+            matches!(beyond, Err(ConfigError::BudgetTooLarge { maximum }) if maximum == LARGEST_BUDGET)
+        );
+        assert!(segment_bytes_for(LARGEST_BUDGET as usize + 1) > u32::MAX as usize);
+    }
+
+    #[test]
+    fn every_budget_a_machine_of_any_size_accepts_has_segments_a_u32_names_every_offset_of() {
+        let budgets = (0..usize::BITS).flat_map(|bit| {
+            let power = 1usize << bit;
+            [power - 1, power, power + power / 2, power + (power - 1)]
+        });
+        for budget in budgets.chain([usize::MAX]) {
+            if let Ok(segment_bytes) = segment_bytes_within(&budgeted(budget as u64), u64::MAX) {
+                assert!(u32::try_from(segment_bytes).is_ok(), "budget {budget}");
+                assert!(segment_bytes >= MIN_SEGMENT_BYTES, "budget {budget}");
+                assert!(budget / segment_bytes <= MOST_SEGMENTS, "budget {budget}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_machine_smaller_than_the_largest_budget_still_names_its_own_memory_as_the_maximum() {
+        const MEMORY: u64 = 1 << 34;
+
+        let refused = segment_bytes_within(&budgeted(MEMORY + 1), MEMORY);
+
+        assert!(
+            matches!(refused, Err(ConfigError::BudgetTooLarge { maximum }) if maximum == MEMORY)
+        );
     }
 
     #[test]

@@ -1,8 +1,12 @@
 use {
     super::*,
-    crate::journal::{
-        DRAFT_SLACK, KindRef, Observer, Opened, PIN_SLOTS, Port, Read, Watched, area::Octaves,
-        large::Returns, open_tiny, open_tiny_slotted,
+    crate::{
+        journal::{
+            Cursor, DRAFT_SLACK, Incomplete, KindRef, Observer, Opened, PIN_SLOTS, Port, Read,
+            Watched, area::Octaves, large::Returns, open_tiny, open_tiny_slotted,
+        },
+        pump::{Polled, Pump, Source},
+        shutdown::ShutdownSignal,
     },
     bytes::Bytes,
     std::{
@@ -708,6 +712,63 @@ fn releasing_a_spare_clears_its_slot_and_frees_it_for_its_octave() {
     assert_eq!(writer.large.free_slots(octave), [0]);
 }
 
+struct Drafting<const ROOM: usize>;
+
+impl<const ROOM: usize> Source for Drafting<ROOM> {
+    type Meta = Id;
+    const LARGEST_DRAFT: usize = ROOM;
+
+    fn poll(&mut self, _: &mut Writer<Id>) -> Polled {
+        Polled::End
+    }
+
+    fn idle(&mut self) {}
+}
+
+fn pumped<const ROOM: usize>(opened: Opened<Id>) -> Result<(), ConfigError> {
+    let (shutdown, _stop) = ShutdownSignal::manual();
+    Pump::new(Drafting::<ROOM>, opened.writer, shutdown).map(drop)
+}
+
+#[test]
+fn a_pump_refuses_a_source_whose_largest_draft_its_shared_journal_has_no_place_for() {
+    const BEYOND: usize = 64 << 20;
+    const WITHIN: usize = AREA_LARGEST + DRAFT_SLACK;
+
+    assert!(matches!(
+        pumped::<BEYOND>(slotted()),
+        Err(ConfigError::DraftTooLarge { room: BEYOND, .. })
+    ));
+    assert!(pumped::<WITHIN>(slotted()).is_ok());
+    assert!(pumped::<BEYOND>(open_tiny::<Id>(LARGE_SEGMENT, LARGE_POOL, 1)).is_ok());
+}
+
+#[test]
+fn the_largest_room_a_shared_journal_holds_can_be_drafted_and_one_byte_more_is_refused() {
+    let Opened { mut writer, .. } = slotted();
+    let Err(ConfigError::DraftTooLarge { largest, .. }) = writer.holds(usize::MAX) else {
+        panic!("no journal holds a room of the whole address space");
+    };
+
+    assert!(writer.holds(largest).is_ok());
+    assert!(writer.holds(largest + 1).is_err());
+    assert!(writer.holds(0).is_ok());
+    let draft = writer.draft(Room {
+        prefix: 0,
+        data: largest,
+        suffix: 0,
+    });
+    writer.discard(draft);
+}
+
+#[test]
+fn no_journal_holds_a_room_longer_than_a_record_can_name() {
+    let Opened { writer, .. } = open_tiny::<Id>(SEGMENT, 4, 1);
+
+    assert!(writer.holds(LARGEST_ROOM).is_ok());
+    assert!(writer.holds(LARGEST_ROOM + 1).is_err());
+}
+
 #[test]
 #[should_panic(expected = "no larger than the largest update")]
 fn a_draft_beyond_the_largest_update_the_journal_was_opened_for_is_refused() {
@@ -797,6 +858,116 @@ fn a_publisher_claiming_the_largest_loss_and_horizon_cannot_overflow_the_counter
     writer.gap(cause, Lost::AtMost(u64::MAX));
 
     assert_eq!(writer.stats().lost_events, u64::MAX);
+}
+
+const NO_REPLAY: Result<Cursor, Incomplete> = Err(Incomplete {
+    complete_from: Some(u64::MAX),
+});
+
+fn put_at_the_largest_horizon(writer: &mut Writer<Id>) {
+    writer.put(&[1; SMALL], Id(1), u64::MAX);
+    writer.end_sweep(SweepStats::default());
+}
+
+#[test]
+fn a_first_event_at_the_largest_horizon_leaves_no_replay_complete() {
+    let Opened {
+        mut writer,
+        mut ports,
+        ..
+    } = open_tiny::<Id>(SEGMENT, 8, 1);
+
+    put_at_the_largest_horizon(&mut writer);
+
+    assert_eq!(ports[0].cursor_from(u64::MAX), NO_REPLAY);
+    assert_eq!(payloads(&mut ports[0]).len(), 1);
+}
+
+#[test]
+fn a_loss_of_unknown_extent_at_the_largest_horizon_resumes_at_it_and_leaves_no_replay_complete() {
+    let Opened {
+        mut writer,
+        mut ports,
+        ..
+    } = open_tiny::<Id>(SEGMENT, 8, 1);
+    writer.put(&[1; SMALL], Id(1), 7);
+    put_at_the_largest_horizon(&mut writer);
+    assert!(ports[0].cursor_from(8).is_ok());
+
+    writer.gap(Cause::Torn { lane: 0 }, Lost::Unknown);
+    put_at_the_largest_horizon(&mut writer);
+
+    assert_eq!(gap_resumes(&mut ports[0]), vec![u64::MAX]);
+    assert_eq!(ports[0].cursor_from(u64::MAX), NO_REPLAY);
+}
+
+#[test]
+fn a_generation_started_at_the_largest_horizon_resumes_at_it_and_leaves_no_replay_complete() {
+    let Opened {
+        mut writer,
+        mut ports,
+        ..
+    } = open_tiny::<Id>(SEGMENT, 8, 1);
+    writer.put(&[1; SMALL], Id(1), 7);
+    put_at_the_largest_horizon(&mut writer);
+
+    writer.gap(Cause::Reconnected, Lost::Unknown);
+    writer.end_sweep(SweepStats::default());
+
+    assert_eq!(gap_resumes(&mut ports[0]), vec![u64::MAX]);
+    assert_eq!(writer.stats().horizon, u64::MAX);
+    assert_eq!(ports[0].cursor_from(u64::MAX), NO_REPLAY);
+}
+
+#[test]
+fn a_segment_evicted_at_the_largest_horizon_leaves_no_replay_complete() {
+    let Opened {
+        mut writer,
+        mut ports,
+        observer,
+    } = open_tiny::<Id>(SEGMENT, 8, 1);
+    writer.put(&[1; SMALL], Id(1), u64::MAX - 2);
+    writer.end_sweep(SweepStats::default());
+    assert!(ports[0].cursor_from(u64::MAX).is_ok());
+
+    while observer.tail() == 0 {
+        put_at_the_largest_horizon(&mut writer);
+    }
+
+    assert_eq!(ports[0].cursor_from(u64::MAX), NO_REPLAY);
+}
+
+#[test]
+fn the_floor_never_moves_back_once_it_reached_the_largest_position() {
+    let Opened {
+        mut writer,
+        observer,
+        ..
+    } = open_tiny::<Id>(SEGMENT, 8, 1);
+    put_at_the_largest_horizon(&mut writer);
+
+    writer.gap(Cause::Reconnected, Lost::Unknown);
+    writer.gap(Cause::Torn { lane: 0 }, Lost::AtMost(3));
+    writer.put(&[1; SMALL], Id(1), 3);
+    writer.end_sweep(SweepStats::default());
+
+    assert_eq!(observer.complete_from(), Some(u64::MAX));
+}
+
+fn gap_resumes(port: &mut Port<Id>) -> Vec<u64> {
+    let mut cursor = port.start();
+    let mut found = Vec::new();
+    loop {
+        match port.read(&mut cursor) {
+            Read::Record(record) => {
+                if let KindRef::Gap { resume, .. } = record.kind() {
+                    found.push(resume);
+                }
+            }
+            Read::Lapped { .. } => {}
+            Read::Idle | Read::Ended(_) => return found,
+        }
+    }
 }
 
 fn framed_room() -> Room {

@@ -58,6 +58,7 @@ pub(crate) const PIN_SLOTS: usize = 2;
 pub(crate) const HEAD_BATCH: usize = 16;
 pub(crate) const WAKE_FANOUT: usize = 4;
 pub(crate) const MIN_SEGMENT_BYTES: usize = 16 * INLINE_RESERVATION_MAX;
+pub(crate) const LARGEST_SEGMENT_BYTES: usize = 1 << 31;
 pub(crate) const LARGEST_UPDATES_RESIDENT: usize = 4;
 
 pub const fn record_bytes<M>() -> usize {
@@ -68,7 +69,7 @@ const CLOSED: u64 = 1 << 63;
 const SEQ_MASK: u64 = !CLOSED;
 const DEFAULT_BUDGET: usize = 1 << 30;
 const ADDRESSABLE_BYTES: u64 = isize::MAX as u64;
-const DRAFT_SLACK: usize = INLINE_RESERVATION_MAX;
+pub(crate) const DRAFT_SLACK: usize = INLINE_RESERVATION_MAX;
 
 static JOURNALS: AtomicU64 = AtomicU64::new(0);
 

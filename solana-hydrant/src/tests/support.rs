@@ -331,7 +331,9 @@ pub fn capture_accounts() -> Vec<Update> {
         writer, mut ports, ..
     } = open::<AccountMeta>(JournalConfig::default()).unwrap();
     let source = CaptureSource::open(&capture()).unwrap();
-    Pump::new(source, writer, ShutdownSignal::process()).run();
+    Pump::new(source, writer, ShutdownSignal::process())
+        .unwrap()
+        .run();
     let mut port = ports.remove(0);
     let mut cursor = port.start();
     let mut updates = Vec::new();

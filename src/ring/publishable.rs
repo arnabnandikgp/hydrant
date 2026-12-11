@@ -53,6 +53,7 @@ pub trait Assembled: Publishable {
     /// A longer prefix panics, because the draft reserves exactly this much, so with the default of 0 `seal` writes none.
     const PREFIX_BOUND: usize = 0;
     /// The most bytes `seal` may put after the data with `put_suffix`; writing past the draft's reservation panics, so with the default of 0 `seal` writes none.
+    /// One cell of data and both bounds must fit 16 KiB, the slack a journal opened for `MAX_PAYLOAD` leaves: a reader of an event that needs more does not compile.
     const SUFFIX_BOUND: usize = 0;
 
     /// Called on every cell with its stamp, equal on all cells of one update: it must return equal headers for them, or the update tears.

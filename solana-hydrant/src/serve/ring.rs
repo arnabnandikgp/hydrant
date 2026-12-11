@@ -34,7 +34,9 @@ pub fn start_ring(
         let stats = Stats::journal_only(observer, rejected, Yellowstone::VOCABULARY);
         Scrapes::bind(address, stats, shutdown.clone())?.spawn(None)?;
     }
-    let pump = Pump::new(source, writer, shutdown).spawn(config.pump_cpu)?;
+    let pump = Pump::new(source, writer, shutdown)
+        .map_err(io::Error::other)?
+        .spawn(config.pump_cpu)?;
     Ok(RingServer { pump })
 }
 

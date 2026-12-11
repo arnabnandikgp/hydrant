@@ -163,15 +163,19 @@ impl<P> Cursor<P> {
         at: u64,
         line: [u8; LINE],
         capacity: u64,
-    ) -> io::Result<()> {
+    ) -> io::Result<Observed> {
         if self.standing != Standing::Following || self.sent <= at {
-            return Ok(());
+            return Ok(Observed::Kept);
         }
-        let ring_at = (self.written - (self.sent - at)) % capacity;
-        if wire.line(self.reader, &self.peer, ring_at, line)? == Posted::Full {
-            self.rewind(at);
-        }
-        Ok(())
+        let Some(head) = self.written.checked_sub(self.sent - at) else {
+            return Ok(Observed::Impossible);
+        };
+        Ok(
+            match wire.line(self.reader, &self.peer, head % capacity, line)? {
+                Posted::Sent => Observed::Kept,
+                Posted::Full => self.rewind(at),
+            },
+        )
     }
 
     pub(super) fn offer<W: Wire<Peer = P>>(
@@ -355,8 +359,9 @@ impl<P> Cursor<P> {
         }
     }
 
+    // `observe` and `rewind` keep the consumed count at or below what is written, and a reader is written at most its free room, so neither difference goes below zero; both saturate, so a mistake there would offer a reader more or less of its own ring and never wrap
     fn free(&self, capacity: u64) -> u64 {
-        capacity - (self.written - self.consumed)
+        capacity.saturating_sub(self.written.saturating_sub(self.consumed))
     }
 
     fn restart(&mut self, from: Mark) {
@@ -365,16 +370,26 @@ impl<P> Cursor<P> {
     }
 
     fn lap(&mut self, boundary: Mark) -> Pinned {
-        self.rewind(boundary.at);
+        if self.rewind(boundary.at) == Observed::Impossible {
+            return Pinned::Dead;
+        }
         self.standing = Standing::Lapped {
             expects: boundary.seq,
         };
         Pinned::Lapped
     }
 
-    fn rewind(&mut self, to: u64) {
-        self.written -= self.sent - to;
+    // the bytes taken back are of a frame whose tail was never sent, which an honest reader cannot have consumed: a count above what is left written proves the reader reported a count it did not reach
+    fn rewind(&mut self, to: u64) -> Observed {
+        let taken = self.sent.saturating_sub(to);
         self.sent = to;
+        match self.written.checked_sub(taken) {
+            Some(written) if self.consumed <= written => {
+                self.written = written;
+                Observed::Kept
+            }
+            _ => Observed::Impossible,
+        }
     }
 }
 

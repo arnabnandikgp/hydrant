@@ -159,6 +159,7 @@ impl Stamped for CaptureSource {
 
 impl Source for CaptureSource {
     type Meta = AccountMeta;
+    const LARGEST_DRAFT: usize = AccountLanes::LARGEST_DRAFT;
 
     fn poll(&mut self, writer: &mut Writer<AccountMeta>) -> Polled {
         match self.commit_pending(writer) {
@@ -189,6 +190,17 @@ mod tests {
         let mut skipped: Vec<usize> = order.skipped(lane).collect();
         skipped.sort_unstable();
         skipped
+    }
+
+    #[test]
+    fn a_capture_replayed_in_real_time_or_not_names_the_largest_draft_of_an_account_update() {
+        use crate::{account_event::LARGEST_ACCOUNT_DATA, serve::Realtime};
+
+        let paced = <Realtime<CaptureSource> as Source>::LARGEST_DRAFT;
+
+        assert_eq!(paced, <CaptureSource as Source>::LARGEST_DRAFT);
+        assert_eq!(paced, AccountLanes::LARGEST_DRAFT);
+        assert!(paced >= LARGEST_ACCOUNT_DATA);
     }
 
     #[test]

@@ -1,5 +1,5 @@
 use {
-    super::{Assembled, ConnectError, Reader, RingDirs, Step, StreamWatcher, Watch},
+    super::{Assembled, ConnectError, Lanes, Reader, RingDirs, Step, StreamWatcher, Watch},
     crate::{
         journal::{Ended, Meta, Writer},
         pump::{Polled, Source, SourceState, SourceStats},
@@ -10,6 +10,8 @@ use {
 
 pub trait Ring: Send + 'static {
     type Meta: Meta;
+    /// The largest room the ring's reader drafts in its writer.
+    const LARGEST_DRAFT: usize;
 
     fn poll(&mut self, writer: &mut Writer<Self::Meta>) -> Polled;
     fn finish(&mut self, writer: &mut Writer<Self::Meta>);
@@ -22,6 +24,7 @@ where
     E::Header: Send,
 {
     type Meta = E::Meta;
+    const LARGEST_DRAFT: usize = Lanes::<E>::LARGEST_DRAFT;
 
     fn poll(&mut self, writer: &mut Writer<E::Meta>) -> Polled {
         Reader::poll(self, writer).commit(writer)
@@ -121,6 +124,7 @@ impl<R: Ring, C: FnMut() -> Result<R, ConnectError> + Send + 'static, P: Publica
     for RingSource<R, C, P>
 {
     type Meta = R::Meta;
+    const LARGEST_DRAFT: usize = R::LARGEST_DRAFT;
 
     fn poll(&mut self, writer: &mut Writer<R::Meta>) -> Polled {
         match &mut self.attachment {
