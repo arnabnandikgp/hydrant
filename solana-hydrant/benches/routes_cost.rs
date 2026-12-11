@@ -1,8 +1,9 @@
 use {
     bytes::Bytes,
+    grpc_hydrant::protocol::Selects,
     hydrant::{
-        journal::{EventRef, PayloadRef},
-        shard::{Match, Router, SessionKey},
+        journal::{EventRef, JournalConfig, Opened, PayloadRef, SweepStats, open},
+        shard::{Match, Pulled, Router, SessionHandle, SessionKey, Shard, Sink},
     },
     solana_hydrant::{
         account_event::AccountHeader,
@@ -13,8 +14,11 @@ use {
     },
     solana_pubkey::Pubkey,
     std::{
+        future::Future,
         hint::black_box,
+        pin::Pin,
         sync::Arc,
+        task::{Context, Waker},
         time::{Duration, Instant},
     },
 };
@@ -50,6 +54,11 @@ const AMM: usize = 1_004;
 const NAMED_FILTERS: [usize; 6] = [1, 64, 65, 200, 1_000, 4_000];
 const NAME_ROUNDS: usize = 20;
 const NAME_DELIVERIES: usize = 4_096;
+const LIVE_DELIVERIES: usize = 1 << 20;
+const LIVE_BATCH: usize = 64;
+const LIVE_ROUNDS: usize = 7;
+const LIVE_FILTERS: [usize; 3] = [1, 16, 64];
+const FLOOR_SLOT: u64 = 2;
 
 struct Update {
     meta: AccountMeta,
@@ -179,6 +188,96 @@ fn main() {
         }
     }
     report_names(&updates);
+    report_live_delivery();
+}
+
+struct Counted(u64);
+
+impl Sink<Routes> for Counted {
+    fn is_full(&self) -> bool {
+        false
+    }
+
+    fn record(&mut self, _: &Subscription, event: EventRef<'_, AccountMeta>, mask: u64) {
+        self.0 += black_box(event.position ^ mask);
+    }
+}
+
+fn report_live_delivery() {
+    println!(
+        "\nlive delivery of one session through a shard, ns per record pulled (best of {LIVE_ROUNDS})"
+    );
+    println!(
+        "{:<22}{:>8}{:>14}{:>16}",
+        "filters", "count", "opened live", "after from_slot"
+    );
+    for count in LIVE_FILTERS {
+        let subscription = || named_subscription(count, naming_everything);
+        let live = best_pulled(|| (subscription(), None));
+        let floored = best_pulled(|| (subscription().since(FLOOR_SLOT), Some(FLOOR_SLOT)));
+        println!(
+            "{:<22}{count:>8}{live:>14.2}{floored:>16.2}",
+            "all of them match"
+        );
+    }
+}
+
+fn best_pulled(opening: impl Fn() -> (Subscription, Option<u64>)) -> f64 {
+    (0..LIVE_ROUNDS)
+        .map(|_| {
+            let (subscription, from) = opening();
+            pulled_live(subscription, from)
+        })
+        .fold(f64::INFINITY, f64::min)
+}
+
+fn pulled_live(subscription: Subscription, from: Option<u64>) -> f64 {
+    let Opened {
+        mut writer,
+        mut ports,
+        ..
+    } = open::<AccountMeta>(JournalConfig::default()).unwrap();
+    let (mut shard, opener) = Shard::new(ports.remove(0), Routes::default());
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut sink = Counted(0);
+    let at = |slot| Update::new(header_at(slot), vec![0; TOKEN_LEN]);
+    for slot in FLOOR_SLOT - 1..=FLOOR_SLOT {
+        let earlier = at(slot);
+        writer.put(&earlier.wire, earlier.meta, earlier.position);
+    }
+    writer.end_sweep(SweepStats::default());
+    let _ = Pin::new(&mut shard).poll(&mut cx);
+    let mut session: SessionHandle<Routes> = opener.open(subscription, from).unwrap();
+    assert_eq!(session.pull(&mut cx, &mut sink), Pulled::Idle);
+    let update = at(FLOOR_SLOT);
+    let mut pulling = Duration::ZERO;
+    for _ in 0..LIVE_DELIVERIES / LIVE_BATCH {
+        for _ in 0..LIVE_BATCH {
+            writer.put(&update.wire, update.meta, update.position);
+        }
+        writer.end_sweep(SweepStats::default());
+        let _ = Pin::new(&mut shard).poll(&mut cx);
+        let started = Instant::now();
+        while session.pull(&mut cx, &mut sink) != Pulled::Idle {}
+        pulling += started.elapsed();
+    }
+    black_box(sink.0);
+    pulling.as_nanos() as f64 / LIVE_DELIVERIES as f64
+}
+
+fn header_at(slot: u64) -> AccountHeader {
+    AccountHeader {
+        published_at_ns: 0,
+        slot,
+        bank_id: 0,
+        write_version: 0,
+        pubkey: key(0),
+        owner: key(TOKEN),
+        lamports: 1,
+        executable: false,
+        rent_epoch: 0,
+        txn_signature: None,
+    }
 }
 
 fn report_fanout() {
