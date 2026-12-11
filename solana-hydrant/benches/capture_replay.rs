@@ -7,6 +7,7 @@ use {
     solana_hydrant::bench::{CaptureSource, PipelineConfig, run_pipeline},
     std::{
         fmt, io,
+        num::NonZeroUsize,
         path::{Path, PathBuf},
         process::ExitCode,
     },
@@ -15,13 +16,13 @@ use {
 #[derive(Parser)]
 struct Cli {
     capture: PathBuf,
-    #[arg(long, default_value_t = 1)]
-    shards: usize,
+    #[arg(long, default_value = "1")]
+    shards: NonZeroUsize,
 }
 
 fn main() -> ExitCode {
     let cli = support::parse::<Cli>();
-    match replay(&cli.capture, cli.shards) {
+    match replay(&cli.capture, cli.shards.get()) {
         Ok(replay) => {
             println!("{replay}");
             ExitCode::SUCCESS
