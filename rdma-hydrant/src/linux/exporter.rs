@@ -97,11 +97,17 @@ impl<M: Plain> Exporter<M> {
             .spawn(move || door.run())?;
         let reaper = thread::Builder::new()
             .name(REAPER_THREAD.to_owned())
-            .spawn(move || reaper.run())?;
-        let served = Serving::new(arrivals, gone, closing, key, self.stop, self.counters).run(pace);
-        let reaped = reaper
-            .join()
-            .map_err(|_| io::Error::other("the reaper thread panicked"));
+            .spawn(move || reaper.run());
+        let serving = Serving::new(arrivals, gone, closing, key, self.stop, self.counters);
+        let served = match reaper.is_ok() {
+            true => serving.run(pace),
+            false => Ok(()),
+        };
+        let reaped = reaper.and_then(|reaper| {
+            reaper
+                .join()
+                .map_err(|_| io::Error::other("the reaper thread panicked"))
+        });
         let opened = door
             .join()
             .unwrap_or_else(|_| Err(io::Error::other("the door thread panicked")));
