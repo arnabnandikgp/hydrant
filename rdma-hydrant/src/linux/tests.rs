@@ -1,7 +1,7 @@
 use {
     super::{
         exporter::Exporter,
-        handshake::{Challenge, Endpoint, Hello, Offer, Proof, Refusal, Start},
+        handshake::{Challenge, Endpoint, Hello, Landing, Offer, Proof, Refusal, Start},
         port::Port,
         proof,
         remote::{Moving, Remote, SETTLE_WITHIN, Unstarted},
@@ -15,8 +15,9 @@ use {
     std::{
         fs,
         io::{self, Read, Write},
+        mem,
         net::{SocketAddr, TcpStream},
-        path::PathBuf,
+        path::{Path, PathBuf},
         process,
         thread::{self, JoinHandle},
         time::{Duration, Instant},
@@ -25,6 +26,7 @@ use {
 
 const SCHEMA: u64 = 0x5EA7;
 const LARGEST_UPDATE: usize = 64 << 10;
+const RESHAPED_BUDGET: usize = 64 << 20;
 const FIRST: u64 = 2;
 const WRITTEN_AT_FIRST: u64 = 8;
 const WRITTEN_LATER: u64 = 8;
@@ -76,8 +78,7 @@ impl Served {
     ) -> Self {
         let dir = std::env::temp_dir().join(format!("rdma-hydrant-{name}-{}", process::id()));
         let _ = fs::remove_dir_all(&dir);
-        let config = JournalConfig::sized_for(LARGEST_UPDATE, 1);
-        let Opened { writer, .. } = open::<Id>(config.shared_at(&dir, SCHEMA).unwrap()).unwrap();
+        let writer = journal(&dir, JournalConfig::sized_for(LARGEST_UPDATE, 1));
         let binding = Exporter::<Id>::binding(&dir)
             .slot_readers(ONE_SEAT)
             .replaced_within(replaced_within)
@@ -124,6 +125,20 @@ impl Served {
         Remote::start(self.addr, moving, Payloads::Copied, self.secret.clone())
     }
 
+    /// Starts a connection at the head of the journal the directory holds now.
+    fn follow(&self) -> Result<Remote<Id>, Unstarted> {
+        let moving = Moving {
+            start: Start::Head,
+            replacing: None,
+        };
+        Remote::start(self.addr, moving, Payloads::Copied, self.secret.clone())
+    }
+
+    /// Shares a new journal in the directory and returns the writer of the one it replaces, which runs on until that is dropped.
+    fn replace(&mut self, config: JournalConfig) -> Writer<Id> {
+        mem::replace(&mut self.writer, journal(&self.dir, config))
+    }
+
     fn seats(&self) -> Snapshot {
         self.counters.snapshot()
     }
@@ -149,6 +164,11 @@ impl Drop for Served {
     }
 }
 
+fn journal(dir: &Path, config: JournalConfig) -> Writer<Id> {
+    let Opened { writer, .. } = open::<Id>(config.shared_at(dir, SCHEMA).unwrap()).unwrap();
+    writer
+}
+
 /// The seats, replacements in flight, stagings and busy refusals of a snapshot.
 fn seating(seats: &Snapshot) -> (u64, u64, u64, u64) {
     (seats.seats, seats.replacing, seats.stagings, seats.busy)
@@ -168,6 +188,52 @@ fn reads_to(remote: &mut Remote<Id>, last: u64) -> bool {
         }
     }
     false
+}
+
+/// Reads until the journal the connection follows ends, and says whether it did before the connection was gone.
+fn reads_the_end(remote: &mut Remote<Id>) -> bool {
+    let began = Instant::now();
+    while began.elapsed() < PATIENCE {
+        match remote.next() {
+            Next::Ended(_) => return true,
+            Next::Gone => return false,
+            _ => {
+                remote.park();
+            }
+        }
+    }
+    false
+}
+
+/// Shakes hands as a reader that starts at the head, and hangs up as soon as it has sent where its ring is.
+fn hang_up_once_admitted(served: &Served) {
+    let hello = Hello {
+        schema: SCHEMA,
+        endpoint: Endpoint {
+            qpn: 1,
+            psn: 2,
+            gid: Port::carrying(test_address()).unwrap().gid,
+            mtu: MTU,
+        },
+        start: Start::Head,
+        replacing: None,
+        nonce: None,
+    };
+    let mut stream = TcpStream::connect(served.addr).unwrap();
+    stream.write_all(&hello.frame()).unwrap();
+    let mut offer = [0; Offer::FRAME];
+    stream.read_exact(&mut offer).unwrap();
+    assert!(matches!(
+        Offer::read(&offer, None).unwrap(),
+        Offer::Admitted { .. }
+    ));
+    let landing = Landing {
+        control_at: 0,
+        control_rkey: 0,
+        ring_at: 0,
+        ring_rkey: 0,
+    };
+    stream.write_all(&landing.frame(None)).unwrap();
 }
 
 /// Waits for the connection to be gone, and returns how long that took and the most seats and stagings the exporter showed meanwhile.
@@ -339,4 +405,57 @@ fn a_reader_that_seeks_twice_without_a_pause_waits_out_the_queue_pair_its_first_
     for seats in [settled, left] {
         assert_eq!(seating(&seats), (1, 0, 1, 0));
     }
+}
+
+#[test]
+#[ignore = "needs an RDMA device"]
+fn a_reader_at_the_head_follows_the_new_journal_though_the_one_admitted_before_it_hung_up() {
+    let mut served = Served::lingering("unshared", None, NEVER_CUT, LINGER);
+    let mut first = served.follow().unwrap();
+    drop(served.replace(JournalConfig::sized_for(LARGEST_UPDATE, 1)));
+    let ended = reads_the_end(&mut first);
+
+    hang_up_once_admitted(&served);
+    let mut late = served.follow();
+    let last = served.write(WRITTEN_LATER);
+    let reads_on = late.as_mut().is_ok_and(|late| reads_to(late, last));
+
+    assert!(ended);
+    assert!(reads_on, "{:?}", late.err());
+    assert_eq!(served.seats().readers, 1);
+}
+
+#[test]
+#[ignore = "needs an RDMA device"]
+fn a_reader_at_the_head_of_a_journal_of_another_shape_ends_the_shared_one_and_follows_its_own() {
+    let mut served = Served::on_one_seat("reshaped", None, NEVER_CUT);
+    let mut first = served.follow().unwrap();
+    let reshaped = JournalConfig::sized_for(2 * LARGEST_UPDATE, 1).with_budget(RESHAPED_BUDGET);
+    let _still_written = served.replace(reshaped);
+
+    let mut late = served.follow();
+    let ended = reads_the_end(&mut first);
+    let last = served.write(WRITTEN_LATER);
+    let reads_on = late.as_mut().is_ok_and(|late| reads_to(late, last));
+
+    assert!(reads_on, "{:?}", late.err());
+    assert!(ended);
+    assert_eq!(served.seats_when(|seats| seats.readers == 1).readers, 1);
+}
+
+#[test]
+#[ignore = "needs an RDMA device"]
+fn the_counters_show_no_reader_once_the_exporter_returned_with_one_still_connected() {
+    let mut served = Served::on_one_seat("parted", None, NEVER_CUT);
+    let mut reader = served.start(None).unwrap();
+    let read = reads_to(&mut reader, served.written);
+    let serving = served.seats_when(|seats| seats.readers == 1 && seats.events > 0);
+
+    served.stop.stop();
+    let returned = served.serving.take().map(JoinHandle::join);
+    let parted = served.seats();
+
+    assert!(read && matches!(returned, Some(Ok(Ok(())))));
+    assert_eq!((serving.readers, parted.readers), (1, 0));
+    assert!(parted.events >= serving.events && serving.events > 0);
 }
