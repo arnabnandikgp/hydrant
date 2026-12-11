@@ -69,6 +69,8 @@ pub enum Watched {
 #[derive(Clone, Copy)]
 struct Pin {
     number: u64,
+    /// Every sequence of the segment below this was written: a seal or a head a lookup measured since the pin was taken, or 0 before any.
+    written: u64,
     segment: NonNull<Segment>,
     head: NonNull<SegmentHead>,
 }
@@ -80,11 +82,13 @@ impl Pin {
     fn new(number: u64, segment: &Segment, head: &SegmentHead) -> Self {
         Self {
             number,
+            written: 0,
             segment: NonNull::from(segment),
             head: NonNull::from(head),
         }
     }
 
+    #[inline]
     fn sealed(&self) -> u32 {
         // SAFETY: the heads are allocated once in the journal's region, which outlives the port holding this pin
         unsafe { self.head.as_ref() }.sealed()
@@ -199,24 +203,47 @@ impl<M: Meta> Port<M> {
 
     /// `Lapped` also answers a sequence that no record was written at: one at or past the head, or one past the seal of its segment.
     pub fn lookup(&mut self, seq: u64) -> Lookup<'_, M> {
-        if seq >= self.known_head {
-            self.refresh_head();
-        }
         let number = seq >> self.journal.layout.shift;
-        match self.pin(number) {
-            Some(pin) if self.is_written(pin, seq) => Lookup::Found(self.record_at(pin, seq)),
-            _ => Lookup::Lapped {
+        let noted = self
+            .pins
+            .iter()
+            .position(|pin| pin.is_some_and(|pin| pin.number == number && seq < pin.written));
+        let segment = match noted {
+            Some(hit) => {
+                self.recent = hit;
+                self.pins[hit].map(|pin| pin.segment)
+            }
+            None => self.written_in(number, seq),
+        };
+        match segment {
+            Some(segment) => Lookup::Found(self.record_at(segment, seq)),
+            None => Lookup::Lapped {
                 resume: self.control.complete_from.load(Acquire),
             },
         }
     }
 
+    /// The segment of `number` if it can be pinned and `seq` was written in it, measured against the head this port knows, which is loaded anew only for a sequence at or past it. The end found is noted in the pin.
+    #[cold]
+    #[inline(never)]
+    fn written_in(&mut self, number: u64, seq: u64) -> Option<NonNull<Segment>> {
+        let slot = self.slot(number)?;
+        if seq >= self.known_head {
+            self.refresh_head();
+        }
+        let written = self.written_end(self.pins[slot].as_ref()?);
+        let pin = self.pins[slot].as_mut()?;
+        pin.written = written;
+        (seq < written).then_some(pin.segment)
+    }
+
+    /// One past the last sequence written in the pinned segment, as far as the head this port knows tells: the seal of a segment the head has left, the head inside the one it is in.
     #[inline]
-    fn is_written(&self, pin: Pin, seq: u64) -> bool {
-        let layout = &self.journal.layout;
-        match self.known_head >> layout.shift > pin.number {
-            true => seq & layout.mask() < u64::from(pin.sealed()),
-            false => seq < self.known_head,
+    fn written_end(&self, pin: &Pin) -> u64 {
+        let shift = self.journal.layout.shift;
+        match self.known_head >> shift > pin.number {
+            true => (pin.number << shift) + u64::from(pin.sealed()),
+            false => self.known_head,
         }
     }
 
@@ -349,21 +376,23 @@ impl<M: Meta> Port<M> {
 
     fn resolve(&self, located: Located) -> Read<'_, M> {
         match located {
-            Located::Record { seq, pin, index } => Read::Record(self.record_in(pin, seq, index)),
+            Located::Record { seq, pin, index } => {
+                Read::Record(self.record_in(pin.segment, seq, index))
+            }
             Located::Idle => Read::Idle,
             Located::Lapped { resume } => Read::Lapped { resume },
             Located::Ended(ended) => Read::Ended(ended),
         }
     }
 
-    fn record_at(&self, pin: Pin, seq: u64) -> RecordRef<'_, M> {
-        self.record_in(pin, seq, (seq & self.journal.layout.mask()) as usize)
+    fn record_at(&self, segment: NonNull<Segment>, seq: u64) -> RecordRef<'_, M> {
+        self.record_in(segment, seq, (seq & self.journal.layout.mask()) as usize)
     }
 
-    fn record_in(&self, pin: Pin, seq: u64, index: usize) -> RecordRef<'_, M> {
+    fn record_in(&self, segment: NonNull<Segment>, seq: u64, index: usize) -> RecordRef<'_, M> {
         // SAFETY: the pool is allocated once with the journal, which the port keeps alive for as long as this borrow
-        let segment = unsafe { pin.segment.as_ref() };
-        // SAFETY: this port holds a validated pin on the segment, and every caller checked `index` against the seal of a segment the head has left or against an Acquire-loaded head inside the segment, so the record was written before that store
+        let segment = unsafe { segment.as_ref() };
+        // SAFETY: the segment is one this port holds a validated pin on, and every caller checked `index` against the seal of a segment the head has left or against an Acquire-loaded head inside the segment, so the record was written before that store; a lookup checks it against the end noted in the pin, which is such a seal or head, noted since the pin was taken
         let record = unsafe { segment.record::<M>(index) };
         RecordRef {
             seq,
@@ -388,6 +417,13 @@ impl<M: Meta> Port<M> {
 
     #[inline]
     fn pin(&mut self, number: u64) -> Option<Pin> {
+        let slot = self.slot(number)?;
+        self.pins[slot]
+    }
+
+    /// The slot of the pin on the segment of `number`, taken now if this port holds none.
+    #[inline]
+    fn slot(&mut self, number: u64) -> Option<usize> {
         match self
             .pins
             .iter()
@@ -395,7 +431,7 @@ impl<M: Meta> Port<M> {
         {
             Some(hit) => {
                 self.recent = hit;
-                self.pins[hit]
+                Some(hit)
             }
             None => self.repin(number),
         }
@@ -403,17 +439,16 @@ impl<M: Meta> Port<M> {
 
     #[cold]
     #[inline(never)]
-    fn repin(&mut self, number: u64) -> Option<Pin> {
+    fn repin(&mut self, number: u64) -> Option<usize> {
         let victim = self.victim();
         self.unpin(victim);
         let layout = &self.journal.layout;
         let slot = layout.table[table_slot(self.table_mask, number)].load(Acquire) as usize;
         let (segment, head) = (&layout.pool[slot], &layout.heads[slot]);
         segment.pin(head, number).then(|| {
-            let pin = Pin::new(number, segment, head);
-            self.pins[victim] = Some(pin);
+            self.pins[victim] = Some(Pin::new(number, segment, head));
             self.recent = victim;
-            pin
+            victim
         })
     }
 
@@ -491,7 +526,7 @@ impl<M: Meta> Port<M> {
     }
 
     fn horizon_at(&self, pin: Pin, index: usize) -> u64 {
-        self.record_in(pin, 0, index).horizon()
+        self.record_in(pin.segment, 0, index).horizon()
     }
 }
 
