@@ -593,6 +593,7 @@ fn every_seated_reader_moves_at_once(name: &str, secret: Option<&Secret>) {
     for reader in &mut seated {
         reader.ids.clear();
     }
+    thread::sleep(STALL_FOR);
     thread::scope(|scope| {
         for reader in &mut seated {
             scope.spawn(|| follow_seeking_back_when_lapped(reader, FLEET_EVENTS - 1));
@@ -600,6 +601,7 @@ fn every_seated_reader_moves_at_once(name: &str, secret: Option<&Secret>) {
     });
     let read: Vec<_> = seated.iter().map(Tracked::read_from_the_slot).collect();
     let intact = seated.iter().all(|reader| reader.intact);
+    let lapped = seated.iter().all(|reader| reader.laps > 0);
     drop(seated.pop());
     let past_gets_in = seek_when_not_busy(&mut past, SLOT);
     let one_more = spare.seek_to(SLOT);
@@ -616,7 +618,7 @@ fn every_seated_reader_moves_at_once(name: &str, secret: Option<&Secret>) {
     for read in read {
         assert_eq!(read, (SLOT..FLEET_EVENTS).collect::<Vec<_>>());
     }
-    assert!(intact);
+    assert!(intact && lapped);
     exporter.stop().unwrap();
     let _ = fs::remove_dir_all(&dir);
 }
