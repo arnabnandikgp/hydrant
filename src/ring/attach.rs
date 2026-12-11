@@ -109,11 +109,11 @@ pub(super) struct Attacher {
 
 impl Attacher {
     pub(super) fn open(dirs: RingDirs, stream: &str) -> Result<Self, ConnectError> {
+        let dirs = dirs.resolved();
         let watcher = StreamWatcher::new(dirs.events(), stream);
         if watcher.watch().state == SourceState::Absent {
             return Err(ConnectError::NotPublished);
         }
-        let dirs = dirs.resolved();
         let lock = ReaderLock::acquire(dirs.state(), stream)?;
         Ok(Self {
             events_dir: dirs.events().to_path_buf(),
@@ -200,14 +200,27 @@ impl Published<'_> {
 
 type Connected<E> = Option<(Subscriber<Typed<E>>, Joined)>;
 
+/// An attach that makes no subscriber leaves the lock as it found it.
+/// Its intent says a slot may have been taken, and the next holder recovers the only slot on that word: an intent kept after a join that was refused would hand it the slot of the subscriber that refused this one.
 fn connect<E: Assembled>(
     published: Published<'_>,
     lock: &mut ReaderLock,
 ) -> Result<Connected<E>, ConnectError> {
-    const { assert!(SUBSCRIBER_SLOTS == 1 && ONLY_SUBSCRIBER_SLOT < SUBSCRIBER_SLOTS) };
     let inheritance = lock
         .begin_attach(published.queue)
         .map_err(ConnectError::Lock)?;
+    let connected = connect_as::<E>(published, inheritance);
+    if !matches!(connected, Ok(Some(_))) {
+        lock.abandon_attach().map_err(ConnectError::Lock)?;
+    }
+    connected
+}
+
+fn connect_as<E: Assembled>(
+    published: Published<'_>,
+    inheritance: Inheritance,
+) -> Result<Connected<E>, ConnectError> {
+    const { assert!(SUBSCRIBER_SLOTS == 1 && ONLY_SUBSCRIBER_SLOT < SUBSCRIBER_SLOTS) };
     let Some(stream) = published.open::<E>()? else {
         return Ok(None);
     };
@@ -281,6 +294,7 @@ mod tests {
             crate::ring::{
                 Publishable,
                 toy::{ScratchDir, Toy, toy_stream, without_forks},
+                watcher::RESCAN_PERIOD,
             },
         };
 
@@ -332,6 +346,82 @@ mod tests {
                 assert!(connect::<Toy>(replaced, &mut lock).unwrap().is_none());
                 let joined = connect::<Toy>(published, &mut lock).unwrap();
                 assert!(matches!(joined, Some((_, Joined::Fresh))));
+            });
+        }
+
+        fn refused(scratch: &ScratchDir, published: Published<'_>) -> bool {
+            let dirs = RingDirs::from(&scratch.path);
+            let mut lock = ReaderLock::acquire(dirs.state(), Toy::STREAM.as_str()).unwrap();
+            matches!(
+                connect::<Toy>(published, &mut lock),
+                Err(ConnectError::SubscriberSlotsExhausted)
+            )
+        }
+
+        #[test]
+        fn a_join_refused_by_another_subscriber_leaves_no_intent_that_a_second_connect_recovers_its_slot_on()
+         {
+            let scratch = ScratchDir::new("attach-refused-twice");
+            let _stream = toy_stream(&scratch.path);
+            let (watcher, queue) = watcher_of(&scratch);
+            let published = Published {
+                events_dir: &scratch.path,
+                watcher: &watcher,
+                queue: &queue,
+            };
+            let foreign = join::<Toy>(published.open::<Toy>().unwrap().unwrap()).unwrap();
+            without_forks(|| {
+                assert!(refused(&scratch, published));
+                assert!(refused(&scratch, published));
+            });
+            assert_eq!(foreign.slot_index(), ONLY_SUBSCRIBER_SLOT);
+        }
+
+        #[test]
+        fn an_interrupted_attach_is_still_recovered_after_an_attempt_that_made_no_subscriber() {
+            let scratch = ScratchDir::new("attach-interrupted-retry");
+            let _stream = toy_stream(&scratch.path);
+            let (watcher, queue) = watcher_of(&scratch);
+            let dirs = RingDirs::from(&scratch.path);
+            let published = Published {
+                events_dir: &scratch.path,
+                watcher: &watcher,
+                queue: &queue,
+            };
+            let replaced = Published {
+                queue: OsStr::new(REPLACED),
+                ..published
+            };
+            without_forks(|| {
+                let acquire = || ReaderLock::acquire(dirs.state(), Toy::STREAM.as_str()).unwrap();
+                let mut interrupted = acquire();
+                interrupted.begin_attach(&queue).unwrap();
+                std::mem::forget(join::<Toy>(published.open::<Toy>().unwrap().unwrap()).unwrap());
+                drop(interrupted);
+                let mut lock = acquire();
+
+                assert!(connect::<Toy>(replaced, &mut lock).unwrap().is_none());
+                let joined = connect::<Toy>(published, &mut lock).unwrap();
+                assert!(matches!(joined, Some((_, Joined::Fresh))));
+            });
+        }
+
+        #[test]
+        fn the_watcher_looks_where_the_directories_resolved_to_when_the_attach_opened() {
+            let scratch = ScratchDir::new("attach-resolved");
+            let (events, elsewhere) = (scratch.path.join("events"), scratch.path.join("elsewhere"));
+            let link = scratch.path.join("link");
+            std::os::unix::fs::symlink(&events, &link).unwrap();
+            let dirs = RingDirs::from(&link);
+            let _stream = toy_stream(&events);
+            std::fs::create_dir_all(&elsewhere).unwrap();
+            without_forks(|| {
+                let mut attacher = Attacher::open(dirs, Toy::STREAM.as_str()).unwrap();
+                std::fs::remove_file(&link).unwrap();
+                std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
+
+                assert!(attacher.has_unattached_queue(Instant::now() + RESCAN_PERIOD));
+                assert!(attacher.attach::<Toy>().is_ok());
             });
         }
     }

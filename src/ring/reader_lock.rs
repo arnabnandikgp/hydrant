@@ -81,6 +81,7 @@ pub(super) enum Inheritance {
 pub(super) struct ReaderLock {
     file: File,
     inherited: Option<Record>,
+    replaced: Option<Record>,
 }
 
 impl ReaderLock {
@@ -98,14 +99,18 @@ impl ReaderLock {
             TryLockError::Error(error) => LockError::Io(error),
         })?;
         let inherited = inherited(&file).map_err(LockError::Io)?;
-        Ok(Self { file, inherited })
+        Ok(Self {
+            file,
+            inherited,
+            replaced: None,
+        })
     }
 
     pub(super) fn begin_attach(&mut self, queue: &OsStr) -> io::Result<Inheritance> {
         let queue = queue_id(queue)?;
         let inheritance = self.inherit(queue);
         if inheritance != Inheritance::Attached {
-            self.write(Record {
+            self.write(&Record {
                 queue,
                 stage: Stage::Attaching,
             })?;
@@ -113,15 +118,26 @@ impl ReaderLock {
         Ok(inheritance)
     }
 
+    /// Undoes the `begin_attach` of an attach that made no subscriber.
+    /// The lock inherits again what it inherited before, and an intent that replaced no record is removed: one left behind would be read by the next holder as an attach interrupted after its connect, which speaks for a slot this reader never took.
+    pub(super) fn abandon_attach(&mut self) -> io::Result<()> {
+        self.inherited = self.replaced.take();
+        match &self.inherited {
+            Some(record) => self.write(record),
+            None => self.file.set_len(0),
+        }
+    }
+
     pub(super) fn record_attached(&mut self, queue: &OsStr) -> io::Result<()> {
-        self.write(Record {
+        self.write(&Record {
             queue: queue_id(queue)?,
             stage: Stage::Attached,
         })
     }
 
     fn inherit(&mut self, queue: u64) -> Inheritance {
-        match self.inherited.take() {
+        self.replaced = self.inherited.take();
+        match &self.replaced {
             Some(record) if record.queue == queue => match record.stage {
                 Stage::Attached => Inheritance::Attached,
                 Stage::Attaching => Inheritance::Interrupted,
@@ -130,7 +146,7 @@ impl ReaderLock {
         }
     }
 
-    fn write(&self, record: Record) -> io::Result<()> {
+    fn write(&self, record: &Record) -> io::Result<()> {
         let earlier_len = self.file.metadata()?.len() as usize;
         self.file.write_all_at(&record.encode_over(earlier_len), 0)
     }

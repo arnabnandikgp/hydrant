@@ -49,6 +49,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: tests/fuzz
+      - run: cargo fmt --manifest-path tests/fuzz/Cargo.toml --all --check
       - run: cargo check --locked
         working-directory: tests/fuzz
 
