@@ -7,6 +7,17 @@ use {
     },
 };
 
+/// How long the reaper keeps a failed lane before it destroys it: no time at all, except in a test that needs a closed connection to pin its staging for a while.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Linger(#[cfg(test)] pub(super) std::time::Duration);
+
+impl Linger {
+    fn wait(self) {
+        #[cfg(test)]
+        std::thread::sleep(self.0);
+    }
+}
+
 pub(super) trait Reapable {
     type Freed;
 
@@ -68,11 +79,16 @@ impl<L: Reapable> Drop for Closing<L> {
 pub(super) struct Reaper<L: Reapable = Lane> {
     closing: Receiver<Closing<L>>,
     gone: Sender<Ticket>,
+    linger: Linger,
 }
 
 impl<L: Reapable> Reaper<L> {
-    pub(super) fn new(closing: Receiver<Closing<L>>, gone: Sender<Ticket>) -> Self {
-        Self { closing, gone }
+    pub(super) fn new(closing: Receiver<Closing<L>>, gone: Sender<Ticket>, linger: Linger) -> Self {
+        Self {
+            closing,
+            gone,
+            linger,
+        }
     }
 
     pub(super) fn run(self) {
@@ -81,6 +97,7 @@ impl<L: Reapable> Reaper<L> {
             for closing in &batch {
                 closing.fence();
             }
+            self.linger.wait();
             for closing in batch {
                 closing.finish(&self.gone);
             }
@@ -180,7 +197,7 @@ mod tests {
         }
         drop(close);
 
-        Reaper::new(closings, gone).run();
+        Reaper::new(closings, gone, Linger::default()).run();
 
         let failed = (0..READERS).map(Did::Failed);
         let destroyed = (0..READERS).map(Did::Destroyed);

@@ -10,7 +10,10 @@ use {
             ADVANCE_AT, BODY_AT, BODY_BITS, Header, Kind, NEXT_SEQ_AT, TRAILER, WORD, event_body,
             frame_bytes, line,
         },
-        reader::{EMPTY_POLLS_PER_LIVENESS_CHECK, RECHECK_AT_LEAST, STEPS_PER_NEXT, UNSETTLED_FOR},
+        reader::{
+            EMPTY_POLLS_PER_LIVENESS_CHECK, RECHECK_AT_LEAST, RECHECK_PER_LINE, STEPS_PER_NEXT,
+            UNSETTLED_FOR,
+        },
         stream::Stream,
         sum::Seed,
     },
@@ -21,7 +24,7 @@ use {
     },
     rig::{Got, Item, Landing, Rig, Sent, horizon_of, pattern, position_of},
     std::{
-        cell::RefCell,
+        cell::{Cell, RefCell},
         ops::Range,
         thread,
         time::{Duration, Instant},
@@ -71,6 +74,9 @@ const STAGED: [usize; 5] = [0, 1, 200, 4096, 20_000];
 const PIECES: [usize; 6] = [1, 63, 64, 500, 4096, 10_001];
 const CHOKED_LANE: usize = 0;
 const FILLING: u64 = 5;
+const LAPPING: u64 = 8;
+const SLOW_LINES: usize = 1024;
+const A_MOMENT: Duration = Duration::from_nanos(1);
 
 fn small() -> Shape {
     let largest_frame = frame_bytes(event_body::<u64>(SMALL_PAYLOAD));
@@ -939,6 +945,44 @@ fn a_reader_that_claims_a_frame_without_a_tail_consumed_is_cut_when_the_frame_is
 }
 
 #[test]
+fn a_reader_that_claims_a_frame_without_a_tail_consumed_is_cut_when_a_lap_takes_the_frame_back() {
+    let whole = CHUNKS * CHUNK;
+    let frame = frame_bytes(event_body::<u64>(whole));
+    let shape = Shape::new(4 * frame.next_power_of_two(), frame).unwrap();
+    for claims in [false, true] {
+        let mut rig: Rig = Rig::new(shape, Landing::Whole, 1);
+        for meta in 0..=FILLING {
+            rig.push(Item::event(meta, whole));
+        }
+        while rig.pulls() <= FILLING as usize {
+            rig.turn();
+        }
+        let sent = written_to(&rig, 0);
+        assert!(sent > FILLING * frame as u64 + LINE as u64);
+        assert!(sent < (FILLING + 1) * frame as u64);
+
+        if claims {
+            rig.scribble_consumed(0, sent);
+        }
+        rig.turn();
+        rig.choke(0);
+        for meta in 0..LAPPING {
+            rig.push(Item::event(FILLING + 1 + meta, whole));
+        }
+        while rig.queued() > 0 {
+            rig.turn();
+        }
+
+        let tally = rig.tally();
+        assert_eq!(rig.closed(0), claims);
+        assert_eq!(
+            (tally.lapped, tally.dropped),
+            (u64::from(!claims), u64::from(claims))
+        );
+    }
+}
+
+#[test]
 fn the_consumed_count_moves_once_the_reader_finds_nothing_new() {
     let mut rig = Rig::new(small(), Landing::Whole, 1);
     rig.push(Item::event(1, TINY));
@@ -1119,6 +1163,81 @@ fn a_sealed_frame_whose_sum_never_matches_ends_the_stream_once_it_had_time_to_se
     assert!(matches!(rig.reader(0).next(), Next::Idle));
     thread::sleep(UNSETTLED_FOR);
     assert!(matches!(rig.reader(0).next(), Next::Gone));
+}
+
+thread_local! {
+    static STARTED: Instant = Instant::now();
+    static PASSED: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+}
+
+/// A clock that moves only when a test says so.
+fn told() -> Instant {
+    STARTED.with(|started| *started) + PASSED.get()
+}
+
+fn pass(time: Duration) {
+    PASSED.set(PASSED.get() + time);
+}
+
+/// A reader timed by the told clock, the ring as it is with a frame of `payload` bytes landed whole after the join, and the same ring with one middle line of the frame missing.
+fn missing_a_line(payload: usize) -> (Rig, Vec<u8>, Vec<u8>) {
+    let mut rig = Rig::new(Shape::offered::<u64>(payload), Landing::Whole, 1);
+    rig.reader(0).time_by(told);
+    rig.push(Item::event(1, payload));
+    while rig.turn() == Turned::Moved {}
+    let whole = rig.snapshot(0);
+    let mut short = whole.clone();
+    short[2 * LINE..][..LINE].fill(u8::MAX);
+    rig.restore(0, &short);
+    (rig, whole, short)
+}
+
+#[test]
+fn a_frame_that_failed_its_sum_is_not_read_again_before_its_back_off_and_is_delivered_after() {
+    let slow = SLOW_LINES * LINE;
+    let slow_frame = frame_bytes(event_body::<u64>(slow)) / LINE;
+    let waits = [
+        (SMALL_PAYLOAD, RECHECK_AT_LEAST),
+        (slow, RECHECK_PER_LINE * slow_frame as u32),
+    ];
+    assert!(waits[1].1 > RECHECK_AT_LEAST);
+    for (payload, back_off) in waits {
+        let (mut rig, whole, short) = missing_a_line(payload);
+
+        let failed = rig.drain(0);
+        rig.restore(0, &whole);
+        let at_once = rig.drain(0);
+        pass(back_off - A_MOMENT);
+        let too_soon = rig.drain(0);
+        rig.restore(0, &short);
+        pass(A_MOMENT);
+        let still_short = rig.drain(0);
+        rig.restore(0, &whole);
+        pass(back_off - A_MOMENT);
+        let backed_off_again = rig.drain(0);
+        pass(A_MOMENT);
+        let landed = rig.drain(0);
+
+        assert_eq!((failed, at_once, too_soon), (vec![], vec![], vec![]));
+        assert_eq!((still_short, backed_off_again), (vec![], vec![]));
+        assert_eq!(landed, [Got::event(1, payload)], "{payload}");
+    }
+}
+
+#[test]
+fn a_frame_whose_sum_never_matches_ends_the_stream_at_the_first_look_past_the_time_to_settle() {
+    let (mut rig, ..) = missing_a_line(SMALL_PAYLOAD);
+
+    let failed = rig.drain(0);
+    pass(UNSETTLED_FOR - A_MOMENT);
+    let within = rig.drain(0);
+    pass(A_MOMENT);
+    let backing_off = rig.drain(0);
+    pass(RECHECK_AT_LEAST);
+    let past = rig.drain(0);
+
+    assert_eq!((failed, within, backing_off), (vec![], vec![], vec![]));
+    assert_eq!(past, [Got::Gone]);
 }
 
 #[test]

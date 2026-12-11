@@ -70,8 +70,10 @@ pub(super) struct Seated {
 pub(super) enum Replacing {
     /// The seat of the reader the token was issued to.
     Seat(Seat, Claim),
-    /// That reader is not ready to be replaced: another replacement holds it, or the connection it replaced itself still pins its staging. A moment later it is.
+    /// That reader is not ready to be replaced: the connection it replaced itself still pins its staging. A moment later it is.
     Settling,
+    /// Another replacement already holds that reader: the token was shown twice, and waiting does not help the second caller.
+    Contested,
     /// No reader at the caller's address holds the token.
     Unknown,
 }
@@ -91,6 +93,7 @@ pub(super) struct Seats {
     held: Vec<Held>,
     pins: Arc<Pins>,
     busy: u64,
+    contested: u64,
 }
 
 impl Seats {
@@ -102,6 +105,7 @@ impl Seats {
             held: Vec::new(),
             pins: Arc::default(),
             busy: 0,
+            contested: 0,
         }
     }
 
@@ -117,7 +121,7 @@ impl Seats {
         self.busy += 1;
     }
 
-    /// The seat of the reader `token` was issued to, for one caller at its address at a time, and only once the staging of a connection that reader itself replaced is released, so a seat never pins more than two.
+    /// The seat of the reader `token` was issued to, for one caller at its address at a time, and only once the staging of a connection that reader itself replaced is released, so a seat never pins more than two. A caller that finds another replacing that reader is counted and told so.
     pub(super) fn replace(&mut self, token: &Token, from: IpAddr) -> Replacing {
         let held = self
             .held
@@ -126,10 +130,14 @@ impl Seats {
         let Some(held) = held else {
             return Replacing::Unknown;
         };
-        let settled = Arc::strong_count(&held.seated.seat.0) <= SETTLED_HOLDERS;
-        if !settled || held.claimed.swap(true, Relaxed) {
+        if held.claimed.load(Relaxed) {
+            self.contested += 1;
+            return Replacing::Contested;
+        }
+        if Arc::strong_count(&held.seated.seat.0) > SETTLED_HOLDERS {
             return Replacing::Settling;
         }
+        held.claimed.store(true, Relaxed);
         held.cut_at = None;
         Replacing::Seat(held.seated.seat.clone(), Claim(Arc::clone(&held.claimed)))
     }
@@ -146,7 +154,7 @@ impl Seats {
         }
     }
 
-    /// Records a seated reader whose connection is up. The one it replaces is cut unless it closes within the time a reader is given to switch.
+    /// Records a seated reader whose connection is up. The one it replaces is cut unless it closes within the time a reader is given to switch; a time too long for the clock to count is never over.
     pub(super) fn hold(&mut self, ticket: Ticket, seated: Seated, now: Instant) {
         if let Some(claim) = &seated.replacing {
             let replaced = self
@@ -154,7 +162,7 @@ impl Seats {
                 .iter_mut()
                 .find(|held| Arc::ptr_eq(&held.claimed, &claim.0));
             if let Some(replaced) = replaced {
-                replaced.cut_at = Some(now + self.switch_within);
+                replaced.cut_at = now.checked_add(self.switch_within);
             }
         }
         self.held.push(Held {
@@ -191,6 +199,7 @@ impl Seats {
             stagings: self.pins.stagings.load(Relaxed),
             staging_bytes: self.pins.bytes.load(Relaxed),
             busy: self.busy,
+            contested: self.contested,
         }
     }
 }
@@ -235,6 +244,7 @@ mod tests {
     enum Said {
         Seat,
         Settling,
+        Contested,
         Unknown,
     }
 
@@ -242,6 +252,7 @@ mod tests {
         match replacing {
             Replacing::Seat(..) => Said::Seat,
             Replacing::Settling => Said::Settling,
+            Replacing::Contested => Said::Contested,
             Replacing::Unknown => Said::Unknown,
         }
     }
@@ -290,6 +301,7 @@ mod tests {
             stagings,
             staging_bytes: stagings * staging,
             busy,
+            contested: 0,
         };
 
         let settled = seats.seating();
@@ -355,7 +367,7 @@ mod tests {
         );
         assert_eq!(
             (replayed, replayed_once_up),
-            (Said::Settling, Said::Settling)
+            (Said::Contested, Said::Contested)
         );
         assert_eq!(holder, Said::Seat);
         assert_eq!(seats.seating().seats, 1);
@@ -432,6 +444,20 @@ mod tests {
     }
 
     #[test]
+    fn a_time_to_switch_too_long_for_the_clock_to_count_cuts_no_one() {
+        let mut seats = Seats::new(SEATS, Duration::MAX);
+        let now = Instant::now();
+        let seat = seats.take().unwrap();
+        let _fan_out = seats.pin(&seat, STAGING);
+        seats.hold(OLD, seated(seat, OLD_TOKEN, None), now);
+        let (seat, claim) = granted(seats.replace(&OLD_TOKEN, HOME));
+
+        seats.hold(NEW, seated(seat, NEW_TOKEN, Some(claim)), now);
+
+        assert_eq!(seats.overdue(now + SWITCH_WITHIN), []);
+    }
+
+    #[test]
     fn a_reader_is_not_replaced_again_while_what_it_replaced_still_holds_the_seat() {
         let Settled {
             mut seats,
@@ -450,5 +476,29 @@ mod tests {
 
         assert_eq!((chained, fan_out_left), (Said::Settling, Said::Settling));
         assert_eq!(seats.seating().seats, 1);
+    }
+
+    #[test]
+    fn a_token_shown_twice_is_contested_and_counted_and_one_shown_during_teardown_is_settling() {
+        let Settled {
+            mut seats,
+            fan_out,
+            now,
+        } = settled();
+
+        let (seat, claim) = granted(seats.replace(&OLD_TOKEN, HOME));
+        let in_flight = said(seats.replace(&OLD_TOKEN, HOME));
+        seats.hold(NEW, seated(seat, NEW_TOKEN, Some(claim)), now);
+        let once_up = said(seats.replace(&OLD_TOKEN, HOME));
+        let tearing_down = said(seats.replace(&NEW_TOKEN, HOME));
+        let counted = seats.seating();
+        seats.vacate(OLD);
+        drop(fan_out);
+        let torn_down = said(seats.replace(&NEW_TOKEN, HOME));
+
+        assert_eq!((in_flight, once_up), (Said::Contested, Said::Contested));
+        assert_eq!((tearing_down, torn_down), (Said::Settling, Said::Seat));
+        assert_eq!((counted.contested, counted.busy), (2, 0));
+        assert_eq!(seats.seating().contested, 2);
     }
 }

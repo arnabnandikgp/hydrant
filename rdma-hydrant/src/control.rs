@@ -20,7 +20,9 @@ impl Stop {
     }
 }
 
+/// What an exporter counted, as `Counters::snapshot` reads it. A later version may count more, so it is built only here.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Snapshot {
     pub readers: u64,
     pub events: u64,
@@ -37,6 +39,8 @@ pub struct Snapshot {
     pub staging_bytes: u64,
     /// Readers refused as busy since the exporter started, because every seat was taken.
     pub busy: u64,
+    /// Callers refused since the exporter started because another connection was already replacing the reader whose token they showed. Each is one token shown twice: by its reader and by someone else, in either order.
+    pub contested: u64,
 }
 
 /// The part of a snapshot the door keeps: the seats of the readers that started from a slot.
@@ -48,6 +52,7 @@ pub(crate) struct Seating {
     pub(crate) stagings: u64,
     pub(crate) staging_bytes: u64,
     pub(crate) busy: u64,
+    pub(crate) contested: u64,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -65,6 +70,7 @@ struct Counts {
     stagings: AtomicU64,
     staging_bytes: AtomicU64,
     busy: AtomicU64,
+    contested: AtomicU64,
 }
 
 impl Counters {
@@ -81,6 +87,7 @@ impl Counters {
             stagings: counts.stagings.load(Relaxed),
             staging_bytes: counts.staging_bytes.load(Relaxed),
             busy: counts.busy.load(Relaxed),
+            contested: counts.contested.load(Relaxed),
         }
     }
 
@@ -104,5 +111,6 @@ impl Counters {
         counts.stagings.store(seating.stagings, Relaxed);
         counts.staging_bytes.store(seating.staging_bytes, Relaxed);
         counts.busy.store(seating.busy, Relaxed);
+        counts.contested.store(seating.contested, Relaxed);
     }
 }

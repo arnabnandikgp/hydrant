@@ -710,6 +710,7 @@ impl<M: Plain> Admission<M> {
         let (seat, replacing) = match replaced {
             Replacing::Seat(seat, claim) => (seat, Some(claim)),
             Replacing::Settling => return Err(Refusal::Settling),
+            Replacing::Contested => return Err(Refusal::Contested),
             Replacing::Unknown => match self.seats.take() {
                 Some(seat) => (seat, None),
                 None => {
@@ -1148,7 +1149,7 @@ mod tests {
 
     #[test]
     #[ignore = "needs an RDMA device"]
-    fn a_replacement_is_admitted_on_its_readers_seat_and_a_wrong_or_replayed_token_is_busy() {
+    fn a_replacement_sits_on_its_readers_seat_a_wrong_token_is_busy_and_a_replayed_one_contested() {
         let mut seating = OneSeat::over("replaced-seat");
         let first = seating.admit(HELD_SLOT, None).unwrap();
         let issued = token(&first);
@@ -1163,9 +1164,52 @@ mod tests {
         let reissued = token(replacement.as_ref().unwrap());
         assert_ne!(reissued, issued);
         assert_eq!(wrong, Some(Refusal::Busy));
-        assert_eq!(replayed, Some(Refusal::Settling));
+        assert_eq!(replayed, Some(Refusal::Contested));
         assert_eq!(newcomer, Some(Refusal::Busy));
         assert_eq!(taken, 1);
+    }
+
+    #[test]
+    #[ignore = "needs an RDMA device"]
+    fn a_token_shown_twice_is_refused_as_contested_and_one_shown_during_teardown_as_settling() {
+        let mut seating = OneSeat::over("contested");
+        let first = seating.admit(HELD_SLOT, None).unwrap();
+        let issued = token(&first);
+        let replaced = seating.establish(OLD, first);
+
+        let second = seating.admit(HELD_SLOT, Some(issued)).unwrap();
+        let in_flight = seating.admit(HELD_SLOT, Some(issued)).err();
+        let reissued = token(&second);
+        let _fan_out = seating.establish(NEW, second);
+        let once_up = seating.admit(HELD_SLOT, Some(issued)).err();
+        let tearing_down = seating.admit(HELD_SLOT, Some(reissued)).err();
+        let counted = seating.admission.seats.seating();
+        seating.admission.seats.vacate(OLD);
+        drop(replaced);
+        let torn_down = seating.admit(HELD_SLOT, Some(reissued)).is_ok();
+
+        assert_eq!(in_flight, Some(Refusal::Contested));
+        assert_eq!(once_up, Some(Refusal::Contested));
+        assert_eq!(tearing_down, Some(Refusal::Settling));
+        assert!(torn_down);
+        assert_eq!((counted.seats, counted.contested, counted.busy), (1, 2, 0));
+    }
+
+    #[test]
+    fn a_contested_seat_is_not_waited_for_and_the_seek_says_so() {
+        let (began, mut tries) = (Instant::now(), 0);
+
+        let refused = remote::settled(|| {
+            tries += 1;
+            Err::<(), _>(Refusal::Contested.into())
+        });
+
+        assert_eq!(tries, 1);
+        assert!(began.elapsed() < remote::SETTLE_WITHIN);
+        assert!(matches!(
+            refused.map_err(SeekError::from),
+            Err(SeekError::Contested)
+        ));
     }
 
     #[test]

@@ -27,7 +27,7 @@ pub(super) const STEPS_PER_NEXT: usize = 64;
 /// The exporter posts a frame's last line only after everything before it, so a matching tail seal means every earlier byte was sent; what has not landed is in flight, or lost and waiting for the transport to send it again. In flight is microseconds. A resend waits one acknowledgement timeout, which the two ends set to sixteen round trips, and the queue pair fails after seven of them, so a second covers every retry on a path whose round trip is under 9 ms and several on any longer one. A stream that is truly corrupt never delivers a byte either way; it only ends this much later.
 pub(super) const UNSETTLED_FOR: Duration = Duration::from_secs(1);
 /// How long a frame that failed its sum is left alone before it is summed again: several times what summing it costs, so a reader that waits on a frame spends most of the wait not reading it.
-const RECHECK_PER_LINE: Duration = Duration::from_nanos(16);
+pub(super) const RECHECK_PER_LINE: Duration = Duration::from_nanos(16);
 pub(super) const RECHECK_AT_LEAST: Duration = Duration::from_micros(10);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,6 +52,8 @@ pub struct LandingReader<M: Plain, L: Liveness> {
     finished: Option<Finish>,
     liveness: L,
     empty_polls: u32,
+    /// The clock a frame that failed its sum is timed by, read only while one waits.
+    now: fn() -> Instant,
 }
 
 impl<M: Plain, L: Liveness> LandingReader<M, L> {
@@ -75,7 +77,14 @@ impl<M: Plain, L: Liveness> LandingReader<M, L> {
             finished: None,
             liveness,
             empty_polls: 0,
+            now: Instant::now,
         })
+    }
+
+    /// Times the frames that fail their sum by `now` instead of the machine's clock.
+    #[cfg(test)]
+    pub(super) fn time_by(&mut self, now: fn() -> Instant) {
+        self.now = now;
     }
 
     pub fn control_at(&self) -> NonNull<u8> {
@@ -236,12 +245,12 @@ impl<M: Plain, L: Liveness> LandingReader<M, L> {
     /// A frame at this position failed its sum a moment ago and is not due another look yet.
     fn settling(&self) -> bool {
         self.unsettled.is_some_and(|unsettled| {
-            unsettled.position == self.position && Instant::now() < unsettled.again
+            unsettled.position == self.position && (self.now)() < unsettled.again
         })
     }
 
     fn unsettled(&mut self, bytes: usize) -> Landed {
-        let now = Instant::now();
+        let now = (self.now)();
         let since = match self.unsettled {
             Some(unsettled) if unsettled.position == self.position => unsettled.since,
             _ => now,

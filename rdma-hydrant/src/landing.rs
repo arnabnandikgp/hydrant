@@ -66,6 +66,7 @@ pub enum Posted {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Completion {
     Written { reader: Reader, writes: u32 },
     Consumed { reader: Reader, consumed: u64 },
