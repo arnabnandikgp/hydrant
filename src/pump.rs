@@ -1,6 +1,9 @@
 use {
     crate::{
-        journal::{CAUSES, Cause, ConfigError, Ended, Lost, Meta, PumpStats, SweepStats, Writer},
+        journal::{
+            CAUSES, Cause, ConfigError, Ended, INLINE_RESERVATION_MAX, Lost, Meta, PumpStats,
+            SweepStats, Writer,
+        },
         pin,
         shutdown::ShutdownSignal,
     },
@@ -31,11 +34,31 @@ pub enum Polled {
     End,
 }
 
+/// The `LARGEST_DRAFT` of a source that drafts no room above the inline reservation, or none at all.
+/// Every journal places such a room in its open segment whatever largest update it was opened for, so a pump has nothing to refuse.
+pub const INLINE_DRAFTS: usize = INLINE_RESERVATION_MAX;
+
 pub trait Source: Send + 'static {
     type Meta: Meta;
-    /// The largest room the source drafts without having measured it against its writer, which a pump checks before it starts; 0 for a source that makes no such draft.
-    /// A source that wraps another names the other's.
-    const LARGEST_DRAFT: usize = 0;
+    /// The largest room the source drafts without having measured it against its writer, which a pump checks before it starts.
+    /// It has no default, so a source that wraps another cannot leave the other's unnamed, and one that drafts only small rooms says so with `INLINE_DRAFTS`.
+    ///
+    /// ```compile_fail,E0046
+    /// use hydrant::{journal::Writer, pump::{Polled, Source}};
+    ///
+    /// struct Unnamed;
+    ///
+    /// impl Source for Unnamed {
+    ///     type Meta = u64;
+    ///
+    ///     fn poll(&mut self, _: &mut Writer<u64>) -> Polled {
+    ///         Polled::End
+    ///     }
+    ///
+    ///     fn idle(&mut self) {}
+    /// }
+    /// ```
+    const LARGEST_DRAFT: usize;
 
     fn poll(&mut self, writer: &mut Writer<Self::Meta>) -> Polled;
     fn idle(&mut self);

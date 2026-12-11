@@ -3,6 +3,7 @@ use super::support::{self, Client, Step, Update, config, connect, replay_capture
 use {
     crate::{
         account::AccountMeta,
+        account_assembly::AccountLanes,
         account_event::AccountHeader,
         rejecting::{RejectedUpdates, Rejection},
         request::Rejected,
@@ -13,7 +14,7 @@ use {
     hydrant::{
         acceptor::Endpoint as Listen,
         journal::{Cause, Ended, JournalConfig, Lost, Writer},
-        pump::{Polled, Source},
+        pump::{INLINE_DRAFTS, Polled, Source},
         ring,
         shutdown::{ShutdownSignal, Signals},
     },
@@ -256,6 +257,7 @@ impl Steered {
 
 impl Source for Steered {
     type Meta = AccountMeta;
+    const LARGEST_DRAFT: usize = AccountLanes::LARGEST_DRAFT;
 
     fn poll(&mut self, writer: &mut Writer<AccountMeta>) -> Polled {
         Self::poll_from(&self.rx, writer)
@@ -273,6 +275,7 @@ struct Screened {
 
 impl Source for Screened {
     type Meta = AccountMeta;
+    const LARGEST_DRAFT: usize = AccountLanes::LARGEST_DRAFT;
 
     fn poll(&mut self, writer: &mut Writer<AccountMeta>) -> Polled {
         match self.rx.try_recv() {
@@ -1407,6 +1410,7 @@ struct Withholding {
 
 impl Source for Withholding {
     type Meta = AccountMeta;
+    const LARGEST_DRAFT: usize = INLINE_DRAFTS;
 
     fn poll(&mut self, _: &mut Writer<AccountMeta>) -> Polled {
         match self.rx.try_recv() {
@@ -1473,6 +1477,7 @@ struct Failing {
 
 impl Source for Failing {
     type Meta = AccountMeta;
+    const LARGEST_DRAFT: usize = AccountLanes::LARGEST_DRAFT;
 
     fn poll(&mut self, writer: &mut Writer<AccountMeta>) -> Polled {
         Steered::poll_from(&self.rx, writer)
@@ -1861,6 +1866,7 @@ impl Lagging {
 
 impl Source for Lagging {
     type Meta = AccountMeta;
+    const LARGEST_DRAFT: usize = INLINE_DRAFTS;
 
     fn poll(&mut self, writer: &mut Writer<AccountMeta>) -> Polled {
         self.lanes

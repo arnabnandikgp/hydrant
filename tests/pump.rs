@@ -3,7 +3,7 @@ mod toy;
 use {
     hydrant::{
         journal::{Cause, Ended, JournalConfig, Lost, Opened, Port, Read, Writer, open},
-        pump::{Polled, Pump, Source, SourceState, SourceStats},
+        pump::{INLINE_DRAFTS, Polled, Pump, Source, SourceState, SourceStats},
         shutdown::ShutdownSignal,
     },
     std::{collections::VecDeque, sync::mpsc},
@@ -24,6 +24,7 @@ struct Script(VecDeque<Step>);
 
 impl Source for Script {
     type Meta = Item;
+    const LARGEST_DRAFT: usize = INLINE_DRAFTS;
 
     fn poll(&mut self, writer: &mut Writer<Item>) -> Polled {
         match self.0.pop_front() {
@@ -91,6 +92,7 @@ struct CountingScript {
 
 impl Source for CountingScript {
     type Meta = Item;
+    const LARGEST_DRAFT: usize = INLINE_DRAFTS;
 
     fn poll(&mut self, writer: &mut Writer<Item>) -> Polled {
         self.script.poll(writer)
@@ -251,6 +253,7 @@ struct Watched {
 
 impl Source for Watched {
     type Meta = Item;
+    const LARGEST_DRAFT: usize = INLINE_DRAFTS;
 
     fn poll(&mut self, writer: &mut Writer<Item>) -> Polled {
         let polled = self.script.poll(writer);
@@ -327,6 +330,7 @@ impl Holding {
 
 impl Source for Holding {
     type Meta = Item;
+    const LARGEST_DRAFT: usize = INLINE_DRAFTS;
 
     fn poll(&mut self, writer: &mut Writer<Item>) -> Polled {
         self.script.poll(writer)
@@ -393,6 +397,7 @@ struct Unreadable(Script);
 
 impl Source for Unreadable {
     type Meta = Item;
+    const LARGEST_DRAFT: usize = INLINE_DRAFTS;
 
     fn poll(&mut self, writer: &mut Writer<Item>) -> Polled {
         self.0.poll(writer)
@@ -438,6 +443,7 @@ struct Releasing {
 
 impl Source for Releasing {
     type Meta = Item;
+    const LARGEST_DRAFT: usize = INLINE_DRAFTS;
 
     fn poll(&mut self, _: &mut Writer<Item>) -> Polled {
         Polled::End

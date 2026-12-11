@@ -12,7 +12,7 @@ use {
     hydrant::{
         acceptor::Endpoint as Listen,
         journal::Writer,
-        pump::{Polled, Source},
+        pump::{INLINE_DRAFTS, Polled, Source},
         shutdown::{ShutdownSignal, Trigger},
     },
     prost::Message,
@@ -174,6 +174,7 @@ struct Quiet;
 
 impl Source for Quiet {
     type Meta = AccountMeta;
+    const LARGEST_DRAFT: usize = INLINE_DRAFTS;
 
     fn poll(&mut self, _: &mut Writer<AccountMeta>) -> Polled {
         Polled::Empty
@@ -524,6 +525,7 @@ struct Released {
 
 impl Source for Released {
     type Meta = AccountMeta;
+    const LARGEST_DRAFT: usize = INLINE_DRAFTS;
 
     fn poll(&mut self, _: &mut Writer<AccountMeta>) -> Polled {
         Polled::Empty

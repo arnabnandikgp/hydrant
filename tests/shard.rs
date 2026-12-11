@@ -3,7 +3,7 @@ mod toy;
 use {
     hydrant::{
         journal::{Cause, Ended, JournalConfig, Lost, Observer, Opened, SweepStats, Writer, open},
-        pump::{Polled, Pump, Source},
+        pump::{INLINE_DRAFTS, Polled, Pump, Source},
         shard::{
             Close, ENTRY_QUEUE_BOUND, Evict, Opener, ParkPolicy, Pulled, Reason, SessionHandle,
             Shard, ShardReport,
@@ -887,6 +887,7 @@ impl Lagging {
 
 impl Source for Lagging {
     type Meta = Item;
+    const LARGEST_DRAFT: usize = INLINE_DRAFTS;
 
     fn poll(&mut self, writer: &mut Writer<Item>) -> Polled {
         self.lanes.push_back(self.taken.fetch_add(1, Relaxed));

@@ -5,7 +5,7 @@ use {
             Cursor, DRAFT_SLACK, Incomplete, KindRef, Observer, Opened, PIN_SLOTS, Port, Read,
             Watched, area::Octaves, large::Returns, open_tiny, open_tiny_slotted,
         },
-        pump::{Polled, Pump, Source},
+        pump::{INLINE_DRAFTS, Polled, Pump, Source},
         shutdown::ShutdownSignal,
     },
     bytes::Bytes,
@@ -741,6 +741,25 @@ fn a_pump_refuses_a_source_whose_largest_draft_its_shared_journal_has_no_place_f
     ));
     assert!(pumped::<WITHIN>(slotted()).is_ok());
     assert!(pumped::<BEYOND>(open_tiny::<Id>(LARGE_SEGMENT, LARGE_POOL, 1)).is_ok());
+}
+
+#[test]
+fn a_source_of_inline_drafts_is_pumped_by_every_journal_and_its_largest_room_is_placed_inline() {
+    const SMALLEST: usize = INLINE_DRAFTS + 1;
+    let octaves = Octaves::sized(AREA_MEMORY, SMALLEST, AREA_DRAFTS).unwrap();
+    let smallest = || open_tiny_slotted::<Id>(LARGE_SEGMENT, LARGE_POOL, 1, octaves);
+
+    assert!(pumped::<INLINE_DRAFTS>(smallest()).is_ok());
+    assert!(pumped::<SMALLEST>(smallest()).is_ok());
+    assert!(pumped::<INLINE_DRAFTS>(open_tiny::<Id>(LARGE_SEGMENT, LARGE_POOL, 1)).is_ok());
+    let Opened { mut writer, .. } = smallest();
+    let draft = writer.draft(Room {
+        prefix: 0,
+        data: INLINE_DRAFTS,
+        suffix: 0,
+    });
+    assert!(matches!(draft.home, Home::Arena { .. }));
+    writer.discard(draft);
 }
 
 #[test]
