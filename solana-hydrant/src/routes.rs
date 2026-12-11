@@ -40,6 +40,8 @@ impl Tally {
         }
     }
 
+    /// Offers the record to the routes of one list, starting `turn` entries in. A list of one route or none has no order to turn and is offered as it is.
+    #[inline]
     fn offer(
         &mut self,
         routes: &[Route],
@@ -47,21 +49,42 @@ impl Tally {
         via: Via,
         turn: usize,
     ) {
-        let first = match routes.len() {
-            0 | 1 => 0,
-            len => turn % len,
-        };
-        let (wrapped, leading) = routes.split_at(first);
-        leading.iter().chain(wrapped).for_each(|route| {
-            if !route.filter.matches_via(event, via) {
-                return;
-            }
-            let mask = &mut self.masks[route.key.index()];
-            if *mask == 0 {
-                self.touched.push(route.key);
-            }
-            *mask |= route.bit;
-        });
+        match routes {
+            [] => {}
+            [only] => self.admit(only, event, via),
+            _ => self.offer_from(turn % routes.len(), routes, event, via),
+        }
+    }
+
+    /// One pass of as many steps as there are routes, whatever `first` is, with the index wrapped without a branch: the steps are then predicted as well as those of a list that is not turned, which two passes that end at a different entry for every record are not.
+    #[inline(never)]
+    fn offer_from(
+        &mut self,
+        first: usize,
+        routes: &[Route],
+        event: &EventRef<'_, AccountMeta>,
+        via: Via,
+    ) {
+        let len = routes.len();
+        for step in 0..len {
+            let at = match first + step {
+                at if at >= len => at - len,
+                at => at,
+            };
+            self.admit(&routes[at], event, via);
+        }
+    }
+
+    #[inline]
+    fn admit(&mut self, route: &Route, event: &EventRef<'_, AccountMeta>, via: Via) {
+        if !route.filter.matches_via(event, via) {
+            return;
+        }
+        let mask = &mut self.masks[route.key.index()];
+        if *mask == 0 {
+            self.touched.push(route.key);
+        }
+        *mask |= route.bit;
     }
 
     fn drain_into(&mut self, matches: &mut Vec<Match>) {
