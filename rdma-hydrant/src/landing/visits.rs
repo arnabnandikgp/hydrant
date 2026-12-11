@@ -49,6 +49,14 @@ impl Visits {
         }
     }
 
+    pub(super) fn lone(&self) -> bool {
+        match (self.due.len, self.staged.len) {
+            (1, 0) | (0, 1) => true,
+            (1, 1) => self.due.first() == self.staged.first(),
+            _ => false,
+        }
+    }
+
     pub(super) fn take(&mut self) -> Option<Slots> {
         match self.due.is_empty() {
             true => None,
@@ -113,6 +121,11 @@ impl Slots {
             *word |= mem::take(theirs);
         }
         other.len = 0;
+    }
+
+    fn first(&self) -> Option<usize> {
+        let word = self.words.iter().position(|word| *word != 0)?;
+        Some(word * BITS + self.words[word].trailing_zeros() as usize)
     }
 
     fn clear(&mut self) {

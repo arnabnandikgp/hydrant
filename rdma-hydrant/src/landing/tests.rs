@@ -58,6 +58,8 @@ const CHOKED: usize = 2;
 const TAKING: [usize; 3] = [PENDING, 1, CHOKED];
 const NEVER_CONSUMES: usize = 3;
 const QUIET_READERS: [usize; 2] = [1, 1000];
+const DUE_TOGETHER: usize = 2;
+const LONE_BURST: u64 = 2;
 const CHOKED_LANE: usize = 0;
 
 fn small() -> Shape {
@@ -116,7 +118,7 @@ fn every_single_event_size_arrives_whole_with_its_fields_and_only_once() {
 
 #[test]
 fn a_reader_first_receives_a_jump_and_then_a_burst_in_one_write() {
-    let mut rig = Rig::new(Shape::offered::<u64>(LARGEST), Landing::Whole, 1);
+    let mut rig = Rig::new(Shape::offered::<u64>(LARGEST), Landing::Whole, DUE_TOGETHER);
     for meta in 0..BURST {
         rig.push(Item::event(meta, meta as usize * 100));
     }
@@ -134,8 +136,32 @@ fn a_reader_first_receives_a_jump_and_then_a_burst_in_one_write() {
 }
 
 #[test]
+fn a_lone_due_reader_gets_one_write_per_staged_item_and_readers_due_together_one_per_burst() {
+    for (readers, writes) in [
+        (1, vec![tiny_frame(); LONE_BURST as usize]),
+        (DUE_TOGETHER, vec![LONE_BURST as usize * tiny_frame()]),
+    ] {
+        let mut rig = Rig::new(Shape::offered::<u64>(LARGEST), Landing::Whole, readers);
+        for meta in 0..LONE_BURST {
+            rig.push(Item::event(meta, TINY));
+        }
+
+        assert_eq!(rig.turn(), Turned::Moved);
+
+        for lane in 0..readers {
+            assert_eq!(rig.data_lens(lane), writes, "{readers} readers");
+            assert_eq!(rig.drain(lane), events(0..LONE_BURST, |_| TINY));
+        }
+    }
+}
+
+#[test]
 fn a_half_landed_batch_delivers_only_the_frames_that_landed_whole() {
-    let mut rig = Rig::new(Shape::offered::<u64>(LARGEST), Landing::Halves, 1);
+    let mut rig = Rig::new(
+        Shape::offered::<u64>(LARGEST),
+        Landing::Halves,
+        DUE_TOGETHER,
+    );
     let lens = [TINY, 100, 3000];
     for (meta, len) in lens.into_iter().enumerate() {
         rig.push(Item::event(meta as u64, len));
@@ -639,7 +665,7 @@ fn lands_then_gone() -> bool {
 
 #[test]
 fn a_reader_that_finds_the_exporter_gone_first_delivers_what_landed_before_it_left() {
-    let mut rig = Rig::watched(small(), Landing::Halves, lands_then_gone);
+    let mut rig = Rig::watched(small(), Landing::Halves, DUE_TOGETHER, lands_then_gone);
     for meta in 0..BURST {
         rig.push(Item::event(meta, TINY));
     }

@@ -201,8 +201,19 @@ impl<M: Plain, S: Source<M>, W: Wire> Fanout<M, S, W> {
                 Pulled::Idle => break,
             };
             turned = Turned::Moved;
+            self.offer_lone();
         }
         turned
+    }
+
+    fn offer_lone(&mut self) {
+        if !self.visits.lone() {
+            return;
+        }
+        self.visits.staged_through(self.stream.ready());
+        if let Some(due) = self.visits.take() {
+            self.visit(due);
+        }
     }
 
     fn withheld(&mut self) -> bool {

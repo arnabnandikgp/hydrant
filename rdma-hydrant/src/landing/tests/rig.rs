@@ -159,8 +159,8 @@ impl<M: Tagged> Rig<M> {
         Self::with_liveness(shape, Landing::Whole, 1, || true, Payloads::Copied)
     }
 
-    pub(super) fn watched(shape: Shape, landing: Landing, liveness: Alive) -> Self {
-        Self::with_liveness(shape, landing, 1, liveness, Payloads::Copied)
+    pub(super) fn watched(shape: Shape, landing: Landing, readers: usize, liveness: Alive) -> Self {
+        Self::with_liveness(shape, landing, readers, liveness, Payloads::Copied)
     }
 
     fn with_liveness(
