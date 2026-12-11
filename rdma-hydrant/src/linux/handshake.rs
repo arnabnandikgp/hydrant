@@ -40,6 +40,7 @@ const UNAUTHENTICATED: u32 = 5;
 const CHALLENGED: u32 = 6;
 const BUSY: u32 = 7;
 const SETTLING: u32 = 8;
+const CONTESTED: u32 = 9;
 const PLAIN: u32 = 0;
 const PROVEN: u32 = 1;
 const NO_NONCE: Nonce = [0; NONCE];
@@ -89,8 +90,10 @@ pub(super) enum Refusal {
     Incomplete(Incomplete),
     Unauthenticated,
     Busy,
-    /// The caller's seat cannot take its replacement yet; the same hello is admitted a moment later.
+    /// The caller's seat cannot take its replacement yet, because the exporter is still letting go of the connection the caller replaced before; the same hello is admitted a moment later.
     Settling,
+    /// Another connection is already replacing the reader whose token the caller showed; the same hello is refused for as long as that one lasts.
+    Contested,
     Failed,
 }
 
@@ -285,6 +288,7 @@ impl Refusal {
             Self::Unauthenticated => (UNAUTHENTICATED, NO_DETAIL),
             Self::Busy => (BUSY, NO_DETAIL),
             Self::Settling => (SETTLING, NO_DETAIL),
+            Self::Contested => (CONTESTED, NO_DETAIL),
             Self::Failed => (FAILED, NO_DETAIL),
         }
     }
@@ -303,6 +307,7 @@ impl Refusal {
             UNAUTHENTICATED => Ok(Self::Unauthenticated),
             BUSY => Ok(Self::Busy),
             SETTLING => Ok(Self::Settling),
+            CONTESTED => Ok(Self::Contested),
             FAILED => Ok(Self::Failed),
             _ => Err(malformed("an unknown verdict")),
         }
@@ -332,7 +337,7 @@ impl From<Refusal> for ConnectError {
             Refusal::Mismatch(why) => Self::Mismatch(why),
             Refusal::Unauthenticated => Self::Unauthenticated,
             Refusal::Busy | Refusal::Settling => Self::Busy,
-            Refusal::Incomplete(_) | Refusal::Failed => {
+            Refusal::Incomplete(_) | Refusal::Contested | Refusal::Failed => {
                 Self::Io(io::Error::other("the exporter could not attach"))
             }
         }
@@ -776,6 +781,7 @@ mod tests {
             Refusal::Unauthenticated,
             Refusal::Busy,
             Refusal::Settling,
+            Refusal::Contested,
             Refusal::Failed,
         ];
         for refusal in refusals {
@@ -834,6 +840,7 @@ mod tests {
             Refusal::Unauthenticated => Refusal::Unauthenticated,
             Refusal::Busy => Refusal::Busy,
             Refusal::Settling => Refusal::Settling,
+            Refusal::Contested => Refusal::Contested,
             Refusal::Failed => Refusal::Failed,
         }
     }

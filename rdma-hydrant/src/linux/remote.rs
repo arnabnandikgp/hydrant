@@ -110,7 +110,7 @@ impl<M: Schema> Remote<M> {
         unsafe { Self::dialing(addr).trusting() }.connect()
     }
 
-    /// Moves to `slot` as `seek` does, and says why when it could not: `SeekError::Busy` is worth another try, since a seat frees when a reader that started from a slot leaves. A reader that started from a slot keeps its seat, and waits up to half a second here when the exporter has not yet let go of the connection its last seek replaced.
+    /// Moves to `slot` as `seek` does, and says why when it could not: `SeekError::Busy` is worth another try, since a seat frees when a reader that started from a slot leaves. A reader that started from a slot keeps its seat, and waits up to half a second here when the exporter has not yet let go of the connection its last seek replaced. It does not wait when another connection is replacing it on its seat, which it did not open itself: that is `SeekError::Contested`, at once.
     pub fn seek_to(&mut self, slot: u64) -> Result<(), SeekError> {
         let moving = Moving {
             start: Start::Slot(slot),
@@ -286,6 +286,8 @@ pub(super) enum Unstarted {
     Incomplete(Incomplete),
     /// The exporter cannot seat this reader's replacement yet, and can a moment later.
     Settling,
+    /// Another connection is replacing this reader on its seat.
+    Contested,
     Failed(ConnectError),
 }
 
@@ -300,6 +302,7 @@ impl From<Refusal> for Unstarted {
         match refusal {
             Refusal::Incomplete(incomplete) => Self::Incomplete(incomplete),
             Refusal::Settling => Self::Settling,
+            Refusal::Contested => Self::Contested,
             refusal => Self::Failed(refusal.into()),
         }
     }
@@ -310,6 +313,7 @@ impl From<Unstarted> for SeekError {
         match unstarted {
             Unstarted::Incomplete(incomplete) => Self::Incomplete(incomplete),
             Unstarted::Settling | Unstarted::Failed(ConnectError::Busy) => Self::Busy,
+            Unstarted::Contested => Self::Contested,
             Unstarted::Failed(error) => Self::Failed(error),
         }
     }
@@ -320,6 +324,7 @@ impl From<Unstarted> for ConnectError {
         match unstarted {
             Unstarted::Incomplete(incomplete) => Refusal::Incomplete(incomplete).into(),
             Unstarted::Settling => Self::Busy,
+            Unstarted::Contested => Refusal::Contested.into(),
             Unstarted::Failed(error) => error,
         }
     }

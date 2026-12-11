@@ -8,7 +8,7 @@ use {
         seats::Token,
         test_address,
     },
-    crate::{ConnectError, Counters, Pace, Secret, Snapshot, Stop, landing::Payloads},
+    crate::{ConnectError, Counters, Pace, Secret, SeekError, Snapshot, Stop, landing::Payloads},
     hydrant::journal::{
         JournalConfig, Next, Opened, Plain, Schema, Source, SweepStats, Writer, open,
     },
@@ -237,7 +237,7 @@ fn replay(served: &Served, recorded: &Recorded) -> Offer {
 
 #[test]
 #[ignore = "needs an RDMA device"]
-fn a_copied_token_is_honoured_once_and_the_connection_it_replaced_is_cut_at_the_deadline() {
+fn a_copied_token_is_honoured_once_its_reader_is_told_at_once_and_is_cut_at_the_deadline() {
     let mut served = Served::on_one_seat("cut", None, CUT_AFTER);
     let mut old = served.start(None).unwrap();
     let read_at_first = reads_to(&mut old, served.written);
@@ -246,6 +246,9 @@ fn a_copied_token_is_honoured_once_and_the_connection_it_replaced_is_cut_at_the_
     let mut new = served.start(old.seat).unwrap();
     let both = served.seats_when(|seats| seats.stagings == 2 && seats.replacing == 1);
     let once_more = served.start(old.seat).err();
+    let began = Instant::now();
+    let sought = old.seek_to(FIRST);
+    let learned_after = began.elapsed();
     let newcomer = served.start(None).err();
     let (cut_after, most_seats, most_stagings) = gone_after(&mut old, &served);
     let last = served.write(WRITTEN_LATER);
@@ -257,7 +260,10 @@ fn a_copied_token_is_honoured_once_and_the_connection_it_replaced_is_cut_at_the_
     assert_eq!(seating(&both), (1, 1, 2, 0));
     assert_eq!(both.staging_bytes, 2 * settled.staging_bytes);
     assert!(settled.staging_bytes >= 2 * LARGEST_UPDATE as u64);
-    assert!(matches!(once_more, Some(Unstarted::Settling)));
+    assert!(matches!(once_more, Some(Unstarted::Contested)));
+    assert!(matches!(sought, Err(SeekError::Contested)), "{sought:?}");
+    assert!(learned_after < SETTLE_WITHIN, "{learned_after:?}");
+    assert_eq!((both.contested, left.contested), (0, 2));
     assert!(matches!(
         newcomer,
         Some(Unstarted::Failed(ConnectError::Busy))

@@ -49,6 +49,10 @@ pub enum SeekError {
     Incomplete(Incomplete),
     /// Every seat the exporter keeps for readers that start from a slot is taken; the same seek may succeed later.
     Busy,
+    /// Another connection is replacing this reader on its seat right now, and this reader did not open it: someone else showed the exporter this reader's token. Waiting cannot help, so the seek fails at once. The reader reads on where it was, until the exporter cuts it as the replaced one, which it does once the other connection has been up for the time `Binding::replaced_within` sets.
+    ///
+    /// With a secret only a caller that proved it can show a token, so this cannot happen unless another holder of the secret does it. Without one it means someone who can call the exporter from this reader's address knows its token. The caller should treat this connection as lost: connect again, which takes a fresh seat and a fresh token when a seat is free, and set a secret on both ends before it trusts the path again.
+    Contested,
     Failed(ConnectError),
 }
 
@@ -57,6 +61,9 @@ impl fmt::Display for SeekError {
         match self {
             Self::Incomplete(_) => out.write_str("the journal no longer holds the slot"),
             Self::Busy => ConnectError::Busy.fmt(out),
+            Self::Contested => {
+                out.write_str("another connection is replacing this reader on its seat")
+            }
             Self::Failed(error) => error.fmt(out),
         }
     }
@@ -68,7 +75,7 @@ impl From<SeekError> for Incomplete {
     fn from(error: SeekError) -> Self {
         match error {
             SeekError::Incomplete(incomplete) => incomplete,
-            SeekError::Busy | SeekError::Failed(_) => Self {
+            SeekError::Busy | SeekError::Contested | SeekError::Failed(_) => Self {
                 complete_from: None,
             },
         }
