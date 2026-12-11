@@ -345,19 +345,44 @@ fn a_client_can_write_the_bell_word_and_the_next_publish_of_a_newer_head_clears_
 }
 
 #[test]
-fn a_client_cannot_resize_the_bell_or_the_journal_it_reopens_for_writing() {
+fn a_client_can_resize_neither_the_bell_it_reopens_for_writing_nor_the_journal_it_reopens_for_reading()
+ {
     let dir = scratch();
     let Opened { writer, .. } = shared(&dir);
 
-    for name in [BELL_LINK, JOURNAL_LINK] {
+    for (name, written) in [(BELL_LINK, true), (JOURNAL_LINK, false)] {
         let file = OpenOptions::new()
             .read(true)
-            .write(true)
+            .write(written)
             .open(dir.join(name))
             .unwrap();
         assert!(file.set_len(0).is_err(), "{name} shrank");
         assert!(file.set_len(file.metadata().unwrap().len() + 1).is_err());
     }
+    drop(writer);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_writer_punches_a_slot_of_a_journal_no_one_else_can_open_for_writing() {
+    let dir = scratch();
+    let Opened {
+        writer, observer, ..
+    } = shared(&dir);
+    let region = &observer.journal.layout.region;
+    let at = observer.journal.layout.area.as_ref().unwrap().octave_at(0);
+    let file = File::open(dir.join(JOURNAL_LINK)).unwrap();
+    let refused = OpenOptions::new().write(true).open(dir.join(JOURNAL_LINK));
+    assert!(refused.is_err());
+    // SAFETY: the slot is the first of the large area, which no draft or record uses in this test
+    unsafe { region.at(at).write_bytes(MARK, SEGMENT) };
+    assert_eq!(read(&file, at, SEGMENT), vec![MARK; SEGMENT]);
+    let resident = file.metadata().unwrap().blocks();
+
+    region.punch(at, SEGMENT);
+
+    assert_eq!(read(&file, at, SEGMENT), vec![0; SEGMENT]);
+    assert!(file.metadata().unwrap().blocks() < resident);
     drop(writer);
     let _ = fs::remove_dir_all(&dir);
 }

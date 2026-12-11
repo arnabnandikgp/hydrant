@@ -157,10 +157,9 @@ impl<M> Journal<M> {
 
 impl<M> Drop for Journal<M> {
     fn drop(&mut self) {
-        let layout = &self.layout;
-        for (segment, head) in layout.pool.iter().zip(layout.heads.iter()) {
-            // SAFETY: the journal is being dropped, so no writer, port or pin remains and every buffer a committed record names is ours to release
-            unsafe { segment.release_committed::<M>(head.committed(), &layout.returns) };
+        for segment in &self.layout.pool {
+            // SAFETY: the journal is being dropped, so no writer, port or pin remains and every buffer its segments hold is ours to release
+            unsafe { segment.release_large() };
         }
     }
 }

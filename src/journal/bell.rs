@@ -2,7 +2,7 @@ use {
     super::{
         Journal, WAKE_FANOUT,
         futex::{ALL, Futex, Kernel, Waited, low_half},
-        region::{Backing, Region},
+        region::{Backing, Followers, Region},
     },
     crate::ring::reader::PARK,
     std::{
@@ -43,7 +43,7 @@ pub(crate) struct Bell {
 
 impl Bell {
     pub(super) fn new(backing: Backing) -> io::Result<Self> {
-        let region = Region::new(backing, BELL_BYTES)?;
+        let region = Region::new(backing, BELL_BYTES, Followers::Write)?;
         // SAFETY: the region is page aligned, zero filled and a page long, and nothing else refers to it yet
         unsafe {
             (*region.at(MAGIC_AT).as_ptr().cast::<AtomicU64>()).store(BELL_MAGIC, Relaxed);

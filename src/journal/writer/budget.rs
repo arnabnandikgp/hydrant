@@ -44,7 +44,6 @@ impl<M: Meta> Writer<M> {
         self.large_draining += old.large;
         self.draining.push(Draining {
             slot: old.slot,
-            last_large: old.last_large,
             large: old.large,
         });
         self.reap();
@@ -60,9 +59,8 @@ impl<M: Meta> Writer<M> {
                 continue;
             }
             let reaped = self.draining.swap_remove(index);
-            let returns = &self.journal.layout.returns;
             // SAFETY: `number == EVICTED` was stored SeqCst, `readers == 0` was then loaded SeqCst, and the segment has no open drafts
-            unsafe { pool[slot].release_chain::<M>(reaped.last_large, returns) };
+            unsafe { pool[slot].release_large() };
             self.journal.layout.heads[slot].reset();
             self.large_draining -= reaped.large;
             self.free.push(slot);

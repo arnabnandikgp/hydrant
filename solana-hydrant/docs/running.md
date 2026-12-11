@@ -88,6 +88,10 @@ The two bench programs run in `solana-hydrant/`, so a relative capture path star
 | both | Both. |
 
 - Readers must share the daemon's user, machine and pid namespace. `DIR/journal` and `DIR/bell` link into `/proc/<pid>/fd`.
+- The journal file has mode `0400` and the bell `0600`, so a reader opens the journal read-only and cannot map it for writing. Both are sealed against resizing and against further seals.
+- The mode guards against a mistaken write. It is not a boundary inside one user: the daemon's user can change the mode back, or trace the daemon. Root can open both files for writing.
+- A reader checks that both links name the same daemon process and that both files are sealed against shrinking.
+- A reader maps the journal only up to its large area. It reads large updates with `pread`.
 - A reader never slows the daemon. The daemon never waits for it.
 - A reader a whole journal behind gets `Lapped` and resumes at the oldest retained update.
 - A killed daemon leaves dangling links until the next start replaces them. The `ring` example waits for that start.

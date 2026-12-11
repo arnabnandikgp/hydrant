@@ -58,6 +58,22 @@ pub(super) enum Backing {
     Shared,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Followers {
+    Read,
+    Write,
+}
+
+#[cfg(target_os = "linux")]
+impl Followers {
+    fn mode(self) -> libc::mode_t {
+        match self {
+            Self::Read => 0o400,
+            Self::Write => 0o600,
+        }
+    }
+}
+
 pub(crate) struct Region {
     base: NonNull<u8>,
     len: usize,
@@ -122,10 +138,10 @@ impl Plan {
 }
 
 impl Region {
-    pub(super) fn new(backing: Backing, len: usize) -> io::Result<Self> {
+    pub(super) fn new(backing: Backing, len: usize, followers: Followers) -> io::Result<Self> {
         match backing {
             Backing::Private => Ok(Self::private(len)),
-            Backing::Shared => Self::shared(len),
+            Backing::Shared => Self::shared(len, followers),
         }
     }
 
@@ -165,8 +181,8 @@ impl Region {
     }
 
     #[cfg(target_os = "linux")]
-    fn shared(len: usize) -> io::Result<Self> {
-        let file = sealed_memfd(len)?;
+    fn shared(len: usize, followers: Followers) -> io::Result<Self> {
+        let file = sealed_memfd(len, followers)?;
         // SAFETY: a shared mapping of a descriptor that was just sized to `len` has no other preconditions
         let mapped = unsafe {
             libc::mmap(
@@ -189,7 +205,7 @@ impl Region {
     }
 
     #[cfg(not(target_os = "linux"))]
-    fn shared(_: usize) -> io::Result<Self> {
+    fn shared(_: usize, _: Followers) -> io::Result<Self> {
         Err(io::Error::from(io::ErrorKind::Unsupported))
     }
 
@@ -292,7 +308,7 @@ impl Region {
 }
 
 #[cfg(target_os = "linux")]
-fn sealed_memfd(len: usize) -> io::Result<OwnedFd> {
+fn sealed_memfd(len: usize, followers: Followers) -> io::Result<OwnedFd> {
     use std::os::fd::FromRawFd;
     // SAFETY: the name is a NUL-terminated string and the flags are valid
     let fd = unsafe {
@@ -309,9 +325,11 @@ fn sealed_memfd(len: usize) -> io::Result<OwnedFd> {
     let size = libc::off_t::try_from(len).map_err(io::Error::other)?;
     // SAFETY: the descriptor is a live memfd
     check(unsafe { libc::ftruncate(file.as_raw_fd(), size) })?;
-    let seals = libc::F_SEAL_SHRINK | libc::F_SEAL_GROW;
+    let seals = libc::F_SEAL_SHRINK | libc::F_SEAL_GROW | libc::F_SEAL_SEAL;
     // SAFETY: the descriptor is a live memfd created with `MFD_ALLOW_SEALING`
     check(unsafe { libc::fcntl(file.as_raw_fd(), libc::F_ADD_SEALS, seals) })?;
+    // SAFETY: the descriptor is a live memfd; the mode governs only later opens through `/proc`, so this descriptor keeps the write access it was created with
+    check(unsafe { libc::fchmod(file.as_raw_fd(), followers.mode()) })?;
     Ok(file)
 }
 
@@ -367,13 +385,6 @@ impl SegmentHead {
     #[inline]
     pub(super) fn reset(&self) {
         self.sealed.store(0, Relaxed);
-    }
-
-    pub(super) fn committed(&self) -> u32 {
-        match self.sealed.load(Relaxed) {
-            OPEN => 0,
-            sealed => sealed,
-        }
     }
 }
 

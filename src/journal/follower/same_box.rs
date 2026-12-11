@@ -113,7 +113,6 @@ mod linux {
     pub struct SameBox {
         journal: File,
         mapped: Mapping,
-        punched_from: u64,
         bell: Mapping,
         daemon: OwnedFd,
     }
@@ -164,40 +163,56 @@ mod linux {
             if !Self::never_shrinks(&journal) {
                 return Err(AttachError::Mismatch(Why::Unsealed));
             }
-            let bell = OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(dir.join(BELL_LINK))
-                .map_err(absent)?;
-            if bell.metadata()?.len() < BELL_BYTES as u64 {
-                return Err(AttachError::Mismatch(Why::Bell));
-            }
-            let bell = Mapping::of(&bell, BELL_BYTES, Access::ReadWrite)?;
-            if !Self::rings_as_this_follower_parks(&bell) {
-                return Err(AttachError::Mismatch(Why::Bell));
-            }
-            let mapped = Mapping::of(&journal, len, Access::Read)?;
+            let Some(bell) = Self::bell_of(dir, pid)? else {
+                return Ok(None);
+            };
+            let punched_from = Self::punched_from(&journal, len)?;
             Ok(Some(Self {
-                punched_from: Self::punched_from(&mapped),
-                mapped,
+                mapped: Mapping::of(&journal, punched_from, Access::Read)?,
                 bell,
                 journal,
                 daemon,
             }))
         }
 
-        fn never_shrinks(journal: &File) -> bool {
+        fn bell_of(dir: &Path, pid: u32) -> Result<Option<Mapping>, AttachError> {
+            let target = fs::read_link(dir.join(BELL_LINK)).map_err(absent)?;
+            let rung_by = pid_of(&target).ok_or(AttachError::Mismatch(Why::Link))?;
+            if rung_by != pid {
+                return Ok(None);
+            }
+            let bell = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&target)
+                .map_err(absent)?;
+            if bell.metadata()?.len() < BELL_BYTES as u64 {
+                return Err(AttachError::Mismatch(Why::Bell));
+            }
+            if !Self::never_shrinks(&bell) {
+                return Err(AttachError::Mismatch(Why::Unsealed));
+            }
+            let bell = Mapping::of(&bell, BELL_BYTES, Access::ReadWrite)?;
+            if !Self::rings_as_this_follower_parks(&bell) {
+                return Err(AttachError::Mismatch(Why::Bell));
+            }
+            Ok(Some(bell))
+        }
+
+        fn never_shrinks(file: &File) -> bool {
             // SAFETY: the descriptor is open, and the call only reads its seals
-            let seals = unsafe { libc::fcntl(journal.as_raw_fd(), libc::F_GET_SEALS) };
+            let seals = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GET_SEALS) };
             seals >= 0 && seals & libc::F_SEAL_SHRINK != 0
         }
 
-        fn punched_from(mapped: &Mapping) -> u64 {
-            let large_at = mapped.atomic::<AtomicU64>(LARGE_AT_AT).load(SeqCst);
-            match mapped.atomic::<AtomicU32>(OCTAVES_AT).load(SeqCst) {
-                0 => mapped.len as u64,
-                _ => large_at.min(mapped.len as u64),
-            }
+        // the large area is punched as its slots are released, so it is read with `pread` and only what lies before it is mapped
+        fn punched_from(journal: &File, len: usize) -> io::Result<usize> {
+            let control = Mapping::of(journal, CONTROL_BYTES, Access::Read)?;
+            let large_at = control.atomic::<AtomicU64>(LARGE_AT_AT).load(SeqCst);
+            Ok(match control.atomic::<AtomicU32>(OCTAVES_AT).load(SeqCst) {
+                0 => len,
+                _ => large_at.clamp(CONTROL_BYTES as u64, len as u64) as usize,
+            })
         }
 
         fn rings_as_this_follower_parks(bell: &Mapping) -> bool {
@@ -208,6 +223,11 @@ mod linux {
         #[cfg(test)]
         pub(in crate::journal) fn control_base(&self) -> (*mut libc::c_void, usize) {
             (self.mapped.base.as_ptr().cast(), CONTROL_BYTES)
+        }
+
+        #[cfg(test)]
+        pub(in crate::journal) fn mapped_bytes(&self) -> usize {
+            self.mapped.len
         }
     }
 
@@ -221,8 +241,7 @@ mod linux {
         }
 
         fn never_punched(&self, at: u64, len: usize) -> bool {
-            at.checked_add(len as u64)
-                .is_some_and(|end| end <= self.punched_from)
+            self.mapped.covers(at, len)
         }
 
         fn read(&self, at: u64, out: &mut Spare<'_>) -> io::Result<()> {

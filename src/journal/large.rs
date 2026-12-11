@@ -7,14 +7,14 @@ use {
     std::{
         alloc::{self, Layout},
         cell::UnsafeCell,
-        mem::ManuallyDrop,
+        mem::{ManuallyDrop, MaybeUninit},
         ptr::{self, NonNull},
         slice,
         sync::{
             Arc, Mutex, MutexGuard, PoisonError,
             atomic::{
-                AtomicPtr, AtomicUsize,
-                Ordering::{AcqRel, Acquire, Release},
+                AtomicU32, AtomicUsize,
+                Ordering::{Acquire, Relaxed, Release},
             },
         },
     },
@@ -22,8 +22,8 @@ use {
 
 pub(super) const SMALLEST_CLASS: usize = 32 * 1024;
 const STEPS_PER_OCTAVE: usize = 8;
-const SLOTS_OF_ALL_OCTAVES_PER_SMALLEST: usize = 2;
-const OWN_ADDRESS_BYTES: usize = size_of::<*mut u8>();
+const EMPTY: u32 = 0;
+const HELD: u32 = 1;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Flight {
@@ -47,42 +47,18 @@ pub(crate) struct Span {
 unsafe impl Send for Span {}
 
 impl Span {
-    fn block_layout(len: usize) -> Layout {
-        Layout::from_size_align(len + OWN_ADDRESS_BYTES, align_of::<*mut u8>())
-            .expect("a class and the word before it fit a layout")
+    fn layout(len: usize) -> Layout {
+        Layout::from_size_align(len, align_of::<usize>()).expect("a class fits a layout")
     }
 
     fn heap(len: usize) -> Self {
-        let layout = Self::block_layout(len);
+        let layout = Self::layout(len);
         // SAFETY: the layout has a nonzero size
-        let block = unsafe { alloc::alloc_zeroed(layout) };
-        let Some(block) = NonNull::new(block) else {
+        let base = unsafe { alloc::alloc_zeroed(layout) };
+        let Some(base) = NonNull::new(base) else {
             alloc::handle_alloc_error(layout)
         };
-        // SAFETY: the block starts with an aligned word that no one else can reach yet
-        unsafe { block.cast::<*mut u8>().write(block.as_ptr()) };
-        // SAFETY: the block is longer than the word it starts with
-        let base = unsafe { block.add(OWN_ADDRESS_BYTES) };
         Self { base, len }
-    }
-
-    unsafe fn after_own_address(block: *const u8, block_len: usize) -> Self {
-        // SAFETY: the caller reads a live heap block, whose first word is its own address, written at pointer type when it was allocated
-        let own = unsafe { block.cast::<*mut u8>().read() };
-        let own = NonNull::new(own).expect("a heap block starts with its own address");
-        Self {
-            // SAFETY: the block is longer than the word it starts with
-            base: unsafe { own.add(OWN_ADDRESS_BYTES) },
-            len: block_len - OWN_ADDRESS_BYTES,
-        }
-    }
-
-    fn block(&self) -> &[u8] {
-        // SAFETY: a heap span lies `OWN_ADDRESS_BYTES` into a block it owns whole, and every byte of the block is initialised
-        unsafe {
-            let block = self.base.sub(OWN_ADDRESS_BYTES);
-            slice::from_raw_parts(block.as_ptr(), self.len + OWN_ADDRESS_BYTES)
-        }
     }
 
     fn len(&self) -> usize {
@@ -100,63 +76,85 @@ impl Span {
     }
 
     fn free(self) {
-        // SAFETY: a heap span lies `OWN_ADDRESS_BYTES` into a block allocated with this layout, which is freed only here
-        unsafe {
-            let block = self.base.sub(OWN_ADDRESS_BYTES);
-            alloc::dealloc(block.as_ptr(), Self::block_layout(self.len));
-        }
+        // SAFETY: a heap span is a block allocated with this layout, which is freed only here
+        unsafe { alloc::dealloc(self.base.as_ptr(), Self::layout(self.len)) };
     }
+}
+
+#[repr(C)]
+pub(super) struct Seat {
+    held: AtomicU32,
+    master: UnsafeCell<MaybeUninit<Bytes>>,
 }
 
 #[derive(Clone, Copy)]
 pub(super) struct Seats {
-    first: NonNull<AtomicPtr<LargeBuf>>,
-    large_at: usize,
-    octave_bytes: usize,
-    smallest_slots: usize,
+    first: NonNull<Seat>,
+    len: u32,
 }
 
-// SAFETY: the seats are atomics in a mapping that outlives every copy of this view
+// SAFETY: the seats lie in a private mapping that outlives every copy of this view; a handle is written by the one writer while its seat is empty and read by others only while it is held
 unsafe impl Send for Seats {}
-// SAFETY: the seats are atomics in a mapping that outlives every copy of this view
+// SAFETY: the seats lie in a private mapping that outlives every copy of this view; a handle is written by the one writer while its seat is empty and read by others only while it is held
 unsafe impl Sync for Seats {}
 
 impl Seats {
-    fn before(&self, octave: usize) -> usize {
-        SLOTS_OF_ALL_OCTAVES_PER_SMALLEST * (self.smallest_slots - (self.smallest_slots >> octave))
+    fn seat(&self, handle: u32) -> Option<&Seat> {
+        // SAFETY: the mapping holds `len` seats from `first`, and all-zero bytes are an empty seat
+        (handle < self.len).then(|| unsafe { self.first.add(handle as usize).as_ref() })
     }
 
-    pub(super) fn of(&self, slot_at: usize) -> &AtomicPtr<LargeBuf> {
-        let within = slot_at - self.large_at;
-        let octave = within / self.octave_bytes;
-        let slot = (within % self.octave_bytes) / Octaves::bound(octave);
-        // SAFETY: `slot_at` names a slot of the large area, and the mapping holds one seat for each of them
-        unsafe { self.first.add(self.before(octave) + slot).as_ref() }
+    pub(super) unsafe fn hold(&self, handle: u32, master: Bytes) {
+        let seat = self
+            .seat(handle)
+            .expect("a segment has a seat for every large record that fits it");
+        debug_assert_eq!(seat.held.load(Relaxed), EMPTY);
+        // SAFETY: the caller is the one writer and the seat is empty, so no reader reads the handle being written
+        unsafe { (*seat.master.get()).write(master) };
+        seat.held.store(HELD, Release);
+    }
+
+    #[inline]
+    pub(super) unsafe fn master(&self, handle: u32) -> Option<&Bytes> {
+        let seat = self.seat(handle)?;
+        // SAFETY: a held seat was written before `held` was stored, and the caller's pin keeps every held seat of its segment from being released
+        (seat.held.load(Acquire) == HELD).then(|| unsafe { (*seat.master.get()).assume_init_ref() })
+    }
+
+    pub(super) unsafe fn release(&self) {
+        let held = (0..self.len)
+            .map_while(|handle| self.seat(handle))
+            .take_while(|seat| seat.held.load(Relaxed) == HELD);
+        for seat in held {
+            seat.held.store(EMPTY, Release);
+            // SAFETY: the seat was held, so its handle is initialised, and the caller is the one writer with no reader left to read it
+            drop(unsafe { (*seat.master.get()).assume_init_read() });
+        }
     }
 }
 
-pub(super) struct Owners {
-    seats: Seats,
-    _mapping: Region,
+pub(super) struct Seating {
+    mapping: Region,
+    per_segment: usize,
 }
 
-impl Owners {
-    fn over(plan: &Plan, octaves: Octaves) -> Self {
-        let slots: usize = (0..octaves.count).map(|octave| octaves.slots(octave)).sum();
-        let mapping = Region::private(slots * size_of::<AtomicPtr<LargeBuf>>());
+impl Seating {
+    pub(super) fn over(pool: usize, segment_bytes: usize) -> Self {
+        let per_segment = segment_bytes.div_ceil(SMALLEST_CLASS);
         Self {
-            seats: Seats {
-                first: mapping.at(0).cast(),
-                large_at: plan.large_at,
-                octave_bytes: octaves.bytes,
-                smallest_slots: octaves.slots(0),
-            },
-            _mapping: mapping,
+            mapping: Region::private(pool * per_segment * size_of::<Seat>()),
+            per_segment,
         }
     }
 
-    pub(super) fn seats(&self) -> Seats {
-        self.seats
+    pub(super) fn of(&self, slot: usize) -> Seats {
+        Seats {
+            first: self
+                .mapping
+                .at(slot * self.per_segment * size_of::<Seat>())
+                .cast(),
+            len: self.per_segment as u32,
+        }
     }
 }
 
@@ -165,7 +163,6 @@ pub(super) struct Area {
     pub(super) region: Arc<Region>,
     pub(super) plan: Plan,
     pub(super) octaves: Octaves,
-    pub(super) owners: Arc<Owners>,
 }
 
 impl Area {
@@ -174,7 +171,6 @@ impl Area {
             region: Arc::clone(region),
             plan,
             octaves,
-            owners: Arc::new(Owners::over(&plan, octaves)),
         }
     }
 
@@ -292,7 +288,6 @@ type Returned = Vec<(Span, Flight)>;
 pub(crate) struct Returns {
     returned: Mutex<Returned>,
     pending: AtomicUsize,
-    boxed: AtomicPtr<LargeBuf>,
     mapping: Option<Arc<Region>>,
     #[cfg(test)]
     asked: AtomicUsize,
@@ -303,7 +298,6 @@ impl Returns {
         Self {
             returned: Mutex::default(),
             pending: AtomicUsize::new(0),
-            boxed: AtomicPtr::new(ptr::null_mut()),
             mapping: area.map(|area| Arc::clone(&area.region)),
             #[cfg(test)]
             asked: AtomicUsize::new(0),
@@ -334,45 +328,9 @@ impl Returns {
         self.pending.store(0, Release);
     }
 
-    fn note_boxed(&self, owner: &LargeBuf) {
-        self.boxed.store(ptr::from_ref(owner).cast_mut(), Release);
-        #[cfg(test)]
-        self.asked.fetch_add(1, Release);
-    }
-
-    fn take_boxed(&self) -> NonNull<LargeBuf> {
-        NonNull::new(self.boxed.swap(ptr::null_mut(), AcqRel))
-            .expect("the owner was asked for its bytes where it was boxed")
-    }
-
     fn file_offset(&self, span: &Span) -> Option<u64> {
         let region = self.mapping.as_ref()?;
         Some(region.offset_of(span.base.addr().get()) as u64)
-    }
-
-    fn lead(&self) -> usize {
-        match self.mapping {
-            Some(_) => 0,
-            None => OWN_ADDRESS_BYTES,
-        }
-    }
-
-    fn whole<'a>(&self, span: &'a Span) -> &'a [u8] {
-        match self.mapping {
-            Some(_) => span.bytes(),
-            None => span.block(),
-        }
-    }
-
-    fn span_under(&self, master: &Bytes) -> Span {
-        match &self.mapping {
-            Some(region) => Span {
-                base: region.at(region.offset_of(master.as_ptr().addr())),
-                len: master.len(),
-            },
-            // SAFETY: without a mapping every buffer is a heap block, and the journal's handle reads the whole of it
-            None => unsafe { Span::after_own_address(master.as_ptr(), master.len()) },
-        }
     }
 }
 
@@ -404,132 +362,69 @@ fn reserve_outstanding(returns: &mut Returned, outstanding: usize) {
     returns.reserve(outstanding.saturating_sub(returns.len()));
 }
 
-struct Loose {
+pub(crate) struct LargeBuf {
     span: Span,
     home: Arc<Returns>,
     flight: Flight,
 }
 
-#[repr(C)]
-union Body {
-    loose: ManuallyDrop<Loose>,
-    held: ManuallyDrop<Bytes>,
-}
-
-pub(crate) struct LargeBuf(UnsafeCell<Body>);
-
-const _: () = assert!(size_of::<LargeBuf>() == size_of::<Bytes>());
-
 impl LargeBuf {
-    fn loose(span: Span, home: Arc<Returns>) -> Self {
-        Self(UnsafeCell::new(Body {
-            loose: ManuallyDrop::new(Loose {
-                span,
-                home,
-                flight: Flight::Drafting,
-            }),
-        }))
+    fn drafting(span: Span, home: Arc<Returns>) -> Self {
+        Self {
+            span,
+            home,
+            flight: Flight::Drafting,
+        }
     }
 
-    #[inline]
-    fn drafted(&self) -> &Loose {
-        // SAFETY: only the buffer the journal holds inside its own box is `held`, and that one is reached through `master` and `release` alone
-        unsafe { &(*self.0.get()).loose }
-    }
-
-    #[inline]
-    fn drafted_mut(&mut self) -> &mut Loose {
-        // SAFETY: only the buffer the journal holds inside its own box is `held`, and no `&mut` to that one exists
-        unsafe { &mut self.0.get_mut().loose }
-    }
-
-    fn into_loose(self) -> Loose {
-        let mut buf = ManuallyDrop::new(self);
-        // SAFETY: a buffer owned by value is loose, and wrapping it in `ManuallyDrop` keeps its `Drop` from reading the moved parts
-        unsafe { ManuallyDrop::take(&mut buf.0.get_mut().loose) }
+    fn into_span(self) -> Span {
+        let buf = ManuallyDrop::new(self);
+        // SAFETY: `buf` is never dropped, so each of the two fields read here is moved out exactly once
+        unsafe {
+            drop(ptr::read(&buf.home));
+            ptr::read(&buf.span)
+        }
     }
 
     #[inline]
     pub(super) fn capacity(&self) -> usize {
-        self.drafted().span.len()
+        self.span.len()
     }
 
     #[inline]
     pub(super) fn wire_offset(&self, start: usize) -> Option<u64> {
-        let loose = self.drafted();
-        let at = loose.home.file_offset(&loose.span)?;
+        let at = self.home.file_offset(&self.span)?;
         Some(at + start as u64)
     }
 
-    #[inline]
-    pub(super) fn lead(&self) -> usize {
-        self.drafted().home.lead()
-    }
-
     pub(super) fn commit(&mut self) {
-        self.drafted_mut().flight = Flight::Committed;
+        self.flight = Flight::Committed;
     }
 
     #[inline]
     pub(super) fn bytes_mut(&mut self) -> &mut [u8] {
-        self.drafted_mut().span.bytes_mut()
+        self.span.bytes_mut()
     }
 
     #[inline]
     pub(super) fn bytes(&self) -> &[u8] {
-        self.drafted().span.bytes()
-    }
-
-    unsafe fn hold(&self, master: Bytes) {
-        let loose = self.drafted();
-        assert!(
-            ptr::eq(loose.home.whole(&loose.span), &master[..]),
-            "the boxed owner is the buffer its handle reads"
-        );
-        let body = self.0.get();
-        // SAFETY: the caller holds the only handle and no reader knows this address yet, so the buffer is loose and unaliased
-        let Loose { home, .. } = unsafe { ManuallyDrop::take(&mut (*body).loose) };
-        drop(home);
-        // SAFETY: the loose parts were moved out above, so the storage is free for the handle
-        unsafe { (*body).held = ManuallyDrop::new(master) };
-    }
-
-    #[inline]
-    pub(super) unsafe fn master<'a>(owner: *const Self) -> &'a Bytes {
-        // SAFETY: the caller names a buffer the journal holds, which stays `held` and alive until `release`
-        unsafe { &(*(*owner).0.get()).held }
-    }
-
-    pub(super) unsafe fn release(owner: *const Self, home: &Arc<Returns>) {
-        // SAFETY: the caller names a buffer the journal holds and no reader can reach it any more
-        let body = unsafe { (*owner).0.get() };
-        // SAFETY: the buffer is `held`, and the handle taken here is replaced below before anything else reads the storage
-        let master = unsafe { ManuallyDrop::take(&mut (*body).held) };
-        let loose = Loose {
-            span: home.span_under(&master),
-            home: Arc::clone(home),
-            flight: Flight::Committed,
-        };
-        // SAFETY: the handle was moved out above, so the storage is free for the loose parts its `Drop` reads
-        unsafe { (*body).loose = ManuallyDrop::new(loose) };
-        drop(master);
+        self.span.bytes()
     }
 }
 
 impl AsRef<[u8]> for LargeBuf {
     fn as_ref(&self) -> &[u8] {
-        let loose = self.drafted();
-        loose.home.note_boxed(self);
-        loose.home.whole(&loose.span)
+        #[cfg(test)]
+        self.home.asked.fetch_add(1, Release);
+        self.span.bytes()
     }
 }
 
 impl Drop for LargeBuf {
     fn drop(&mut self) {
-        // SAFETY: a held buffer keeps its own box alive through the handle inside it, so a buffer being dropped is loose
-        let Loose { span, home, flight } =
-            unsafe { ManuallyDrop::take(&mut self.0.get_mut().loose) };
-        home.push(span, flight);
+        // SAFETY: the buffer is being dropped and nothing reads its span after this move
+        let span = unsafe { ptr::read(&self.span) };
+        self.home.push(span, self.flight);
     }
 }
 
@@ -596,15 +491,11 @@ impl LargePool {
         self.drafting_bytes += class;
         self.returns.reserve_for(self.outstanding);
         reserve_outstanding(&mut self.spare, self.outstanding);
-        LargeBuf::loose(buf, Arc::clone(&self.returns))
+        LargeBuf::drafting(buf, Arc::clone(&self.returns))
     }
 
-    pub(super) fn hold(&mut self, buf: LargeBuf) -> NonNull<LargeBuf> {
-        let master = Bytes::from_owner(buf);
-        let owner = self.returns.take_boxed();
-        // SAFETY: the handle was just made on this thread, so the boxed buffer is loose and nothing else can reach it
-        unsafe { owner.as_ref().hold(master) };
-        owner
+    pub(super) fn hold(buf: LargeBuf) -> Bytes {
+        Bytes::from_owner(buf)
     }
 
     pub(super) fn landed(&mut self, bytes: usize) {
@@ -612,7 +503,7 @@ impl LargePool {
     }
 
     pub(super) fn give_back(&mut self, buf: LargeBuf) {
-        let Loose { span, .. } = buf.into_loose();
+        let span = buf.into_span();
         self.drafting_bytes -= span.len();
         self.outstanding -= 1;
         self.keep(span);
