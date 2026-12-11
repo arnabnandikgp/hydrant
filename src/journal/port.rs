@@ -186,13 +186,26 @@ impl<M: Meta> Port<M> {
         self.read_within(cursor, UNLIMITED)
     }
 
+    /// `Lapped` also answers a sequence that no record was written at: one at or past the head, or one past the seal of its segment.
     pub fn lookup(&mut self, seq: u64) -> Lookup<'_, M> {
+        if seq >= self.known_head {
+            self.refresh_head();
+        }
         let number = seq >> self.journal.layout.shift;
         match self.pin(number) {
-            Some(pin) => Lookup::Found(self.record_at(pin, seq)),
-            None => Lookup::Lapped {
+            Some(pin) if self.is_written(pin, seq) => Lookup::Found(self.record_at(pin, seq)),
+            _ => Lookup::Lapped {
                 resume: self.control.complete_from.load(Acquire),
             },
+        }
+    }
+
+    #[inline]
+    fn is_written(&self, pin: Pin, seq: u64) -> bool {
+        let layout = &self.journal.layout;
+        match self.known_head >> layout.shift > pin.number {
+            true => seq & layout.mask() < u64::from(pin.sealed()),
+            false => seq < self.known_head,
         }
     }
 
@@ -337,7 +350,7 @@ impl<M: Meta> Port<M> {
     fn record_in(&self, pin: Pin, seq: u64, index: usize) -> RecordRef<'_, M> {
         // SAFETY: the pool is allocated once with the journal, which the port keeps alive for as long as this borrow
         let segment = unsafe { pin.segment.as_ref() };
-        // SAFETY: this port holds a validated pin on the segment and `seq` lies below an Acquire-loaded head
+        // SAFETY: this port holds a validated pin on the segment, and every caller checked `index` against the seal of a segment the head has left or against an Acquire-loaded head inside the segment, so the record was written before that store
         let record = unsafe { segment.record::<M>(index) };
         RecordRef {
             seq,
@@ -410,16 +423,22 @@ impl<M: Meta> Port<M> {
     fn first_reaching(&mut self, position: u64) -> Option<u64> {
         let head = self.control.head.load(Acquire) & SEQ_MASK;
         let tail = self.control.tail.load(Acquire);
+        if tail >= head {
+            return Some(head);
+        }
         let layout = &self.journal.layout;
         let (tail_number, last_number) = (tail >> layout.shift, (head - 1) >> layout.shift);
         let number = self.last_starting_below(position, tail_number, last_number);
         let pin = self.pin(number)?;
         let layout = &self.journal.layout;
-        let count = if number == last_number {
-            (((head - 1) & layout.mask()) + 1) as usize
-        } else {
-            pin.sealed() as usize
+        let count = match number == head >> layout.shift {
+            true => head & layout.mask(),
+            false => u64::from(pin.sealed()),
         };
+        if count > layout.capacity() {
+            return None;
+        }
+        let count = count as usize;
         let index = self.first_horizon_reaching(pin, count, position);
         if index == 0 && count > 0 && number != tail_number && self.horizon_at(pin, 0) >= position {
             return None;
