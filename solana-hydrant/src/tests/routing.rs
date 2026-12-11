@@ -12,7 +12,7 @@ use {
             hasher::{Keyed, Seed},
             probe,
         },
-        routes::Routes,
+        routes::{MAX_MEMCMP_GROUPS, Routes},
         subscription::Subscription,
         wire,
     },
@@ -443,6 +443,79 @@ fn a_memcmp_only_filter_is_found_through_its_group() {
     routes.remove(SessionKey::new(0, 0), &wanted);
     assert!(routed(&mut routes, &hit).is_empty());
     assert_eq!(routes.memcmp_routes(), 2);
+}
+
+#[test]
+fn memcmp_filters_past_the_bound_of_indexed_groups_are_scanned_and_still_match_exactly() {
+    const SESSIONS: usize = MAX_MEMCMP_GROUPS + 8;
+    let mut routes = Routes::default();
+    let subscriptions: Vec<Subscription> = (0..SESSIONS)
+        .map(|offset| only_filter(|f| f.criteria.memcmp.push(memcmp_at(offset, &[9]))))
+        .collect();
+    for (index, subscription) in subscriptions.iter().enumerate() {
+        routes.insert(SessionKey::new(index as u32, 0), subscription);
+    }
+    assert_eq!(routes.memcmp_groups(), MAX_MEMCMP_GROUPS);
+    assert_eq!((routes.scanning(), routes.memcmp_routes()), (0, SESSIONS));
+
+    let mut data = vec![0; SESSIONS];
+    data[SESSIONS - 1] = 9;
+    let last = (SESSIONS - 1, 0, 1);
+    assert_eq!(
+        sorted(routed(&mut routes, &account(key(1), key(2), &data))),
+        [last]
+    );
+    data[0] = 9;
+    assert_eq!(
+        sorted(routed(&mut routes, &account(key(1), key(2), &data))),
+        [(0, 0, 1), last]
+    );
+
+    routes.remove(SessionKey::new(0, 0), &subscriptions[0]);
+    let late = only_filter(|f| f.criteria.memcmp.push(memcmp_at(SESSIONS - 1, &[9])));
+    routes.insert(SessionKey::new(0, 0), &late);
+    assert_eq!(
+        sorted(routed(&mut routes, &account(key(1), key(2), &data))),
+        [(0, 0, 1), last]
+    );
+    routes.remove(SessionKey::new(0, 0), &late);
+    for (index, subscription) in subscriptions.iter().enumerate().skip(1) {
+        routes.remove(SessionKey::new(index as u32, 0), subscription);
+    }
+    assert_eq!((routes.memcmp_groups(), routes.memcmp_routes()), (0, 0));
+    assert!(routed(&mut routes, &account(key(1), key(2), &data)).is_empty());
+}
+
+fn first_matched(routes: &mut Routes, update: &Update) -> usize {
+    routed(routes, update)[0].key.index()
+}
+
+#[test]
+fn each_session_in_turn_is_matched_first_whichever_way_its_filter_is_found() {
+    const SESSIONS: usize = 5;
+    let ways: [fn(&mut AccountFilter); 5] = [
+        |_| {},
+        |f| f.pubkeys = [key(1)].into_iter().collect(),
+        |f| f.owners = [key(2)].into_iter().collect(),
+        |f| f.criteria.memcmp.push(memcmp_at(0, &[4])),
+        |f| f.criteria.datasize = Some(3),
+    ];
+    let update = account(key(1), key(2), &[4, 5, 6]);
+    for way in ways {
+        let mut routes = Routes::default();
+        let subscription = only_filter(way);
+        for index in 0..SESSIONS {
+            routes.insert(SessionKey::new(index as u32, 0), &subscription);
+        }
+
+        let firsts: Vec<usize> = (0..2 * SESSIONS)
+            .map(|_| first_matched(&mut routes, &update))
+            .collect();
+
+        let turns: Vec<usize> = (0..2 * SESSIONS).map(|turn| turn % SESSIONS).collect();
+        assert_eq!(firsts, turns);
+        assert_eq!(routed(&mut routes, &update).len(), SESSIONS);
+    }
 }
 
 fn cuckoo_holding(key_byte: u8) -> Box<CuckooFilter<[u8; 32]>> {

@@ -1,5 +1,8 @@
 mod memcmp;
 
+#[cfg(test)]
+pub use memcmp::MAX_MEMCMP_GROUPS;
+
 use {
     crate::{
         account::AccountMeta,
@@ -37,17 +40,28 @@ impl Tally {
         }
     }
 
-    fn offer(&mut self, routes: &[Route], event: &EventRef<'_, AccountMeta>, via: Via) {
-        for route in routes {
+    fn offer(
+        &mut self,
+        routes: &[Route],
+        event: &EventRef<'_, AccountMeta>,
+        via: Via,
+        turn: usize,
+    ) {
+        let first = match routes.len() {
+            0 | 1 => 0,
+            len => turn % len,
+        };
+        let (wrapped, leading) = routes.split_at(first);
+        leading.iter().chain(wrapped).for_each(|route| {
             if !route.filter.matches_via(event, via) {
-                continue;
+                return;
             }
             let mask = &mut self.masks[route.key.index()];
             if *mask == 0 {
                 self.touched.push(route.key);
             }
             *mask |= route.bit;
-        }
+        });
     }
 
     fn drain_into(&mut self, matches: &mut Vec<Match>) {
@@ -65,6 +79,7 @@ pub struct Routes {
     memcmp: MemcmpIndex,
     scanning: Vec<Route>,
     tally: Tally,
+    turn: usize,
 }
 
 impl Default for Routes {
@@ -82,29 +97,33 @@ impl Routes {
             memcmp: MemcmpIndex::new(keyed),
             scanning: Vec::new(),
             tally: Tally::default(),
+            turn: 0,
         }
     }
 
     fn accumulate(&mut self, event: &EventRef<'_, AccountMeta>) {
         let meta = event.meta;
         let tally = &mut self.tally;
+        let turn = self.turn;
+        self.turn = turn.wrapping_add(1);
         if let Some(routes) = self.by_pubkey.get(&meta.pubkey) {
-            tally.offer(routes, event, Via::Pubkey);
+            tally.offer(routes, event, Via::Pubkey, turn);
         }
         if let Some(routes) = self.by_owner.get(&meta.owner) {
-            tally.offer(routes, event, Via::Owner);
+            tally.offer(routes, event, Via::Owner, turn);
         }
         let data = meta.data(event.payload.bytes());
         for (group, routes) in self.memcmp.candidates(data) {
-            tally.offer(routes, event, Via::Memcmp(group));
+            tally.offer(routes, event, Via::Memcmp(group), turn);
         }
         if let Some(routes) = u32::try_from(data.len())
             .ok()
             .and_then(|len| self.by_datasize.get(&len))
         {
-            tally.offer(routes, event, Via::Datasize);
+            tally.offer(routes, event, Via::Datasize, turn);
         }
-        tally.offer(&self.scanning, event, Via::Scan);
+        tally.offer(self.memcmp.unindexed(), event, Via::Scan, turn);
+        tally.offer(&self.scanning, event, Via::Scan, turn);
     }
 
     #[cfg(test)]
@@ -115,6 +134,11 @@ impl Routes {
     #[cfg(test)]
     pub fn memcmp_routes(&self) -> usize {
         self.memcmp.routes()
+    }
+
+    #[cfg(test)]
+    pub fn memcmp_groups(&self) -> usize {
+        self.memcmp.groups()
     }
 }
 
