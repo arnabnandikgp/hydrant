@@ -50,7 +50,7 @@ enum Command {
         #[command(flatten)]
         plan: Plan,
     },
-    /// Attach many remote readers to the exporter at ADDR on a few threads, copying each payload out unless told to read metadata only, and counting events, gaps and laps per reader
+    /// Attach many remote readers to the exporter at ADDR on a few threads, each copying every frame out of its ring once unless told to read metadata only, and counting events, gaps and laps per reader
     FollowMany {
         addr: SocketAddr,
         #[command(flatten)]

@@ -1,7 +1,7 @@
 use {
-    crate::{export::connect_when_exported, mix::HUGE_BYTES, stamp::Stamp},
+    crate::{export::when_exported, mix::HUGE_BYTES, stamp::Stamp},
     hydrant::journal::{Copied, Next, Source},
-    rdma_hydrant::Remote,
+    rdma_hydrant::{ConnectError, Remote, landing::Payloads},
     std::{
         error::Error,
         net::SocketAddr,
@@ -22,43 +22,43 @@ pub struct Fleet {
     /// Threads that share the readers, each polling its share in turn
     #[arg(long)]
     threads: usize,
-    /// Read each event's metadata and leave its payload in the ring, instead of copying the payload out as a real reader does
+    /// Attach readers that lend each payload from the ring, as `Remote::connect_trusting` returns, and read only each event's metadata: a frame is summed where it landed and its payload is never copied out. Without it the readers are the ones `Remote::connect` returns, which copy each frame out of the ring once. Only for an exporter and a network you trust never to write over a frame a reader holds
     #[arg(long)]
     metadata_only: bool,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Payloads {
-    Copied,
-    MetadataOnly,
-}
-
-impl Payloads {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Copied => "copied",
-            Self::MetadataOnly => "metadata-only",
-        }
-    }
 }
 
 impl Fleet {
     fn payloads(&self) -> Payloads {
         match self.metadata_only {
-            true => Payloads::MetadataOnly,
+            true => Payloads::Lent,
             false => Payloads::Copied,
         }
     }
 }
 
+fn label(payloads: Payloads) -> &'static str {
+    match payloads {
+        Payloads::Copied => "copied",
+        Payloads::Lent => "metadata-only",
+    }
+}
+
+fn connect(addr: SocketAddr, payloads: Payloads) -> Result<Remote<Stamp>, ConnectError> {
+    match payloads {
+        Payloads::Copied => Remote::connect(addr),
+        // SAFETY: `--metadata-only` is given only for an exporter of this crate on a network that forges no RoCE packets, which is what `connect_trusting` asks for, and this bench reads no byte of a payload it is lent
+        Payloads::Lent => unsafe { Remote::connect_trusting(addr) },
+    }
+}
+
 pub fn run(addr: SocketAddr, fleet: &Fleet) -> Result<(), Box<dyn Error>> {
-    let mut remotes = vec![connect_when_exported(addr)?];
+    let payloads = fleet.payloads();
+    let mut remotes = vec![when_exported(|| connect(addr, payloads))?];
     for _ in 1..fleet.readers {
-        remotes.push(Remote::connect(addr)?);
+        remotes.push(connect(addr, payloads)?);
     }
     let window = Duration::from_secs(fleet.seconds);
     let share = fleet.readers.div_ceil(fleet.threads.max(1));
-    let payloads = fleet.payloads();
     let mut followed: Vec<Followed> = remotes.into_iter().map(Followed::new).collect();
     thread::scope(|scope| {
         for group in followed.chunks_mut(share) {
@@ -151,8 +151,13 @@ impl Followed {
         Step::Event
     }
 
+    /// Counts the payload once it is out of the ring. The reader `Remote::connect` returns copied its frame out before `next` returned and lends it from there, so nothing is copied a second time; only a source that cannot lend is copied from here.
     fn copy(&mut self, len: usize, copied: &mut Vec<u8>) {
-        match self.remote.copy_into(0..len, copied) {
+        let whole = match self.remote.lend(0..len) {
+            Some(_) => Copied::Whole,
+            None => self.remote.copy_into(0..len, copied),
+        };
+        match whole {
             Copied::Whole => self.bytes += len as u64,
             Copied::Lapped => self.lapped_copies += 1,
             Copied::Refused => self.refused_copies += 1,
@@ -211,7 +216,7 @@ impl Tally {
             "many readers={} threads={} payloads={} events_min={fewest} events_max={most} copied_bytes={copied_bytes} lapped={lapped} lapped_readers={lapped_readers} lapped_copies={lapped_copies} refused_copies={refused_copies} gaps={gaps} skipped_seqs={skipped}",
             fleet.readers,
             fleet.threads,
-            fleet.payloads().label()
+            label(fleet.payloads())
         );
     }
 }

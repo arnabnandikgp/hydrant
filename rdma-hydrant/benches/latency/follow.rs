@@ -136,8 +136,13 @@ impl Recorder {
         self
     }
 
+    /// Counts the event once its whole payload is out of the journal or the ring. A source that lends it has copied it out already, as the reader `Remote::connect` returns does before `next` returns, so it is copied here only from one that does not.
     fn take(&mut self, source: &mut impl Source<Stamp>, stamp: Stamp, len: usize) {
-        match source.copy_into(0..len, &mut self.copied) {
+        let copied = match source.lend(0..len) {
+            Some(_) => Copied::Whole,
+            None => source.copy_into(0..len, &mut self.copied),
+        };
+        match copied {
             Copied::Whole => self.record(monotonic_ns(), stamp, len),
             Copied::Lapped => self.losses.lapped_copies += 1,
             Copied::Refused => self.losses.refused_copies += 1,
