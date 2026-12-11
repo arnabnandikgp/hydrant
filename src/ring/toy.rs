@@ -9,7 +9,7 @@ use {
 };
 use {
     super::{Assembled, Publishable, RingDirs, SweepClock},
-    crate::journal::{FrameMut, Writer, open_tiny},
+    crate::journal::{FrameMut, Opened, Writer, open_tiny},
     agave_event_system::{
         StreamConfig, event,
         stream_name::StreamName,
@@ -39,6 +39,11 @@ thread_local! {
 
 pub fn with_writer<R>(write: impl FnOnce(&mut Writer<ToyMeta>) -> R) -> R {
     WRITER.with_borrow_mut(write)
+}
+
+/// A journal of a few small segments for wide toys, so that a short run fills it and evicts.
+pub fn open_wide() -> Opened<WideMeta> {
+    open_tiny(TOY_SEGMENT, TOY_POOL, 1)
 }
 
 static FORKS: RwLock<()> = RwLock::new(());
@@ -93,31 +98,50 @@ pub fn toy_stream(events: &Path) -> (EventSystem, Stream<Toy>) {
     (system, stream)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ToyHeader {
-    pub key: u8,
-    pub version: u32,
+macro_rules! toy_shape {
+    ($header:ident, $meta:ident, $wire:ident, $version:ty) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub struct $header {
+            pub key: u8,
+            pub version: $version,
+        }
+
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub struct $meta {
+            pub key: u8,
+            pub version: $version,
+        }
+
+        #[derive(SchemaRead, SchemaWrite)]
+        #[wincode(crate = "agave_event_system::wincode")]
+        pub struct $wire {
+            key: u8,
+            version: $version,
+        }
+    };
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ToyMeta {
-    pub key: u8,
-    pub version: u32,
-}
-
-#[derive(SchemaRead, SchemaWrite)]
-#[wincode(crate = "agave_event_system::wincode")]
-pub struct ToyWire {
-    key: u8,
-    version: u32,
-}
+toy_shape!(ToyHeader, ToyMeta, ToyWire, u32);
+// the position of an account update is a slot, a full word: the wide toy reaches the journal's arithmetic next to the largest position, which a `u32` version cannot
+toy_shape!(WideHeader, WideMeta, WideWire, u64);
 
 macro_rules! toy_event {
     ($name:ident, $stream:literal, $max_payload:expr) => {
+        toy_event!(
+            $name,
+            ToyHeader,
+            ToyMeta,
+            ToyWire,
+            u32,
+            $stream,
+            $max_payload
+        );
+    };
+    ($name:ident, $header:ident, $meta:ident, $wire:ident, $version:ty, $stream:literal, $max_payload:expr) => {
         #[event(max_serialized_size = 128)]
         pub struct $name {
             pub key: u8,
-            pub version: u32,
+            pub version: $version,
             pub lane_nonce: u32,
             pub lane_seq: u64,
             pub lane_horizon: u64,
@@ -128,41 +152,43 @@ macro_rules! toy_event {
         }
 
         impl Publishable for $name {
-            type Header = ToyHeader;
-            type Wire = ToyWire;
+            type Header = $header;
+            type Wire = $wire;
             const STREAM: StreamName = agave_event_system::stream_name!($stream);
             const MAX_PAYLOAD: usize = $max_payload;
 
-            fn wire(header: &ToyHeader) -> ToyWire {
-                ToyWire {
+            fn wire(header: &$header) -> $wire {
+                $wire {
                     key: header.key,
                     version: header.version,
                 }
             }
 
-            fn position(header: &ToyHeader) -> u64 {
+            // the wide toy's version is already a `u64`
+            #[allow(clippy::useless_conversion)]
+            fn position(header: &$header) -> u64 {
                 u64::from(header.version)
             }
         }
 
         impl Assembled for $name {
-            type Meta = ToyMeta;
+            type Meta = $meta;
 
-            fn unwire(wire: ToyWire, _published_at_ns: u64) -> ToyHeader {
-                ToyHeader {
+            fn unwire(wire: $wire, _published_at_ns: u64) -> $header {
+                $header {
                     key: wire.key,
                     version: wire.version,
                 }
             }
 
-            fn seal(header: &ToyHeader, _frame: &mut FrameMut<'_>, _clock: &SweepClock) -> ToyMeta {
-                ToyMeta {
+            fn seal(header: &$header, _frame: &mut FrameMut<'_>, _clock: &SweepClock) -> $meta {
+                $meta {
                     key: header.key,
                     version: header.version,
                 }
             }
 
-            fn precedes(earlier: &ToyHeader, later: &ToyHeader) -> bool {
+            fn precedes(earlier: &$header, later: &$header) -> bool {
                 earlier.key == later.key && earlier.version < later.version
             }
         }
@@ -172,10 +198,20 @@ macro_rules! toy_event {
 pub const TOY_MAX_PAYLOAD: usize = 10 << 20;
 pub const SMALL_TOY_MAX_PAYLOAD: usize = 128;
 pub const HUGE_TOY_MAX_PAYLOAD: usize = 11 << 20;
+pub const WIDE_TOY_MAX_PAYLOAD: usize = 1 << 10;
 
 toy_event!(Toy, "toy.stream", TOY_MAX_PAYLOAD);
 toy_event!(SmallToy, "small-toy.stream", SMALL_TOY_MAX_PAYLOAD);
 toy_event!(HugeToy, "huge-toy.stream", HUGE_TOY_MAX_PAYLOAD);
+toy_event!(
+    WideToy,
+    WideHeader,
+    WideMeta,
+    WideWire,
+    u64,
+    "wide-toy.stream",
+    WIDE_TOY_MAX_PAYLOAD
+);
 
 pub const NOTE_MAX_PAYLOAD: usize = 64;
 

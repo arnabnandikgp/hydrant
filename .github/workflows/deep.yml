@@ -40,7 +40,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [cell_decode, lane_assembly, capture_reader, reader_lock, subscribe_request, journal_follower]
+        target: [cell_decode, lane_assembly, lane_horizon, capture_reader, reader_lock, subscribe_request, journal_follower]
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install "$NIGHTLY" --profile minimal
