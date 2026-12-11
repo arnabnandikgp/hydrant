@@ -65,6 +65,7 @@ Requests may be gzip or zstd. Responses follow the plugin's (tonic's) rule:
 ## Replay
 
 - `first_available` is the oldest slot from which a `from_slot` replay is complete. Before the first record it is `u64::MAX`, as in the plugin.
+- A publisher that claims slot `u64::MAX` leaves no slot after it. `first_available` then stays `u64::MAX` and every `from_slot` gets `OUT_OF_RANGE`.
 - A `from_slot` below `first_available` gets `OUT_OF_RANGE`.
 - Any `from_slot` before the first record also gets `OUT_OF_RANGE`, with no resume slot. Resubscribe without `from_slot`.
 - During the replay, records whose own slot is below `from_slot` (late writes of an older slot) are skipped. Once the stream is live they are sent like any other update.

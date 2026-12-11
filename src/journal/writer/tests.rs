@@ -1,8 +1,8 @@
 use {
     super::*,
     crate::journal::{
-        DRAFT_SLACK, KindRef, Observer, Opened, PIN_SLOTS, Port, Read, Watched, area::Octaves,
-        large::Returns, open_tiny, open_tiny_slotted,
+        Cursor, DRAFT_SLACK, Incomplete, KindRef, Observer, Opened, PIN_SLOTS, Port, Read, Watched,
+        area::Octaves, large::Returns, open_tiny, open_tiny_slotted,
     },
     bytes::Bytes,
     std::{
@@ -797,6 +797,116 @@ fn a_publisher_claiming_the_largest_loss_and_horizon_cannot_overflow_the_counter
     writer.gap(cause, Lost::AtMost(u64::MAX));
 
     assert_eq!(writer.stats().lost_events, u64::MAX);
+}
+
+const NO_REPLAY: Result<Cursor, Incomplete> = Err(Incomplete {
+    complete_from: Some(u64::MAX),
+});
+
+fn put_at_the_largest_horizon(writer: &mut Writer<Id>) {
+    writer.put(&[1; SMALL], Id(1), u64::MAX);
+    writer.end_sweep(SweepStats::default());
+}
+
+#[test]
+fn a_first_event_at_the_largest_horizon_leaves_no_replay_complete() {
+    let Opened {
+        mut writer,
+        mut ports,
+        ..
+    } = open_tiny::<Id>(SEGMENT, 8, 1);
+
+    put_at_the_largest_horizon(&mut writer);
+
+    assert_eq!(ports[0].cursor_from(u64::MAX), NO_REPLAY);
+    assert_eq!(payloads(&mut ports[0]).len(), 1);
+}
+
+#[test]
+fn a_loss_of_unknown_extent_at_the_largest_horizon_resumes_at_it_and_leaves_no_replay_complete() {
+    let Opened {
+        mut writer,
+        mut ports,
+        ..
+    } = open_tiny::<Id>(SEGMENT, 8, 1);
+    writer.put(&[1; SMALL], Id(1), 7);
+    put_at_the_largest_horizon(&mut writer);
+    assert!(ports[0].cursor_from(8).is_ok());
+
+    writer.gap(Cause::Torn { lane: 0 }, Lost::Unknown);
+    put_at_the_largest_horizon(&mut writer);
+
+    assert_eq!(gap_resumes(&mut ports[0]), vec![u64::MAX]);
+    assert_eq!(ports[0].cursor_from(u64::MAX), NO_REPLAY);
+}
+
+#[test]
+fn a_generation_started_at_the_largest_horizon_resumes_at_it_and_leaves_no_replay_complete() {
+    let Opened {
+        mut writer,
+        mut ports,
+        ..
+    } = open_tiny::<Id>(SEGMENT, 8, 1);
+    writer.put(&[1; SMALL], Id(1), 7);
+    put_at_the_largest_horizon(&mut writer);
+
+    writer.gap(Cause::Reconnected, Lost::Unknown);
+    writer.end_sweep(SweepStats::default());
+
+    assert_eq!(gap_resumes(&mut ports[0]), vec![u64::MAX]);
+    assert_eq!(writer.stats().horizon, u64::MAX);
+    assert_eq!(ports[0].cursor_from(u64::MAX), NO_REPLAY);
+}
+
+#[test]
+fn a_segment_evicted_at_the_largest_horizon_leaves_no_replay_complete() {
+    let Opened {
+        mut writer,
+        mut ports,
+        observer,
+    } = open_tiny::<Id>(SEGMENT, 8, 1);
+    writer.put(&[1; SMALL], Id(1), u64::MAX - 2);
+    writer.end_sweep(SweepStats::default());
+    assert!(ports[0].cursor_from(u64::MAX).is_ok());
+
+    while observer.tail() == 0 {
+        put_at_the_largest_horizon(&mut writer);
+    }
+
+    assert_eq!(ports[0].cursor_from(u64::MAX), NO_REPLAY);
+}
+
+#[test]
+fn the_floor_never_moves_back_once_it_reached_the_largest_position() {
+    let Opened {
+        mut writer,
+        observer,
+        ..
+    } = open_tiny::<Id>(SEGMENT, 8, 1);
+    put_at_the_largest_horizon(&mut writer);
+
+    writer.gap(Cause::Reconnected, Lost::Unknown);
+    writer.gap(Cause::Torn { lane: 0 }, Lost::AtMost(3));
+    writer.put(&[1; SMALL], Id(1), 3);
+    writer.end_sweep(SweepStats::default());
+
+    assert_eq!(observer.complete_from(), Some(u64::MAX));
+}
+
+fn gap_resumes(port: &mut Port<Id>) -> Vec<u64> {
+    let mut cursor = port.start();
+    let mut found = Vec::new();
+    loop {
+        match port.read(&mut cursor) {
+            Read::Record(record) => {
+                if let KindRef::Gap { resume, .. } = record.kind() {
+                    found.push(resume);
+                }
+            }
+            Read::Lapped { .. } => {}
+            Read::Idle | Read::Ended(_) => return found,
+        }
+    }
 }
 
 fn framed_room() -> Room {

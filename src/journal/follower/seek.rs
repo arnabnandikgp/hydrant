@@ -20,7 +20,7 @@ impl<M: Plain, T: Transport> Follower<M, T> {
         }
         let next = self.settle(position).ok_or_else(|| self.incomplete())?;
         match self.complete_from() {
-            Some(floor) if position < floor => Err(self.incomplete()),
+            Some(floor) if Incomplete::refuses(floor, position) => Err(self.incomplete()),
             _ => {
                 self.cursor = next;
                 Ok(())

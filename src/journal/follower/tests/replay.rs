@@ -37,6 +37,20 @@ fn seek_answers_incomplete_before_any_event_and_below_the_floor() {
 }
 
 #[test]
+fn a_floor_at_the_largest_position_refuses_every_seek() {
+    let rig = Rig::new();
+    rig.writer.borrow_mut().put(&[1; SMALL], Id(0), u64::MAX);
+    rig.publish();
+
+    assert_eq!(
+        cursor_of(&rig, u64::MAX),
+        Err(Incomplete {
+            complete_from: Some(u64::MAX)
+        })
+    );
+}
+
+#[test]
 fn seek_lands_where_a_port_does_for_every_slot_of_a_capture_with_gaps_and_early_seals() {
     let rig = Rig::new();
     for step in 0..60 {

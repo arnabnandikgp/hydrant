@@ -33,7 +33,7 @@ impl<M: Meta> Writer<M> {
 
     fn evict_oldest(&mut self) {
         let old = self.older.pop_front().expect("a sealed segment");
-        self.raise_complete_from(old.last_horizon + 1);
+        self.raise_complete_from(old.last_horizon.saturating_add(1));
         let layout = &self.journal.layout;
         self.journal
             .control
