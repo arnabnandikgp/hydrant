@@ -1,0 +1,97 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1400 800" width="1400" height="800" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#1c2540"/>
+    </marker>
+    <style>
+      .t { font-size: 34px; font-weight: 700; fill: #1c2540; }
+      .h { font-size: 17px; font-weight: 700; }
+      .b { font-size: 17px; font-weight: 700; fill: #1c2540; }
+      .s { font-size: 14px; fill: #2c3552; }
+      .p { font-size: 14px; font-weight: 600; fill: #2c3552; }
+      .w { stroke: #1c2540; stroke-width: 2.5; fill: none; }
+      .blue { fill: #e8f0fc; stroke: #3b6fc4; stroke-width: 2; }
+      .green { fill: #e3f4dc; stroke: #4a9a3a; stroke-width: 2; }
+      .orange { fill: #fdebd9; stroke: #d9772b; stroke-width: 2; }
+      .gray { fill: #ececec; stroke: #8a8a8a; stroke-width: 2; }
+      .pill { fill: #ededf0; }
+    </style>
+  </defs>
+  <rect width="1400" height="800" fill="#ffffff"/>
+  <text x="700" y="58" text-anchor="middle" class="t">hydrant: event streaming architecture</text>
+
+  <rect x="30" y="120" width="250" height="420" rx="14" fill="#f5f8fe" stroke="#3b6fc4" stroke-width="2" stroke-dasharray="7 5"/>
+  <text x="48" y="152" class="h" fill="#1f3f86">PUBLISHER PROCESS</text>
+  <rect x="60" y="185" width="130" height="62" rx="9" class="blue"/>
+  <text x="125" y="212" text-anchor="middle" class="b">Publisher</text><text x="125" y="232" text-anchor="middle" class="b">thread</text>
+  <rect x="60" y="299" width="130" height="62" rx="9" class="blue"/>
+  <text x="125" y="326" text-anchor="middle" class="b">Publisher</text><text x="125" y="346" text-anchor="middle" class="b">thread</text>
+  <rect x="60" y="413" width="130" height="62" rx="9" class="blue"/>
+  <text x="125" y="440" text-anchor="middle" class="b">Publisher</text><text x="125" y="460" text-anchor="middle" class="b">thread</text>
+  <text x="125" y="512" text-anchor="middle" class="b">...</text>
+  <path class="w" d="M190 216 H235 V330"/>
+  <path class="w" d="M190 444 H235 V330"/>
+  <path class="w" d="M190 330 H298" marker-end="url(#a)"/>
+
+  <rect x="300" y="278" width="170" height="104" rx="10" class="green"/>
+  <text x="385" y="316" text-anchor="middle" class="b">INPUT RING</text>
+  <text x="385" y="340" text-anchor="middle" class="s">shared memory,</text>
+  <text x="385" y="359" text-anchor="middle" class="s">one lane per thread</text>
+
+  <rect x="490" y="120" width="560" height="420" rx="14" fill="#fff8f1" stroke="#d9772b" stroke-width="2" stroke-dasharray="7 5"/>
+  <text x="508" y="152" class="h" fill="#b9501a">HYDRANT DAEMON PROCESS</text>
+  <rect x="520" y="286" width="140" height="88" rx="10" class="orange"/>
+  <text x="590" y="322" text-anchor="middle" class="b">PUMP</text>
+  <text x="590" y="346" text-anchor="middle" class="s">drain, order</text>
+  <path class="w" d="M660 330 H698" marker-end="url(#a)"/>
+  <rect x="700" y="266" width="170" height="128" rx="10" class="green"/>
+  <text x="785" y="304" text-anchor="middle" class="b">JOURNAL</text>
+  <text x="785" y="328" text-anchor="middle" class="s">shared memory,</text>
+  <text x="785" y="347" text-anchor="middle" class="s">bounded event log,</text>
+  <text x="785" y="366" text-anchor="middle" class="s">one writer, replayable</text>
+  <path class="w" d="M870 330 H898" marker-end="url(#a)"/>
+  <rect x="900" y="286" width="135" height="88" rx="10" class="orange"/>
+  <text x="967" y="322" text-anchor="middle" class="b">SHARDS</text>
+  <text x="967" y="346" text-anchor="middle" class="s">filter, frame</text>
+
+  <path class="w" d="M785 266 V190 H1118" marker-end="url(#a)"/>
+  <rect x="1120" y="140" width="250" height="100" rx="10" class="blue"/>
+  <text x="1245" y="176" text-anchor="middle" class="b">LOCAL CONSUMER</text>
+  <text x="1245" y="197" text-anchor="middle" class="b">PROCESS</text>
+  <text x="1245" y="221" text-anchor="middle" class="s">same machine, maps the journal</text>
+
+  <path class="w" d="M1035 330 H1068" marker-end="url(#a)"/>
+  <rect x="1070" y="306" width="118" height="48" rx="9" class="gray"/>
+  <text x="1129" y="335" text-anchor="middle" class="p">HTTP/2 + TCP</text>
+  <path class="w" d="M1188 330 H1208" marker-end="url(#a)"/>
+  <rect x="1210" y="286" width="160" height="88" rx="10" class="blue"/>
+  <text x="1290" y="322" text-anchor="middle" class="b">gRPC CLIENTS</text>
+  <text x="1290" y="346" text-anchor="middle" class="s">anywhere</text>
+
+  <rect x="640" y="580" width="300" height="140" rx="14" fill="#fff8f1" stroke="#d9772b" stroke-width="2" stroke-dasharray="7 5"/>
+  <text x="656" y="608" class="h" fill="#b9501a">RDMA EXPORTER PROCESS</text>
+  <rect x="660" y="620" width="260" height="84" rx="10" class="orange"/>
+  <text x="790" y="650" text-anchor="middle" class="b">EXPORTER</text>
+  <text x="790" y="672" text-anchor="middle" class="s">maps the journal, copies once,</text>
+  <text x="790" y="691" text-anchor="middle" class="s">one thread for every reader</text>
+  <path class="w" d="M920 662 H968" marker-end="url(#a)"/>
+  <rect x="970" y="636" width="140" height="52" rx="9" class="gray"/>
+  <text x="1040" y="659" text-anchor="middle" class="p">RDMA WRITE</text>
+  <text x="1040" y="677" text-anchor="middle" class="s">NIC to NIC</text>
+  <rect x="1150" y="580" width="230" height="140" rx="14" fill="#fafafa" stroke="#8a8a8a" stroke-width="2" stroke-dasharray="7 5"/>
+  <text x="1166" y="608" class="h" fill="#6a6a6a">REMOTE MACHINE</text>
+  <rect x="1170" y="620" width="190" height="84" rx="10" class="blue"/>
+  <text x="1265" y="650" text-anchor="middle" class="b">REMOTE READERS</text>
+  <text x="1265" y="672" text-anchor="middle" class="s">each reads a ring</text>
+  <text x="1265" y="691" text-anchor="middle" class="s">in its own memory</text>
+
+  <path class="w" d="M470 330 H518" marker-end="url(#a)"/>
+  <path class="w" d="M785 394 V578" marker-end="url(#a)"/>
+  <path class="w" d="M1110 662 H1168" marker-end="url(#a)"/>
+  <line x1="30" y1="748" x2="1370" y2="748" stroke="#d8d8de" stroke-width="1.5"/>
+  <rect x="30" y="764" width="34" height="20" rx="5" class="green"/><text x="74" y="780" class="s">shared memory</text>
+  <rect x="200" y="764" width="34" height="20" rx="5" class="orange"/><text x="244" y="780" class="s">hydrant threads</text>
+  <rect x="375" y="764" width="34" height="20" rx="5" class="gray"/><text x="419" y="780" class="s">network</text>
+  <rect x="505" y="764" width="34" height="20" rx="5" class="blue"/><text x="549" y="780" class="s">your code</text>
+  <text x="1370" y="780" text-anchor="end" class="b">One publish, one journal append, many independent readers</text>
+</svg>

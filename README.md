@@ -2,11 +2,7 @@
 
 hydrant is a Rust library for streaming events from one process to many readers through shared memory.
 
-A publisher writes each event once into a ring and never waits for a reader. A second process reads the ring into an in-memory journal and serves it to readers, over the network or to other processes on the same machine.
-
-```
-publisher threads -> ring (shared memory) -> pump -> journal -> readers
-```
+![hydrant architecture: publisher threads write into a shared-memory ring, the daemon pumps it into a journal, and readers follow the journal through shared memory, gRPC or RDMA](docs/architecture.svg)
 
 ## Against the Solana geyser plugin
 
