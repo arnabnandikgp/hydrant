@@ -1,7 +1,7 @@
 use {
     super::{
         door::{Door, Inside, Limits, MOST_GREETINGS, MOST_SLOT_READERS, Sharing},
-        reaper::Reaper,
+        reaper::{Linger, Reaper},
         seats::SWITCH_WITHIN,
         serving::{Parted, Serving},
     },
@@ -25,10 +25,20 @@ pub struct Binding<M: Plain> {
     share: PathBuf,
     secret: Option<Secret>,
     limits: Limits,
+    linger: Linger,
     meta: PhantomData<fn() -> M>,
 }
 
 impl<M: Plain> Binding<M> {
+    /// Makes the exporter keep a closed reader's queue pair, and so its pinned staging, for `linger` before it destroys it.
+    #[cfg(test)]
+    pub(super) fn lingering(self, linger: Duration) -> Self {
+        Self {
+            linger: Linger(linger),
+            ..self
+        }
+    }
+
     pub fn secret(self, secret: &Secret) -> Self {
         Self {
             secret: Some(secret.clone()),
@@ -71,6 +81,7 @@ impl<M: Plain> Binding<M> {
             share: self.share,
             secret: self.secret,
             limits: self.limits,
+            linger: self.linger,
             stop: Stop::default(),
             counters: Counters::default(),
             meta: PhantomData,
@@ -83,6 +94,7 @@ pub struct Exporter<M: Plain> {
     share: PathBuf,
     secret: Option<Secret>,
     limits: Limits,
+    linger: Linger,
     stop: Stop,
     counters: Counters,
     meta: PhantomData<fn() -> M>,
@@ -98,6 +110,7 @@ impl<M: Plain> Exporter<M> {
                 slot_readers: MOST_SLOT_READERS,
                 switch_within: SWITCH_WITHIN,
             },
+            linger: Linger::default(),
             meta: PhantomData,
         }
     }
@@ -124,7 +137,7 @@ impl<M: Plain> Exporter<M> {
         let (arrive, arrivals) = mpsc::channel();
         let (gone, heard) = mpsc::channel();
         let (closing, closings) = mpsc::channel();
-        let reaper = Reaper::new(closings, gone.clone());
+        let reaper = Reaper::new(closings, gone.clone(), self.linger);
         let sharing = Sharing::new();
         let ended = Stop::default();
         let door = Door::<M>::new(

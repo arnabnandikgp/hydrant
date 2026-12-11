@@ -4,7 +4,7 @@ use {
         handshake::{Challenge, Endpoint, Hello, Offer, Proof, Refusal, Start},
         port::Port,
         proof,
-        remote::{Moving, Remote, Unstarted},
+        remote::{Moving, Remote, SETTLE_WITHIN, Unstarted},
         seats::Token,
         test_address,
     },
@@ -34,6 +34,8 @@ const CUT_SLACK: Duration = Duration::from_secs(1);
 const NEVER_CUT: Duration = Duration::from_secs(600);
 const PATIENCE: Duration = Duration::from_secs(20);
 const SETTLE: Duration = Duration::from_millis(1);
+const LINGER: Duration = Duration::from_millis(150);
+const NO_LINGER: Duration = Duration::ZERO;
 const MTU: u32 = 3;
 const SECRET_BYTE: u8 = 0x5a;
 
@@ -62,13 +64,24 @@ struct Served {
 
 impl Served {
     fn on_one_seat(name: &str, secret: Option<&Secret>, replaced_within: Duration) -> Self {
+        Self::lingering(name, secret, replaced_within, NO_LINGER)
+    }
+
+    /// As `on_one_seat`, over an exporter that keeps a closed reader's queue pair for `linger` before it destroys it.
+    fn lingering(
+        name: &str,
+        secret: Option<&Secret>,
+        replaced_within: Duration,
+        linger: Duration,
+    ) -> Self {
         let dir = std::env::temp_dir().join(format!("rdma-hydrant-{name}-{}", process::id()));
         let _ = fs::remove_dir_all(&dir);
         let config = JournalConfig::sized_for(LARGEST_UPDATE, 1);
         let Opened { writer, .. } = open::<Id>(config.shared_at(&dir, SCHEMA).unwrap()).unwrap();
         let binding = Exporter::<Id>::binding(&dir)
             .slot_readers(ONE_SEAT)
-            .replaced_within(replaced_within);
+            .replaced_within(replaced_within)
+            .lingering(linger);
         let binding = match secret {
             Some(secret) => binding.secret(secret),
             None => binding,
@@ -294,6 +307,30 @@ fn a_replayed_hello_carrying_a_seated_readers_token_is_refused_and_the_reader_st
     assert!(read_at_first && unaffected && reads_from_the_slot);
     assert!(sought.is_ok(), "{sought:?}");
     for seats in [settled, after_replay, left] {
+        assert_eq!(seating(&seats), (1, 0, 1, 0));
+    }
+}
+
+#[test]
+#[ignore = "needs an RDMA device"]
+fn a_reader_that_seeks_twice_without_a_pause_waits_out_the_queue_pair_its_first_seek_left() {
+    let mut served = Served::lingering("twice", None, NEVER_CUT, LINGER);
+    let mut reader = served.start(None).unwrap();
+    let read_at_first = reads_to(&mut reader, served.written);
+    let settled = served.seats_when(|seats| seats.stagings == 1);
+
+    let first = reader.seek_to(FIRST);
+    let began = Instant::now();
+    let second = reader.seek_to(FIRST);
+    let waited = began.elapsed();
+    let last = served.write(WRITTEN_LATER);
+    let reads_on = reads_to(&mut reader, last);
+    let left = served.seats_when(|seats| seats.stagings == 1 && seats.replacing == 0);
+
+    assert!(first.is_ok() && second.is_ok(), "{first:?} {second:?}");
+    assert!(waited >= LINGER / 2 && waited < SETTLE_WITHIN, "{waited:?}");
+    assert!(read_at_first && reads_on);
+    for seats in [settled, left] {
         assert_eq!(seating(&seats), (1, 0, 1, 0));
     }
 }
