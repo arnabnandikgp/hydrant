@@ -74,7 +74,7 @@ Serve the bundled capture and read it. This works on any platform:
 
 ```
 cargo run --release -p solana-hydrant -- --capture solana-hydrant/tests/fixtures/capture-small.bin --pace max --wait-for 1
-cargo run --release -p solana-hydrant --example grpc
+cargo run --release -p solana-hydrant --example solana-grpc
 ```
 
 Serve live updates on Linux. `publish` stands in for a validator:
@@ -82,8 +82,8 @@ Serve live updates on Linux. `publish` stands in for a validator:
 ```
 cargo run --release -p solana-hydrant --example publish -- /tmp/events
 cargo run --release -p solana-hydrant -- --events-dir /tmp/events --listen 127.0.0.1:10000 --share-dir /tmp/share
-cargo run --release -p solana-hydrant --example grpc               # gRPC client
-cargo run --release -p solana-hydrant --example ring -- /tmp/share # same-machine reader
+cargo run --release -p solana-hydrant --example solana-grpc               # gRPC client
+cargo run --release -p solana-hydrant --example solana-ring -- /tmp/share # same-machine reader
 ```
 
 ## With a validator

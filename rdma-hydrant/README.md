@@ -69,8 +69,8 @@ Both examples take `--secret-file PATH` on the exporting and the receiving comma
 [`solana-hydrant/examples/rdma.rs`](../solana-hydrant/examples/rdma.rs) exports the journal of a running `solana-hydrant` daemon and prints its accounts on another machine:
 
 ```
-cargo run --release -p solana-hydrant --example rdma -- export /tmp/share 192.168.1.5:9100
-cargo run --release -p solana-hydrant --example rdma -- receive 192.168.1.5:9100 [SLOT]
+cargo run --release -p solana-hydrant --example solana-rdma -- export /tmp/share 192.168.1.5:9100
+cargo run --release -p solana-hydrant --example solana-rdma -- receive 192.168.1.5:9100 [SLOT]
 ```
 
 ## How it works

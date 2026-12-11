@@ -10,14 +10,14 @@ Live ring (Linux). Start the publisher first. It creates the stream.
 EV=/tmp/hydrant-events    # must not exist or be empty
 cargo run --release -p solana-hydrant --example publish -- $EV
 cargo run --release -p solana-hydrant --bin solana-hydrant -- --events-dir $EV --listen 127.0.0.1:10000 --metrics 127.0.0.1:9100
-cargo run --release -p solana-hydrant --example grpc
+cargo run --release -p solana-hydrant --example solana-grpc
 ```
 
 From a capture (any platform):
 
 ```
 cargo run --release -p solana-hydrant --bin solana-hydrant -- --capture solana-hydrant/tests/fixtures/capture-small.bin --pace max --wait-for 1
-cargo run --release -p solana-hydrant --example grpc
+cargo run --release -p solana-hydrant --example solana-grpc
 ```
 
 ## Load tools

@@ -10,6 +10,7 @@ readme = "README.md"
 keywords = ["solana", "grpc", "geyser", "accounts", "daemon"]
 categories = ["network-programming", "command-line-utilities"]
 publish = false
+autoexamples = false
 
 [dependencies]
 agave-event-system = "=0.3.1"
@@ -70,8 +71,17 @@ required-features = ["server"]
 name = "publish"
 
 [[example]]
-name = "grpc"
+name = "solana-grpc"
+path = "examples/grpc.rs"
 required-features = ["server"]
+
+[[example]]
+name = "solana-rdma"
+path = "examples/rdma.rs"
+
+[[example]]
+name = "solana-ring"
+path = "examples/ring.rs"
 
 [[bench]]
 name = "append_readers"
