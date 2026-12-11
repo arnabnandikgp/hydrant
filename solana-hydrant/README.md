@@ -39,7 +39,7 @@ Light load: 940 updates a second, 2.2 KB on average.
 | | Median latency | |
 |---|---|---|
 | shared ring | 2.6x faster | for the few readers on the validator's machine |
-| gRPC | level at 2 clients, 1.3x to 1.5x faster at 16, 1.9x at 1,000 | |
+| gRPC | level at 2 clients, 1.3x to 1.5x faster at 16, 1.9x at 1,000 (first client; see below) | |
 | RDMA | 1.5x faster with one reader against the plugin's two clients, 1.3x at 16, 1.6x at 1,000 | one thread serves every reader |
 
 Publishing costs the validator 216 ns per update with one client. The plugin costs it 826 ns with one client and 528 ns with 16. hydrant serves clients outside the validator; the plugin serves them inside it.
