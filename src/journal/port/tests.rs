@@ -3,6 +3,7 @@ use {
     crate::journal::record::Record,
     crate::journal::{Ended, KindRef, Opened, Room, SweepStats, Writer, open_tiny},
     std::{
+        sync::atomic::Ordering::Release,
         thread,
         time::{Duration, Instant},
     },
@@ -412,4 +413,25 @@ fn a_cursor_asked_for_while_the_head_ends_a_segment_that_was_sealed_early_counts
         assert_eq!(port.cursor_from(position).unwrap().position(), slots);
     }
     writer.discard(draft);
+}
+
+#[test]
+fn a_tail_loaded_past_the_head_is_a_head_loaded_too_early_and_both_are_loaded_again() {
+    let Opened {
+        mut writer,
+        mut ports,
+        observer,
+    } = open_tiny::<Id>(SEGMENT, LIVE + PIN_SLOTS, 1);
+    let mut port = ports.remove(0);
+    let slots = 1u64 << port.journal.layout.shift;
+    put(&mut writer, 0, SMALL);
+    writer.end_sweep(SweepStats::default());
+    let tail = &observer.journal.control.tail;
+
+    tail.store(slots, Release);
+    assert_eq!(port.first_reaching(0), None);
+    tail.store(1, Release);
+    assert_eq!(port.first_reaching(0), Some(1));
+    tail.store(0, Release);
+    assert_eq!(port.first_reaching(0), Some(0));
 }

@@ -41,8 +41,9 @@ impl<M> Observer<M> {
         self.pump().retained as usize
     }
 
+    /// The head is loaded before the tail, so an eviction between the two leaves a tail above it: nothing the head covers is retained then.
     pub fn retained_records(&self) -> u64 {
-        self.head() - self.tail()
+        self.head().saturating_sub(self.tail())
     }
 
     pub fn pump(&self) -> PumpStats {

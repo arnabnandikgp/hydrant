@@ -1196,6 +1196,90 @@ fn a_generation_started_before_any_event_leaves_the_floor_to_its_first_event() {
     assert_eq!(observer.complete_from(), Some(6));
 }
 
+fn slots_of(observer: &Observer<Id>) -> u64 {
+    1 << observer.journal.layout.shift
+}
+
+#[test]
+fn the_head_is_stored_before_the_tail_passes_it_when_a_segment_with_unpublished_records_is_evicted()
+{
+    let Opened {
+        mut writer,
+        observer,
+        ..
+    } = open_tiny::<Id>(SEGMENT, 1 + PIN_SLOTS, 1);
+    let slots = slots_of(&observer);
+
+    put_filled(&mut writer, 1, BIG);
+    assert_eq!((observer.head(), observer.tail()), (0, 0));
+    put_filled(&mut writer, 2, BIG);
+
+    assert_eq!(observer.tail(), slots, "the first segment was evicted");
+    assert_eq!(observer.head(), slots);
+    assert_eq!(observer.retained_records(), 0);
+    writer.end_sweep(SweepStats::default());
+    assert_eq!(observer.head(), slots + 1);
+}
+
+#[test]
+fn the_head_is_stored_at_the_tail_when_a_segment_sealed_early_is_evicted_with_every_record_published()
+ {
+    let Opened {
+        mut writer,
+        observer,
+        ..
+    } = open_tiny::<Id>(SEGMENT, 1 + PIN_SLOTS, 1);
+    let slots = slots_of(&observer);
+    put_filled(&mut writer, 1, BIG);
+    writer.end_sweep(SweepStats::default());
+    assert_eq!(observer.head(), 1);
+
+    let draft = writer.draft(Room {
+        prefix: 0,
+        data: BIG,
+        suffix: 0,
+    });
+
+    assert_eq!(
+        observer.tail(),
+        slots,
+        "the segment sealed early was evicted"
+    );
+    assert_eq!(observer.head(), slots);
+    assert_eq!(observer.retained_records(), 0);
+    writer.discard(draft);
+}
+
+#[test]
+fn a_head_stored_for_an_eviction_covers_every_record_of_the_segments_that_stay() {
+    let Opened {
+        mut writer,
+        mut ports,
+        observer,
+    } = open_tiny::<Id>(SEGMENT, 2 + PIN_SLOTS, 1);
+    let slots = slots_of(&observer);
+
+    put_filled(&mut writer, 1, BIG);
+    put_filled(&mut writer, 2, BIG);
+    assert_eq!((observer.head(), observer.tail()), (0, 0));
+    put_filled(&mut writer, 3, BIG);
+
+    assert_eq!(observer.tail(), slots, "the first segment was evicted");
+    assert_eq!(observer.head(), slots + 1);
+    let mut cursor = ports[0].cursor_from(0).map(|cursor| cursor.position());
+    assert_eq!(
+        cursor,
+        Err(Incomplete {
+            complete_from: Some(2)
+        })
+    );
+    cursor = ports[0].cursor_from(2).map(|cursor| cursor.position());
+    assert_eq!(cursor, Ok(slots));
+    writer.end_sweep(SweepStats::default());
+    assert_eq!(observer.head(), 2 * slots + 1);
+    assert_eq!(payloads(&mut ports[0]).len(), 2);
+}
+
 fn gap_resumes(port: &mut Port<Id>) -> Vec<u64> {
     let mut cursor = port.start();
     let mut found = Vec::new();

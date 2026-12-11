@@ -3,7 +3,7 @@ mod place;
 
 use {
     super::{
-        CLOSED, ConfigError, INLINE_RESERVATION_MAX, Journal,
+        CLOSED, ConfigError, INLINE_RESERVATION_MAX, Journal, SEQ_MASK,
         draft::{Draft, FrameMut, Home, LARGEST_ROOM, Marks, Room, Sealed},
         header::Control,
         large::{LargeBuf, LargePool},
@@ -21,7 +21,7 @@ use {
             Arc,
             atomic::{
                 self,
-                Ordering::{Release, SeqCst},
+                Ordering::{Relaxed, Release, SeqCst},
             },
         },
     },
@@ -542,10 +542,19 @@ impl<M: Meta> Writer<M> {
         }
     }
 
+    // between the seal of one segment and the opening of the next the newest segment is the last sealed one
     fn next_seq(&self) -> u64 {
-        self.open.as_ref().map_or(0, |open| {
-            (open.number << self.journal.layout.shift) | u64::from(open.records)
+        let newest = self.open.as_ref().or(self.older.back());
+        newest.map_or(0, |newest| {
+            (newest.number << self.journal.layout.shift) | u64::from(newest.records)
         })
+    }
+
+    // a reader that loads a tail above the head it loaded takes the head for one loaded before the eviction and loads both again, so the head is never left below the tail: it is stored first, at the tail itself when the newest segment is the one evicted
+    fn publish_through(&mut self, tail: u64) {
+        if self.control.head.load(Relaxed) & SEQ_MASK < tail {
+            self.store_head(self.next_seq().max(tail));
+        }
     }
 
     #[inline(never)]
