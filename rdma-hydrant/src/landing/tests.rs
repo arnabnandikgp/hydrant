@@ -63,6 +63,7 @@ const DUE_TOGETHER: usize = 2;
 const LONE_BURST: u64 = 2;
 const LONGEST_WRITE: usize = 5 * LINE;
 const CHOKED_LANE: usize = 0;
+const FILLING: u64 = 5;
 
 fn small() -> Shape {
     let largest_frame = frame_bytes(event_body::<u64>(SMALL_PAYLOAD));
@@ -841,6 +842,41 @@ fn a_large_event_torn_at_any_chunk_is_stepped_over_by_readers_before_inside_and_
             .any(|post| post.sent == Sent::Line(Some(Kind::Skip)));
         assert_eq!(resent, torn_at > 0, "{torn_at}");
     }
+}
+
+fn written_to(rig: &Rig, lane: usize) -> u64 {
+    rig.posts(lane).iter().map(|post| post.len as u64).sum()
+}
+
+#[test]
+fn a_reader_that_claims_a_frame_without_a_tail_consumed_is_cut_when_the_frame_is_taken_back() {
+    let whole = CHUNKS * CHUNK;
+    let frame = frame_bytes(event_body::<u64>(whole));
+    let shape = Shape::new(4 * frame.next_power_of_two(), frame).unwrap();
+    let mut rig: Rig = Rig::new(shape, Landing::Whole, 1);
+    for meta in 0..FILLING {
+        rig.push(Item::event(meta, whole));
+    }
+    rig.push(Item::Torn {
+        meta: FILLING,
+        len: whole,
+        whole_until: 2 * CHUNK,
+    });
+    while rig.pulls() <= FILLING as usize {
+        rig.turn();
+    }
+    let claimed = written_to(&rig, 0);
+    assert!(claimed > FILLING * frame as u64 + LINE as u64);
+    assert!(claimed > shape.capacity() as u64 / 2);
+
+    rig.scribble_consumed(0, claimed);
+    rig.turn();
+    rig.choke(0);
+    rig.turn();
+    rig.turn();
+
+    assert!(rig.closed(0));
+    assert_eq!(rig.tally().dropped, 1);
 }
 
 #[test]

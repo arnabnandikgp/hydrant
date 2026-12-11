@@ -326,8 +326,8 @@ impl<M: Plain, S: Source<M>, W: Wire> Fanout<M, S, W> {
                 continue;
             };
             match cursor.resend_head(&mut self.wire, at, line, capacity) {
-                Ok(()) => self.visits.wake(slot),
-                Err(_) => self.cut(slot),
+                Ok(Observed::Kept) => self.visits.wake(slot),
+                Ok(Observed::Impossible) | Err(_) => self.cut(slot),
             }
         }
     }
