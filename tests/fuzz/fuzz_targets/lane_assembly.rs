@@ -24,7 +24,7 @@ const MAX_GARBAGE: usize = 64;
 
 thread_local! {
     static WRITER: RefCell<Writer<ToyMeta>> = RefCell::new(
-        open(JournalConfig { budget: JOURNAL_BUDGET, ports: 1, ..JournalConfig::default() })
+        open(JournalConfig::default().with_budget(JOURNAL_BUDGET).with_ports(1))
             .expect("a journal of the production geometry")
             .writer,
     );

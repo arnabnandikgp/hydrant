@@ -319,7 +319,7 @@ impl From<AttachError> for Refusal {
         match error {
             AttachError::NotServing => Self::NotServing,
             AttachError::Mismatch(why) => Self::Mismatch(why),
-            AttachError::Io(_) => Self::Failed,
+            _ => Self::Failed,
         }
     }
 }

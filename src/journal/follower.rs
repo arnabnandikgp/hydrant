@@ -80,6 +80,7 @@ plain!(u8, u16, u32, u64, i8, i16, i32, i64);
 unsafe impl<P: Plain, const N: usize> Plain for [P; N] {}
 
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum AttachError {
     NotServing,
     Mismatch(Why),

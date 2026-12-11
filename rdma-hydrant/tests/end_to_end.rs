@@ -721,10 +721,7 @@ fn daemon() {
         HUGE => (HUGE_BUDGET, HUGE_LARGEST_UPDATE),
         _ => (STALL_BUDGET, STALL_LARGEST_UPDATE),
     };
-    let config = JournalConfig {
-        budget,
-        ..JournalConfig::sized_for(largest_update, OPEN_DRAFTS)
-    };
+    let config = JournalConfig::sized_for(largest_update, OPEN_DRAFTS).with_budget(budget);
     let Opened { mut writer, .. } = open::<Id>(config.shared_at(dir, SCHEMA).unwrap()).unwrap();
     let mut stdin = std::io::stdin();
     stdin.read_exact(&mut [0; GO.len()]).unwrap();

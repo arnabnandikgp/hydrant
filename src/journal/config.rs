@@ -4,6 +4,7 @@ use {
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct JournalConfig {
     pub budget: usize,
     pub ports: usize,
