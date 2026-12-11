@@ -1,8 +1,9 @@
 use {
     super::{
-        door::{Arrival, Begin, Newcomer, Seat, Sharing, Ticket},
+        door::{Arrival, Begin, Newcomer, Sharing, Ticket},
         push::{Lane, Push},
         reaper::Closing,
+        seats::Seat,
     },
     crate::{
         Counters, Pace, Snapshot, Stop,

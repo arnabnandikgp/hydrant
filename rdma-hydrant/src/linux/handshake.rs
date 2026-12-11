@@ -2,6 +2,7 @@ use {
     super::{
         ffi,
         proof::{NONCE, Nonce, Pact, Role, TAG},
+        seats::Token,
     },
     crate::{
         ConnectError, Secret,
@@ -14,7 +15,7 @@ use {
 pub(super) const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(5);
 
 const MAGIC: [u8; 8] = *b"HYDRRDMA";
-const VERSION: u32 = 10;
+const VERSION: u32 = 11;
 const HALF: usize = size_of::<u32>();
 const WORD: usize = size_of::<u64>();
 const GID: usize = size_of::<Ipv6Addr>();
@@ -26,6 +27,7 @@ const SHAPE: usize = 2 * WORD;
 const KEY: usize = WORD;
 const LANDING: usize = 2 * WORD + 2 * HALF;
 const PROOF: usize = HALF + NONCE;
+const TOKEN: usize = size_of::<Token>();
 const FROM_HEAD: u32 = 0;
 const FROM_SLOT: u32 = 1;
 const NO_SLOT: u64 = 0;
@@ -40,6 +42,7 @@ const BUSY: u32 = 7;
 const PLAIN: u32 = 0;
 const PROVEN: u32 = 1;
 const NO_NONCE: Nonce = [0; NONCE];
+const NO_TOKEN: Token = [0; TOKEN];
 const NO_PAD: u64 = 0;
 const NO_DETAIL: u64 = 0;
 const NO_FLOOR: u64 = 0;
@@ -73,6 +76,8 @@ pub(super) struct Hello {
     pub(super) schema: u64,
     pub(super) endpoint: Endpoint,
     pub(super) start: Start,
+    /// The token of the seat this caller already holds, when it is moving to another slot.
+    pub(super) replacing: Option<Token>,
     pub(super) nonce: Option<Nonce>,
 }
 
@@ -91,6 +96,8 @@ pub(super) enum Offer {
         endpoint: Endpoint,
         shape: Shape,
         key: Key,
+        /// What the reader shows to move to another slot on the seat it was given, when it was given one.
+        token: Option<Token>,
     },
     Refused(Refusal),
 }
@@ -104,7 +111,7 @@ pub(super) struct Landing {
 }
 
 impl Hello {
-    pub(super) const FRAME: usize = PREAMBLE + WORD + ENDPOINT + START + PROOF;
+    pub(super) const FRAME: usize = PREAMBLE + WORD + ENDPOINT + START + TOKEN + PROOF;
 
     pub(super) fn frame(&self) -> Vec<u8> {
         let mut frame = Frame::new();
@@ -116,6 +123,7 @@ impl Hello {
         };
         frame.word(kind);
         frame.wide(slot);
+        frame.token(&self.replacing);
         let (proof, nonce) = match &self.nonce {
             None => (PLAIN, &NO_NONCE),
             Some(nonce) => (PROVEN, nonce),
@@ -131,13 +139,14 @@ impl Hello {
             schema: fields.wide()?,
             endpoint: fields.endpoint()?,
             start: fields.start()?,
+            replacing: fields.token()?,
             nonce: fields.proof()?,
         })
     }
 }
 
 impl Offer {
-    const HEAD: usize = PREAMBLE + VERDICT + ENDPOINT + SHAPE + KEY;
+    const HEAD: usize = PREAMBLE + VERDICT + ENDPOINT + SHAPE + KEY + TOKEN;
     pub(super) const FRAME: usize = Self::HEAD + NONCE + TAG;
 
     pub(super) fn frame(&self, pact: Option<&mut Pact>) -> Vec<u8> {
@@ -178,6 +187,7 @@ impl Offer {
                 endpoint,
                 shape,
                 key,
+                token,
             } => {
                 frame.word(ADMITTED);
                 frame.wide(NO_DETAIL);
@@ -185,6 +195,7 @@ impl Offer {
                 frame.wide(shape.capacity() as u64);
                 frame.wide(shape.largest_frame() as u64);
                 frame.wide(key.bits() ^ pad);
+                frame.token(token);
             }
             Self::Refused(refusal) => {
                 let (verdict, detail) = refusal.code();
@@ -204,6 +215,7 @@ impl Offer {
                 endpoint: fields.endpoint()?,
                 shape: fields.shape()?,
                 key: fields.key(pad)?,
+                token: fields.token()?,
             }),
             refused => Refusal::of(refused, detail).map(Self::Refused),
         }
@@ -401,6 +413,11 @@ impl Frame {
     fn wide(&mut self, value: u64) {
         self.0.extend_from_slice(&value.to_le_bytes());
     }
+
+    fn token(&mut self, token: &Option<Token>) {
+        self.0
+            .extend_from_slice(token.as_ref().unwrap_or(&NO_TOKEN));
+    }
 }
 
 struct Fields<'f>(&'f [u8]);
@@ -455,6 +472,10 @@ impl<'f> Fields<'f> {
         Key::from_bits(self.wide()? ^ pad).ok_or_else(|| malformed("an unmarked key"))
     }
 
+    fn token(&mut self) -> io::Result<Option<Token>> {
+        Ok(Some(self.take::<TOKEN>()?).filter(|token| *token != NO_TOKEN))
+    }
+
     fn proof(&mut self) -> io::Result<Option<Nonce>> {
         match (self.word()?, self.take::<NONCE>()?) {
             (PLAIN, NO_NONCE) => Ok(None),
@@ -504,6 +525,7 @@ mod tests {
     const SECRET_BYTE: u8 = 0x5a;
     const WRONG_BYTE: u8 = 0xa5;
     const FLIPPED_BIT: u8 = 1;
+    const SEAT_TOKEN: Token = [0x3c; TOKEN];
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum Message {
@@ -546,7 +568,8 @@ mod tests {
         let said = Hello {
             schema: SLOT,
             endpoint: endpoint(),
-            start: Start::Head,
+            start: Start::Slot(SLOT),
+            replacing: Some(SEAT_TOKEN),
             nonce,
         }
         .frame();
@@ -601,6 +624,7 @@ mod tests {
             endpoint: endpoint(),
             shape: shape(),
             key,
+            token: Some(SEAT_TOKEN),
         }
     }
 
@@ -639,7 +663,7 @@ mod tests {
 
     fn offer_with_capacity(capacity: u64) -> io::Result<Offer> {
         let mut wire = admitting(Key::random()).frame(None);
-        let capacity_at = Offer::HEAD - KEY - SHAPE;
+        let capacity_at = Offer::HEAD - TOKEN - KEY - SHAPE;
         wire[capacity_at..][..WORD].copy_from_slice(&capacity.to_le_bytes());
         Offer::read(wire.as_slice().try_into().unwrap(), None)
     }
@@ -649,6 +673,7 @@ mod tests {
             schema: SLOT,
             endpoint,
             start,
+            replacing: None,
             nonce: None,
         }
         .frame()
@@ -697,6 +722,7 @@ mod tests {
             shape: got,
             endpoint,
             key: got_key,
+            token,
         } = offer_round_trip(&admitting(key)).unwrap()
         else {
             panic!("an admission");
@@ -704,6 +730,31 @@ mod tests {
         assert_eq!(got, shape());
         assert_eq!(endpoint.mtu, MTU);
         assert_eq!(got_key, key);
+        assert_eq!(token, Some(SEAT_TOKEN));
+    }
+
+    #[test]
+    fn a_hello_and_an_offer_carry_a_seat_token_or_none() {
+        let replacing = |replacing| {
+            let hello = Hello {
+                replacing,
+                ..hello_decoded(&hello_wire(endpoint(), Start::Slot(SLOT))).unwrap()
+            };
+            hello_decoded(&hello.frame()).unwrap().replacing
+        };
+        let unseated = Offer::Admitted {
+            endpoint: endpoint(),
+            shape: shape(),
+            key: Key::random(),
+            token: None,
+        };
+
+        assert_eq!(replacing(Some(SEAT_TOKEN)), Some(SEAT_TOKEN));
+        assert_eq!(replacing(None), None);
+        assert!(matches!(
+            offer_round_trip(&unseated).unwrap(),
+            Offer::Admitted { token: None, .. }
+        ));
     }
 
     #[test]
@@ -852,6 +903,7 @@ mod tests {
             schema: SLOT,
             endpoint: endpoint(),
             start: Start::Head,
+            replacing: None,
             nonce: proof::claim(Some(&shared)).unwrap(),
         }
         .frame();
@@ -866,7 +918,7 @@ mod tests {
 
         let wire = admitting(key).frame(pact.as_mut());
 
-        let key_at = Offer::HEAD - KEY;
+        let key_at = Offer::HEAD - TOKEN - KEY;
         assert_ne!(wire[key_at..][..KEY], key.bits().to_le_bytes());
     }
 }
