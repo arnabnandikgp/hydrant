@@ -186,26 +186,33 @@ impl<M: Meta> Writer<M> {
         }
     }
 
+    /// Panics when a shared journal has no slot free for a room above the inline reservation, which `try_draft` answers with `None`.
     #[inline]
     pub fn draft(&mut self, room: Room) -> Draft {
+        self.try_draft(room).expect("a free slot")
+    }
+
+    /// `None` when the room is above the inline reservation and every slot of its octave in a shared journal's large area lies under a draft still open or a buffer still read.
+    #[inline]
+    pub fn try_draft(&mut self, room: Room) -> Option<Draft> {
         let bound = room.total();
         assert!(
             bound <= LARGEST_ROOM,
             "a draft's room is larger than a record can name"
         );
         let home = if bound > INLINE_RESERVATION_MAX {
-            Home::Large(self.draft_large(bound))
+            Home::Large(self.draft_large(bound)?)
         } else {
             self.reserve(bound)
         };
-        Draft {
+        Some(Draft {
             journal: self.id,
             home,
             prefix_room: room.prefix as u32,
             bound: bound as u32,
             filled: 0,
             marks: Marks::default(),
-        }
+        })
     }
 
     /// Whether a draft of this room can always be taken: a shared journal has no place for an update above the largest it was opened for, and `draft` panics on one.
@@ -221,12 +228,18 @@ impl<M: Meta> Writer<M> {
         }
     }
 
-    fn draft_large(&mut self, bound: usize) -> LargeBuf {
+    // a spare of another class may lie in the last slot of the octave, so spares are released before the room is refused
+    fn draft_large(&mut self, bound: usize) -> Option<LargeBuf> {
         self.large.collect();
         if !self.large.has_spare(bound) {
             self.make_room(LargePool::class_of(bound));
         }
-        self.large.take(bound)
+        while !self.large.has_place(bound) {
+            if !self.large.release_largest() {
+                return None;
+            }
+        }
+        Some(self.large.take(bound))
     }
 
     #[inline]

@@ -67,6 +67,15 @@ impl<E: Assembled> InFlight<E> {
     }
 }
 
+/// Whether a cell of an update of several holds as much data as a publisher gives the chunk at its index: every chunk before the last is full and the last is not empty.
+/// An update whose chunks hold less would take a draft of the room its count claims and fill none of it.
+fn is_cut_as_published<E: Assembled>(cell: &Cell<'_, E>) -> bool {
+    match cell.index() + 1 < cell.count() {
+        true => cell.data().len() == E::CHUNK_CAPACITY,
+        false => !cell.data().is_empty(),
+    }
+}
+
 impl<E: Assembled> Assembly<E> {
     pub(super) fn abort(&mut self, writer: &mut Writer<E::Meta>) -> Aborted {
         match mem::replace(self, Self::Idle) {
@@ -104,9 +113,12 @@ impl<E: Assembled> Assembly<E> {
         let expected = Expected::following(head);
         let data = match expected {
             None => head.data().len(),
+            Some(_) if !is_cut_as_published(head) => return self.discard(head),
             Some(_) => head.count() as usize * E::CHUNK_CAPACITY,
         };
-        let mut draft = writer.draft(E::room(data));
+        let Some(mut draft) = writer.try_draft(E::room(data)) else {
+            return self.discard(head);
+        };
         writer.write(&mut draft, head.data());
         let Some(expected) = expected else {
             return Ok(Progress::Complete(*head.header(), draft));
@@ -146,7 +158,7 @@ impl<E: Assembled> Assembly<E> {
         cell: &Cell<'_, E>,
         writer: &mut Writer<E::Meta>,
     ) -> Result<Progress<E>, Torn> {
-        if !in_flight.admits(cell) {
+        if !in_flight.admits(cell) || !is_cut_as_published(cell) {
             writer.discard(in_flight.draft);
             return self.discard(cell);
         }

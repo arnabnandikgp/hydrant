@@ -4,6 +4,7 @@ use {
         journal::{
             Cursor, DRAFT_SLACK, Incomplete, KindRef, Observer, Opened, PIN_SLOTS, Port, Read,
             Watched, area::Octaves, large::Returns, open_tiny, open_tiny_slotted,
+            open_tiny_with_slots,
         },
         pump::{INLINE_DRAFTS, Polled, Pump, Source},
         shutdown::ShutdownSignal,
@@ -798,6 +799,71 @@ fn a_draft_beyond_the_largest_update_the_journal_was_opened_for_is_refused() {
         data: 64 << 20,
         suffix: 0,
     });
+}
+
+const TWO_SLOTS: usize = 2;
+const SLOT_BOUND: usize = 64 << 10;
+const SLOT_CLASS: usize = 40 << 10;
+const OTHER_CLASS: usize = 60 << 10;
+
+fn two_slotted() -> Opened<Id> {
+    open_tiny_with_slots::<Id>(LARGE_SEGMENT, LARGE_POOL, SLOT_BOUND, TWO_SLOTS)
+}
+
+fn large_room(data: usize) -> Room {
+    Room {
+        prefix: 0,
+        data,
+        suffix: 0,
+    }
+}
+
+#[test]
+fn a_large_draft_is_refused_while_every_slot_of_its_octave_is_under_an_open_draft() {
+    let Opened { mut writer, .. } = two_slotted();
+    let mut open: Vec<Draft> = (0..TWO_SLOTS)
+        .map(|_| writer.draft(large_room(SLOT_CLASS)))
+        .collect();
+
+    assert!(writer.try_draft(large_room(SLOT_CLASS)).is_none());
+    assert!(writer.try_draft(large_room(OTHER_CLASS)).is_none());
+    let inline = writer.try_draft(large_room(SMALL)).expect("an inline room");
+
+    writer.discard(open.pop().expect("an open draft"));
+    let again = writer.try_draft(large_room(SLOT_CLASS));
+    assert!(again.is_some());
+    assert!(writer.try_draft(large_room(SLOT_CLASS)).is_none());
+    open.extend(again);
+    open.push(inline);
+    open.into_iter().for_each(|draft| writer.discard(draft));
+}
+
+#[test]
+fn a_spare_of_another_class_gives_up_its_slot_to_a_draft_the_octave_has_no_other_slot_for() {
+    let Opened { mut writer, .. } = two_slotted();
+    let open: Vec<Draft> = (0..TWO_SLOTS)
+        .map(|_| writer.draft(large_room(SLOT_CLASS)))
+        .collect();
+    open.into_iter().for_each(|draft| writer.discard(draft));
+
+    let first = writer.try_draft(large_room(OTHER_CLASS));
+    let second = writer.try_draft(large_room(OTHER_CLASS));
+
+    assert!(first.is_some() && second.is_some());
+    assert!(writer.try_draft(large_room(OTHER_CLASS)).is_none());
+    first
+        .into_iter()
+        .chain(second)
+        .for_each(|draft| writer.discard(draft));
+}
+
+#[test]
+#[should_panic(expected = "a free slot")]
+fn a_draft_that_must_be_taken_panics_when_its_octave_has_no_slot_free() {
+    let Opened { mut writer, .. } = two_slotted();
+    let _open: Vec<Draft> = (0..=TWO_SLOTS)
+        .map(|_| writer.draft(large_room(SLOT_CLASS)))
+        .collect();
 }
 
 #[test]

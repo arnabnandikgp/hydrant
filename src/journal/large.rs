@@ -199,6 +199,10 @@ impl Octave {
         self.next_fresh - 1
     }
 
+    fn has_free(&self) -> bool {
+        !self.free.is_empty() || self.next_fresh < self.slots
+    }
+
     fn give_back(&mut self, at: usize) {
         self.free.push(((at - self.at) / self.bound) as u32);
     }
@@ -232,6 +236,12 @@ impl Slots {
 
     fn largest(&self) -> usize {
         self.octaves.last().map_or(0, |octave| octave.bound)
+    }
+
+    // a class above the last octave is not answered here: `acquire` refuses it
+    fn has_free(&self, class: usize) -> bool {
+        let octave = self.octaves.get(Octaves::octave_of(class));
+        octave.is_none_or(Octave::has_free)
     }
 
     fn acquire(&mut self, class: usize) -> Span {
@@ -276,6 +286,13 @@ impl Store {
         match self {
             Self::Heap => usize::MAX,
             Self::Slots(slots) => slots.largest(),
+        }
+    }
+
+    fn has_fresh(&self, class: usize) -> bool {
+        match self {
+            Self::Heap => true,
+            Self::Slots(slots) => slots.has_free(class),
         }
     }
 
@@ -495,6 +512,11 @@ impl LargePool {
         self.free
             .iter()
             .any(|(held, bufs)| *held == class && !bufs.is_empty())
+    }
+
+    /// Whether `take` has a buffer to give for `len` bytes: a spare of its class, or a slot of its octave that no buffer lies in.
+    pub(super) fn has_place(&self, len: usize) -> bool {
+        self.has_spare(len) || self.store.has_fresh(class_of(len))
     }
 
     pub(super) fn take(&mut self, len: usize) -> LargeBuf {

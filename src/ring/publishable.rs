@@ -15,6 +15,7 @@ pub trait Publishable: CellEvent {
     /// Every cell of one update must yield an equal header, or the update tears.
     type Header: Copy + PartialEq + 'static;
     /// The cell is written and read as the wire, then the origin (nonce u32, seq u64, horizon u64), stamp u64, index u32 and count u32, then the length-prefixed data: the event's fields must be these, in this order.
+    /// An update of several cells has `CHUNK_CAPACITY` bytes of data in every cell before its last and at least one in its last, as `Lane::publish` cuts it: a reader tears an update cut otherwise.
     type Wire: SchemaWrite<DefaultConfig, Src = Self::Wire>
         + for<'de> SchemaRead<'de, DefaultConfig, Dst = Self::Wire>;
     /// A reader attaches to the stream of this name in the events directory and to no other.
