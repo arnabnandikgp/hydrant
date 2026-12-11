@@ -236,7 +236,7 @@ Gap causes:
 - `missed_before_attach`: published before first attach and no longer in the ring.
 - `publisher_gone`, `abandoned`.
 
-Close reasons: `gap`, `lagged`, `overrun`, `incomplete`, `shutdown`, `source_exhausted`, `client` (left while streaming), `stalled` (evicted, stream reset). Each close also logs `session closed peer <addr> reason <reason>` from its shard thread.
+Close reasons: `gap`, `lagged`, `overrun`, `incomplete`, `shutdown`, `source_exhausted`, `client` (left while streaming), `stalled` (evicted, stream reset). Each close also logs `session closed peer <addr> reason <reason>`. The shard thread only queues the line: a `hydrant-log` thread writes it, so a stopped terminal or a full pipe never blocks a shard. Up to 1024 lines wait. Further ones are dropped and counted, and the next line written is preceded by `log: dropped <n> lines` on stderr. The `--subscription-limit log` line and the certificate reload line go the same way.
 
 ### Per subscriber
 

@@ -1,8 +1,11 @@
-use std::{
-    collections::HashMap,
-    hash::Hash,
-    net::IpAddr,
-    sync::{Arc, Mutex, MutexGuard},
+use {
+    crate::log,
+    std::{
+        collections::HashMap,
+        hash::Hash,
+        net::IpAddr,
+        sync::{Arc, Mutex, MutexGuard},
+    },
 };
 
 pub const DEFAULT_SUBSCRIPTIONS: usize = 1000;
@@ -144,10 +147,10 @@ impl Quotas {
             (Fit::Within(permit), _) => Ok(permit),
             (Fit::Over(_), Enforcement::Refuse) => Err(Exceeded),
             (Fit::Over(permit), Enforcement::Log) => {
-                eprintln!(
+                log::error(format!(
                     "subscriber {subscriber:?} over limit, not enforcing (limit: {})",
                     self.subscriptions.limit
-                );
+                ));
                 Ok(permit)
             }
         }

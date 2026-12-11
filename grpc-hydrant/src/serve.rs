@@ -5,6 +5,7 @@ use {
     crate::{
         connection::Keepalive,
         drain::{Listeners, Open},
+        log,
         metrics::{Audience, Discarded, Scrapes, Stats, Subscribers},
         protocol::{Limits, Meta, Protocol},
         quota::{QuotaConfig, Quotas},
@@ -270,6 +271,7 @@ impl Server {
             .into_iter()
             .map(|thread| joined(thread, "shard")?)
             .collect::<io::Result<Vec<_>>>()?;
+        log::flush();
         Ok(ServeReport { pump, shards })
     }
 }

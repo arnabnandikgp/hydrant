@@ -2,6 +2,7 @@ use {
     super::status,
     crate::{
         frames::{Frames, Framing},
+        log,
         metrics::{Subscribers, traffic::Meter},
         protocol::{Asked, Meta, Protocol, Subscribe, Subscription},
         quota::Permit,
@@ -92,7 +93,7 @@ impl<P: Protocol, F> SubscribeBody<P, F> {
         let peer = self
             .peer
             .map_or_else(|| UNKNOWN_PEER.to_owned(), |peer| peer.to_string());
-        println!("session closed peer {peer} reason {reason}");
+        log::out(format!("session closed peer {peer} reason {reason}"));
     }
 
     fn leave(&self) {
