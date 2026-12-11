@@ -354,7 +354,7 @@ impl<E: Assembled> Lanes<E> {
             let assembly = &mut self.lanes[lane].assembly;
             let precedes = |earlier: &E::Header| E::precedes(earlier, &header);
             if assembly.in_flight().is_some_and(precedes) {
-                assembly.abort(writer);
+                assembly.shed(writer);
                 self.report_tear(lane);
             }
         }

@@ -836,7 +836,7 @@ fn random_interleavings_whose_stamps_disagree_with_their_versions_deliver_every_
 }
 
 #[test]
-fn at_the_bound_of_held_updates_the_stalled_older_version_is_torn_and_the_oldest_released() {
+fn at_the_bound_of_held_updates_the_stalled_older_version_is_torn_once_and_the_oldest_released() {
     const BOUND: usize = 4;
     let mut lanes = Lanes::<Toy>::new(2);
     lanes.held_bound = BOUND;
@@ -851,7 +851,7 @@ fn at_the_bound_of_held_updates_the_stalled_older_version_is_torn_and_the_oldest
     expected.extend((11..11 + BOUND as u32).map(|version| update(1, version)));
     expected.push(update(1, 99));
     assert_eq!(released, expected);
-    assert_eq!(feed(&mut lanes, 0, &stalled[1]), [torn(0)]);
+    assert!(feed(&mut lanes, 0, &stalled[1]).is_empty());
     assert!(feed(&mut lanes, 0, &stalled[2]).is_empty());
     assert!(!lanes.has_pending());
 }

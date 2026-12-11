@@ -132,9 +132,30 @@ To resume, keep the slot of the last processed update and call `subscribe()` wit
 - A filter change during replay applies to the records the daemon received after the change. The records before it are replayed with the first filters, and the first `from_slot` applies to both. Of two requests read in one poll, only the later filters run, with the first `from_slot`. The plugin finishes the replay with the first filters.
 - No startup snapshot. `x-request-snapshot` is ignored. Startup stores, if the validator fork publishes them, arrive as ordinary updates.
 - `created_at` and the other fields differ as listed in [Field differences](#field-differences).
-- Different accounts are ordered by publish stamp across ring lanes. One account's writes keep their order.
+- Updates are ordered by publish stamp across ring lanes, with the exceptions under [Order of one account's writes](#order-of-one-accounts-writes).
 - Auth is the static `--x-token`, compared with `==` as in the plugin. No file, HTTP or metadata modes, no rate limits.
 - Server windows are hyper's defaults, not configurable.
+
+## Order of one account's writes
+
+Two writes of one account (same `bank_id` and pubkey) can reach the daemon on different ring lanes, with publish stamps that disagree with their `write_version` by a few nanoseconds.
+
+The older `write_version` is sent first when:
+
+- both are on the same lane;
+- their stamps are equal;
+- the older one is still being read from the ring, in several cells, when the newer one is ready;
+- the older one has the later stamp, and each is the next update of its lane at the same moment.
+
+The newer one is sent first, in stamp order, when:
+
+- it was already sent before the older one was read from the ring;
+- the older one has the later stamp and is behind another update on its lane;
+- the older one has the later stamp and is itself waiting for an update that is not the next of its lane.
+
+So `write_version` can go backwards for an account on rare occasions. A client that keeps the latest state should compare `write_version` within a `bank_id` and drop the older update.
+
+The daemon holds at most 1,048,576 complete updates for ordering. At that bound it sends the oldest one. An older write still being read from the ring at that moment is dropped and reported once as a `Torn` gap, which ends the streams with `DATA_LOSS` like any gap.
 
 ## Known limits
 
