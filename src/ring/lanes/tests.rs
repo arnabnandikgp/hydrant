@@ -715,6 +715,167 @@ fn an_update_waits_for_an_older_version_with_its_stamp_behind_another_update() {
     assert_eq!(released, [update(1, 7), update(1, 1), update(0, 2)]);
 }
 
+#[test]
+fn an_older_version_stamped_later_at_the_head_of_another_lane_is_delivered_first() {
+    let mut lanes = Lanes::<Toy>::new(2);
+    let mut ring = Unread(vec![1, 1]);
+    assert!(feed_read(&mut lanes, &mut ring, 0, &stamped(1, 2, 10)).is_empty());
+    assert_eq!(
+        feed_read(&mut lanes, &mut ring, 1, &stamped(1, 1, 11)),
+        [update(1, 1), update(0, 2)]
+    );
+    assert!(!lanes.has_pending());
+}
+
+#[test]
+fn a_newer_version_waits_for_the_frontier_of_the_older_one_stamped_later_and_no_longer() {
+    let mut lanes = Lanes::<Toy>::new(3);
+    let mut ring = Unread(vec![1, 1, 2]);
+    assert!(feed_read(&mut lanes, &mut ring, 0, &stamped(1, 2, 10)).is_empty());
+    assert!(feed_read(&mut lanes, &mut ring, 2, &stamped(7, 1, 11)).is_empty());
+    assert!(feed_read(&mut lanes, &mut ring, 1, &stamped(1, 1, 12)).is_empty());
+    assert_eq!(
+        feed_read(&mut lanes, &mut ring, 2, &stamped(8, 1, 13)),
+        [update(1, 1), update(0, 2), update(2, 1), update(2, 1)]
+    );
+    assert!(!lanes.has_pending());
+}
+
+#[test]
+fn versions_stamped_in_reverse_at_the_heads_of_three_lanes_are_delivered_oldest_first() {
+    let mut lanes = Lanes::<Toy>::new(3);
+    assert!(feed_busy(&mut lanes, 0, &stamped(1, 3, 10)).is_empty());
+    assert!(feed_busy(&mut lanes, 1, &stamped(1, 2, 11)).is_empty());
+    assert!(feed_busy(&mut lanes, 2, &stamped(1, 1, 12)).is_empty());
+    lanes.idle();
+    assert_eq!(seen(&mut lanes), [update(2, 1), update(1, 2), update(0, 3)]);
+}
+
+#[test]
+fn an_older_version_stamped_later_behind_the_head_of_its_lane_does_not_hold_the_newer_one() {
+    let mut lanes = Lanes::<Toy>::new(3);
+    assert!(feed_busy(&mut lanes, 0, &stamped(1, 2, 10)).is_empty());
+    assert!(feed_busy(&mut lanes, 1, &stamped(2, 5, 11)).is_empty());
+    assert!(feed_busy(&mut lanes, 1, &stamped(1, 1, 12)).is_empty());
+    lanes.idle();
+    assert_eq!(seen(&mut lanes), [update(0, 2), update(1, 5), update(1, 1)]);
+    assert!(!lanes.has_pending());
+}
+
+#[test]
+fn an_older_head_that_is_itself_withheld_behind_another_lane_does_not_stall_the_newer_one() {
+    let mut lanes = Lanes::<Toy>::new(3);
+    assert!(feed_busy(&mut lanes, 0, &stamped(1, 3, 10)).is_empty());
+    assert!(feed_busy(&mut lanes, 1, &stamped(1, 2, 12)).is_empty());
+    assert!(feed_busy(&mut lanes, 2, &stamped(9, 1, 12)).is_empty());
+    assert!(feed_busy(&mut lanes, 2, &stamped(1, 1, 12)).is_empty());
+    lanes.idle();
+    assert_eq!(
+        seen(&mut lanes),
+        [update(0, 3), update(2, 1), update(2, 1), update(1, 2)]
+    );
+    assert!(!lanes.has_pending());
+}
+
+#[test]
+fn headers_that_precede_each_other_in_a_circle_across_lanes_are_all_delivered() {
+    let mut lanes = Lanes::<Toy>::new(3);
+    assert!(feed_busy(&mut lanes, 0, &stamped(1, 2, 10)).is_empty());
+    assert!(feed_busy(&mut lanes, 0, &stamped(2, 1, 11)).is_empty());
+    assert!(feed_busy(&mut lanes, 1, &stamped(2, 2, 12)).is_empty());
+    assert!(feed_busy(&mut lanes, 1, &stamped(1, 1, 13)).is_empty());
+    lanes.idle();
+    assert_eq!(seen(&mut lanes).len(), 4);
+    assert!(!lanes.has_pending());
+}
+
+fn skewed_run(seed: u64) -> (usize, usize) {
+    const LANES: usize = 6;
+    const KEYS: usize = 3;
+    const UPDATES: usize = 300;
+    const SKEW: usize = 4;
+    let mut random = Xorshift(seed);
+    let mut lanes = Lanes::<Toy>::new(LANES);
+    let mut queues = Queues(vec![VecDeque::new(); LANES]);
+    let mut last_stamp = [0u64; LANES];
+    let (mut published, mut delivered, mut clock) = (0, 0, SKEW as u64);
+    while published < UPDATES || !queues.non_empty().is_empty() {
+        let lane = random.below(LANES);
+        if published < UPDATES && random.below(2) == 0 {
+            published += 1;
+            clock += 1;
+            let skewed = clock - random.below(SKEW) as u64;
+            last_stamp[lane] = last_stamp[lane].max(skewed);
+            let key = random.below(KEYS) as u8;
+            queues.0[lane].push_back(stamped(key, published as u32, last_stamp[lane]));
+            continue;
+        }
+        let readable = queues.non_empty();
+        if readable.is_empty() {
+            lanes.idle();
+        } else {
+            let lane = readable[random.below(readable.len())];
+            let cell = queues.0[lane].pop_front().unwrap();
+            accept(&mut lanes, lane, Cell::decode(&cell));
+            lanes.settle(&queues);
+        }
+        delivered += seen(&mut lanes).len();
+    }
+    lanes.idle();
+    delivered += seen(&mut lanes).len();
+    assert!(!lanes.has_pending(), "seed {seed}");
+    (delivered, UPDATES)
+}
+
+#[test]
+fn random_interleavings_whose_stamps_disagree_with_their_versions_deliver_every_update() {
+    for seed in 1..seeds() {
+        let (delivered, published) = skewed_run(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        assert_eq!(delivered, published, "seed {seed}");
+    }
+}
+
+#[test]
+fn at_the_bound_of_held_updates_the_stalled_older_version_is_torn_and_the_oldest_released() {
+    const BOUND: usize = 4;
+    let mut lanes = Lanes::<Toy>::new(2);
+    lanes.held_bound = BOUND;
+    let stalled = cells_stamped(1, 10, 3, 5);
+    assert!(feed(&mut lanes, 0, &stalled[0]).is_empty());
+    for version in 11..11 + BOUND as u32 {
+        assert!(feed(&mut lanes, 1, &stamped(1, version, 9)).is_empty());
+    }
+    assert_eq!(lanes.held, BOUND);
+    let released = feed(&mut lanes, 1, &stamped(1, 99, 9));
+    let mut expected = vec![torn(0)];
+    expected.extend((11..11 + BOUND as u32).map(|version| update(1, version)));
+    expected.push(update(1, 99));
+    assert_eq!(released, expected);
+    assert_eq!(feed(&mut lanes, 0, &stalled[1]), [torn(0)]);
+    assert!(feed(&mut lanes, 0, &stalled[2]).is_empty());
+    assert!(!lanes.has_pending());
+}
+
+#[test]
+fn the_bound_of_held_updates_releases_the_oldest_even_behind_a_lane_that_never_drains() {
+    const BOUND: usize = 8;
+    let mut lanes = Lanes::<Toy>::new(2);
+    lanes.held_bound = BOUND;
+    let mut released = Vec::new();
+    for version in 1..=3 * BOUND as u32 {
+        released.extend(feed_busy(
+            &mut lanes,
+            0,
+            &stamped(1, version, u64::from(version)),
+        ));
+        assert!(lanes.held <= BOUND);
+    }
+    let expected: Vec<Seen> = (1..=2 * BOUND as u32)
+        .map(|version| update(0, version))
+        .collect();
+    assert_eq!(released, expected);
+}
+
 struct Counting {
     ring: Unread,
     asked: std::cell::Cell<usize>,
