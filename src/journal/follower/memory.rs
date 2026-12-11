@@ -97,7 +97,7 @@ impl<M> Transport for Memory<M> {
         let source = self.journal.layout.region.at(at as usize).as_ptr();
         // SAFETY: the range lies inside the region, and the tests that read it step the writer only between operations
         unsafe { std::ptr::copy_nonoverlapping(source, out.next_write(), len) };
-        // SAFETY: the copy initialised `len` bytes, which is everything that remained
+        // SAFETY: the copy wrote `len` bytes, which is everything that remained, and they are initialised but for the padding of a record, which the writer of this journal, in this process, left unwritten
         unsafe { out.advance(len) };
         self.done(Op::Copy { at, len });
         Ok(())

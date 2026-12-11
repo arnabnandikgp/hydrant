@@ -115,3 +115,22 @@ fn a_transport_that_reports_success_without_writing_exposes_no_bytes() {
 
     assert!(matches!(follower.next(), Next::Gone));
 }
+
+#[test]
+fn a_slot_that_took_a_record_this_process_wrote_holds_nothing_its_type_forbids() {
+    let rig = Rig::new();
+    rig.put(SMALL);
+    rig.writer
+        .borrow_mut()
+        .gap(Cause::Torn { lane: 1 }, Lost::AtMost(1));
+    rig.publish();
+    let mut follower = rig.follower_from_start();
+
+    for _ in 0..2 {
+        assert!(matches!(follower.next(), Next::Event(_) | Next::Gap { .. }));
+        // SAFETY: the slot is plain bytes that the follower owns, and a copy of it owns nothing
+        let slot = unsafe { std::ptr::read(&raw const *follower.slot) };
+        // the writer left the padding of the record unwritten, and moving the slot by value is the read that tells whether its type allows that
+        std::hint::black_box(slot);
+    }
+}
