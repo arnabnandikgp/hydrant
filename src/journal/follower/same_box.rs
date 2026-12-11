@@ -24,7 +24,7 @@ mod linux {
             ring::watcher::pidfd,
         },
         std::{
-            fs::{self, File, OpenOptions},
+            fs::{self, File, Metadata, OpenOptions},
             io,
             mem::{align_of, size_of},
             os::{
@@ -38,8 +38,6 @@ mod linux {
     };
 
     const ATTACH_ATTEMPTS: usize = 3;
-    const PROC: &str = "/proc";
-    const FD: &str = "fd";
 
     #[derive(Clone, Copy)]
     enum Access {
@@ -126,16 +124,20 @@ mod linux {
         }
     }
 
-    fn pid_of(target: &Path) -> Option<u32> {
-        let rest = target.strip_prefix(PROC).ok()?;
-        let mut parts = rest.iter().map(|part| part.to_str());
-        let pid = parts.next()??.parse().ok()?;
-        (parts.next()? == Some(FD)).then_some(pid)
+    fn pid_of(target: &Path) -> Result<u32, AttachError> {
+        pidfd::owner_of(target).ok_or(AttachError::Mismatch(Why::Link))
     }
 
-    fn same_file(left: &File, right: &File) -> io::Result<bool> {
-        let (left, right) = (left.metadata()?, right.metadata()?);
-        Ok(left.dev() == right.dev() && left.ino() == right.ino())
+    fn same_file(left: &Metadata, right: &Metadata) -> bool {
+        left.dev() == right.dev() && left.ino() == right.ino()
+    }
+
+    // a file is measured only once it is known never to shrink: a length taken before the seal was seen could be of a file that shrank and was sealed after
+    fn sealed_len(file: &File) -> Result<u64, AttachError> {
+        if !SameBox::never_shrinks(file) {
+            return Err(AttachError::Mismatch(Why::Unsealed));
+        }
+        Ok(file.metadata()?.len())
     }
 
     impl SameBox {
@@ -152,18 +154,15 @@ mod linux {
             let link = dir.join(LINK);
             let journal = File::open(&link).map_err(absent)?;
             let target = fs::read_link(&link).map_err(absent)?;
-            let pid = pid_of(&target).ok_or(AttachError::Mismatch(Why::Link))?;
+            let pid = pid_of(&target)?;
             let daemon = pidfd::open(pid).map_err(absent)?;
             let reopened = File::open(&target).map_err(absent)?;
-            if !same_file(&journal, &reopened)? {
+            if !same_file(&journal.metadata()?, &reopened.metadata()?) {
                 return Ok(None);
             }
-            let len = usize::try_from(journal.metadata()?.len()).unwrap_or(0);
+            let len = usize::try_from(sealed_len(&journal)?).unwrap_or(0);
             if len < CONTROL_BYTES {
                 return Err(AttachError::Mismatch(Why::Layout));
-            }
-            if !Self::never_shrinks(&journal) {
-                return Err(AttachError::Mismatch(Why::Unsealed));
             }
             let Some(bell) = Self::bell_of(dir, pid)? else {
                 return Ok(None);
@@ -178,21 +177,26 @@ mod linux {
         }
 
         fn bell_of(dir: &Path, pid: u32) -> Result<Option<Mapping>, AttachError> {
-            let target = fs::read_link(dir.join(BELL_LINK)).map_err(absent)?;
-            let rung_by = pid_of(&target).ok_or(AttachError::Mismatch(Why::Link))?;
-            if rung_by != pid {
+            let link = dir.join(BELL_LINK);
+            let target = fs::read_link(&link).map_err(absent)?;
+            Self::bell_at(&link, &target, pid)
+        }
+
+        // the bell is opened for writing, so only by a path that was first seen to be a descriptor of the daemon; the link is then asked what it names, without an open, and a bell it no longer names was replaced while this follower attached
+        fn bell_at(link: &Path, target: &Path, pid: u32) -> Result<Option<Mapping>, AttachError> {
+            if pid_of(target)? != pid {
                 return Ok(None);
             }
             let bell = OpenOptions::new()
                 .read(true)
                 .write(true)
-                .open(&target)
+                .open(target)
                 .map_err(absent)?;
-            if bell.metadata()?.len() < BELL_BYTES as u64 {
-                return Err(AttachError::Mismatch(Why::Bell));
+            if !same_file(&bell.metadata()?, &fs::metadata(link).map_err(absent)?) {
+                return Ok(None);
             }
-            if !Self::never_shrinks(&bell) {
-                return Err(AttachError::Mismatch(Why::Unsealed));
+            if sealed_len(&bell)? < BELL_BYTES as u64 {
+                return Err(AttachError::Mismatch(Why::Bell));
             }
             let bell = Mapping::of(&bell, BELL_BYTES, Access::ReadWrite)?;
             if !Self::rings_as_this_follower_parks(&bell) {
@@ -220,6 +224,15 @@ mod linux {
         fn rings_as_this_follower_parks(bell: &Mapping) -> bool {
             bell.atomic::<AtomicU64>(MAGIC_AT).load(SeqCst) == BELL_MAGIC
                 && bell.atomic::<AtomicU32>(VERSION_AT).load(SeqCst) == BELL_VERSION
+        }
+
+        #[cfg(test)]
+        pub(in crate::journal) fn pairs_the_bell_at(
+            link: &Path,
+            target: &Path,
+            pid: u32,
+        ) -> Result<bool, AttachError> {
+            Self::bell_at(link, target, pid).map(|bell| bell.is_some())
         }
 
         #[cfg(test)]

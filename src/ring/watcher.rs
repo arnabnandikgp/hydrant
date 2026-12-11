@@ -14,7 +14,6 @@ use {
 pub(super) const RESCAN_PERIOD: Duration = Duration::from_millis(20);
 const STREAMS_DIRECTORY_NAME: &str = "event-streams";
 pub(super) const QUEUE_FILE_NAME_PREFIX: &str = "queue-";
-const PROC_PREFIX: &str = "/proc/";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Watch {
@@ -173,9 +172,7 @@ fn scan(stream_directory: &Path) -> Option<Published> {
 }
 
 fn publisher_of(queue: &Path) -> Option<u32> {
-    let target = std::fs::read_link(queue).ok()?;
-    let rest = target.to_str()?.strip_prefix(PROC_PREFIX)?;
-    rest.split('/').next()?.parse().ok()
+    pidfd::owner_of(&std::fs::read_link(queue).ok()?)
 }
 
 #[cfg(test)]

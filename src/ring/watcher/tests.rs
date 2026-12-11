@@ -104,6 +104,22 @@ fn a_publisher_path_names_its_process() {
     assert_eq!(publisher_of(&events.stream().join("queue-2")), None);
 }
 
+#[test]
+fn a_queue_linked_to_more_than_a_descriptor_of_a_process_has_no_publisher_to_watch() {
+    let events = Events::new("link-strict");
+    fs::create_dir_all(events.stream()).unwrap();
+    for (queue, target) in [
+        ("queue-1", "/proc/4242"),
+        ("queue-2", "/proc/4242/fd/9/../../../1/fd/0"),
+        ("queue-3", "/proc/4242/fd/../root/queue"),
+        ("queue-4", "/proc/4242/root/queue"),
+    ] {
+        let queue = events.stream().join(queue);
+        std::os::unix::fs::symlink(target, &queue).unwrap();
+        assert_eq!(publisher_of(&queue), None, "{target}");
+    }
+}
+
 #[cfg(target_os = "linux")]
 mod linux {
     use {

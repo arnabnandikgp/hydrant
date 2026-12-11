@@ -1,7 +1,10 @@
 use {
     crate::journal::{
         AttachError, Copied, Ended, Follower, JournalConfig, Next, Opened, Parked, Plain, Share,
-        SweepStats, Why, Writer, bell::tag, follower::geometry::LARGE_AT_AT, open,
+        SweepStats, Why, Writer,
+        bell::tag,
+        follower::{geometry::LARGE_AT_AT, same_box::SameBox},
+        open,
     },
     std::{
         env, fs,
@@ -619,6 +622,99 @@ fn a_journal_that_could_shrink_under_its_mapping_is_a_mismatch() {
         Err(AttachError::Mismatch(_))
     ));
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_short_journal_that_could_still_shrink_is_refused_for_its_seal_before_it_is_measured() {
+    let dir = scratch();
+    fs::create_dir_all(&dir).unwrap();
+    let unsealed = memfd(c"unsealed-short", PAGE as u64);
+    let target = format!("/proc/{}/fd/{}", process::id(), unsealed.as_raw_fd());
+    symlink(target, dir.join("journal")).unwrap();
+
+    assert!(matches!(
+        Follower::<Tick>::attach(&dir, SCHEMA),
+        Err(AttachError::Mismatch(Why::Unsealed))
+    ));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_short_bell_that_could_still_shrink_is_refused_for_its_seal_before_it_is_measured() {
+    let served = scratch();
+    let Opened {
+        ports: _ports,
+        observer: _observer,
+        writer: _writer,
+    } = shared(&served);
+    let unsealed = memfd(c"unsealed-short-bell", 0);
+    let target = format!("/proc/{}/fd/{}", process::id(), unsealed.as_raw_fd());
+    let dir = beside_the_journal_of(&served, &target);
+
+    assert!(matches!(
+        Follower::<Tick>::attach(&dir, SCHEMA),
+        Err(AttachError::Mismatch(Why::Unsealed))
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&served);
+}
+
+// the same descriptor, reached through a `..` that the kernel resolves and a strict reading of the link refuses
+fn through_a_parent(link: &Path) -> String {
+    let target = fs::read_link(link).unwrap();
+    let descriptor = target.file_name().unwrap().to_str().unwrap();
+    format!("/proc/{}/fd/../fd/{descriptor}", process::id())
+}
+
+#[test]
+fn a_link_that_is_more_than_a_descriptor_of_a_process_is_a_mismatch_for_the_journal_and_for_the_bell()
+ {
+    let served = scratch();
+    let Opened {
+        ports: _ports,
+        observer: _observer,
+        writer: _writer,
+    } = shared(&served);
+    let (journal, bell) = (served.join("journal"), served.join(BELL));
+    let bell_target = fs::read_link(&bell).unwrap();
+    let loose_bell = beside_the_journal_of(&served, &through_a_parent(&bell));
+    let loose_journal = scratch();
+    fs::create_dir_all(&loose_journal).unwrap();
+    symlink(through_a_parent(&journal), loose_journal.join("journal")).unwrap();
+    symlink(&bell_target, loose_journal.join(BELL)).unwrap();
+
+    assert!(File::open(loose_journal.join("journal")).is_ok());
+    for dir in [&loose_bell, &loose_journal] {
+        assert!(matches!(
+            Follower::<Tick>::attach(dir, SCHEMA),
+            Err(AttachError::Mismatch(Why::Link))
+        ));
+        let _ = fs::remove_dir_all(dir);
+    }
+    let _ = fs::remove_dir_all(&served);
+}
+
+#[test]
+fn a_bell_that_its_link_no_longer_names_is_not_paired_with_the_journal() {
+    let served = scratch();
+    let Opened {
+        ports: _ports,
+        observer: _observer,
+        writer: _writer,
+    } = shared(&served);
+    let bell = served.join(BELL);
+    let opened_as = fs::read_link(&bell).unwrap();
+    let successor = memfd(c"successor-bell", PAGE as u64);
+    let replaced = scratch();
+    fs::create_dir_all(&replaced).unwrap();
+    let target = format!("/proc/{}/fd/{}", process::id(), successor.as_raw_fd());
+    symlink(target, replaced.join(BELL)).unwrap();
+    let pairs = |link: &Path| SameBox::pairs_the_bell_at(link, &opened_as, process::id());
+
+    assert!(matches!(pairs(&bell), Ok(true)));
+    assert!(matches!(pairs(&replaced.join(BELL)), Ok(false)));
+    let _ = fs::remove_dir_all(&replaced);
+    let _ = fs::remove_dir_all(&served);
 }
 
 #[test]
