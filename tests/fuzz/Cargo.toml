@@ -49,6 +49,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "lane_horizon"
+path = "fuzz_targets/lane_horizon.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "capture_reader"
 path = "fuzz_targets/capture_reader.rs"
 test = false

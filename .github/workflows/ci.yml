@@ -40,6 +40,18 @@ jobs:
       - run: cargo test --workspace --locked
       - run: cargo test -p solana-hydrant --no-default-features --locked
 
+  # the fuzz crate is a workspace of its own, which no command above builds
+  fuzz-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tests/fuzz
+      - run: cargo check --locked
+        working-directory: tests/fuzz
+
   msrv:
     runs-on: ubuntu-latest
     timeout-minutes: 15
