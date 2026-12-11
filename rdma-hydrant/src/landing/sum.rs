@@ -112,6 +112,8 @@ mod tests {
     const OTHER_KEY: u64 = KEY ^ 1;
     const LINES: [usize; 5] = [1, 2, 3, 8, 33];
     const BITS: usize = u8::BITS as usize;
+    const DRAWN_LENGTHS: u64 = if cfg!(miri) { 4 } else { 64 };
+    const LONGEST_DRAWN: usize = 300;
     const SUM_AT: usize = LINE - 2 * WORD;
     /// Miri flips every 61st bit, which still lands inside each frame's sum word.
     const BIT_STEP: usize = if cfg!(miri) { 61 } else { 1 };
@@ -136,9 +138,10 @@ mod tests {
     }
 
     #[test]
-    fn a_frame_fed_line_by_line_sums_to_what_it_sums_to_whole() {
+    fn a_frame_of_any_length_fed_line_by_line_sums_to_what_it_sums_to_whole() {
         let seed = seed(KEY);
-        for lines in LINES {
+        let drawn = (1..=DRAWN_LENGTHS).map(|draw| 1 + mixed(draw) as usize % LONGEST_DRAWN);
+        for lines in LINES.into_iter().chain(drawn) {
             let frame = frame(lines);
             let (all, _) = frame.as_chunks::<LINE>();
             let (last, earlier) = all.split_last().unwrap();
@@ -185,6 +188,41 @@ mod tests {
             assert_ne!(seed.sum_of(&left), whole, "{line}");
             assert_ne!(seed.sum_of(&zeroed), whole, "{line}");
             assert_ne!(seed.sum_of(&swapped), whole, "{line}");
+        }
+    }
+
+    #[test]
+    fn swapping_any_two_lines_changes_the_sum() {
+        let seed = seed(KEY);
+        let fresh = frame(LINES[3]);
+        let whole = seed.sum_of(&fresh);
+        for (one, other) in (0..LINES[3]).flat_map(|one| (0..one).map(move |other| (one, other))) {
+            let mut swapped = fresh.clone();
+            let (low, high) = swapped.split_at_mut(one * LINE);
+            low[other * LINE..][..LINE].swap_with_slice(&mut high[..LINE]);
+
+            assert_ne!(seed.sum_of(&swapped), whole, "{one} and {other}");
+        }
+    }
+
+    #[test]
+    fn zero_lines_added_to_a_frame_or_to_nothing_but_zeroes_change_the_sum() {
+        let seed = seed(KEY);
+        for lines in LINES {
+            let mut padded = frame(lines);
+            padded.resize((lines + 1) * LINE, 0);
+            let zeroes = vec![0; (lines + 1) * LINE];
+
+            assert_ne!(
+                seed.sum_of(&padded),
+                seed.sum_of(&padded[..lines * LINE]),
+                "{lines}"
+            );
+            assert_ne!(
+                seed.sum_of(&zeroes),
+                seed.sum_of(&zeroes[..lines * LINE]),
+                "{lines}"
+            );
         }
     }
 

@@ -10,6 +10,8 @@ use {
             frame_bytes, line,
         },
         reader::{EMPTY_POLLS_PER_LIVENESS_CHECK, STEPS_PER_NEXT, UNSETTLED_FOR},
+        stream::Stream,
+        sum::Seed,
     },
     hydrant::{
         Event, Received, Subscriber,
@@ -62,6 +64,8 @@ const QUIET_READERS: [usize; 2] = [1, 1000];
 const DUE_TOGETHER: usize = 2;
 const LONE_BURST: u64 = 2;
 const LONGEST_WRITE: usize = 7 * LINE;
+const STAGED: [usize; 5] = [0, 1, 200, 4096, 20_000];
+const PIECES: [usize; 6] = [1, 63, 64, 500, 4096, 10_001];
 const CHOKED_LANE: usize = 0;
 
 fn small() -> Shape {
@@ -976,6 +980,40 @@ fn a_frame_whose_first_and_last_lines_landed_before_a_middle_one_waits_for_it() 
 
     rig.restore(0, &whole);
     assert_eq!(rig.drain(0), [Got::event(1, SMALL_PAYLOAD)]);
+}
+
+#[test]
+fn a_frame_staged_in_pieces_carries_the_sum_of_the_frame_it_ends_up_as() {
+    let shape = Shape::offered::<u64>(STAGED[STAGED.len() - 1]);
+    let key = Key::random();
+    let slab = vec![0; shape.capacity()].into_boxed_slice();
+    let mut stream = Stream::new(slab, shape, key);
+    let mut at = 0;
+
+    for (tag, len) in STAGED.into_iter().enumerate() {
+        let body = event_body::<u64>(len);
+        stream.open(Kind::Event, body, 0);
+        for piece in PIECES
+            .into_iter()
+            .take_while(|piece| BODY_AT + piece + LINE < frame_bytes(body))
+        {
+            stream.body(body)[..piece].copy_from_slice(&pattern(tag as u64, piece));
+            stream.publish(BODY_AT + piece);
+        }
+        stream
+            .body(body)
+            .copy_from_slice(&pattern(tag as u64, body));
+        stream.commit();
+
+        let frame = &stream.slab()[at..][..frame_bytes(body)];
+        let stored = frame[frame.len() - TRAILER..][..WORD].try_into().unwrap();
+        assert_eq!(
+            u64::from_le_bytes(stored),
+            Seed::of(key).sum_of(frame),
+            "{len}"
+        );
+        at += frame.len();
+    }
 }
 
 #[test]
