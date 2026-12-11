@@ -14,7 +14,7 @@ use {
 pub(super) const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(5);
 
 const MAGIC: [u8; 8] = *b"HYDRRDMA";
-const VERSION: u32 = 9;
+const VERSION: u32 = 10;
 const HALF: usize = size_of::<u32>();
 const WORD: usize = size_of::<u64>();
 const GID: usize = size_of::<Ipv6Addr>();

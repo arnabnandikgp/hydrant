@@ -4,18 +4,28 @@ use {
         frame::{
             ADVANCE_AT, CAUSE_AT, CauseWords, EVENTS_AT, FINISH_AT, Finish, HEADER_AT, HORIZON_AT,
             Header, Kind, LANE_AT, LINE, META_AT, NEXT_SEQ_AT, POSITION_AT, RESUME_AT, SEAL_AT,
-            SEQ_AT, WORD, event_body,
+            SEQ_AT, TRAILER, WORD, event_body,
         },
         region::Region,
+        sum::Seed,
     },
     hydrant::journal::{Copied, Followed, Incomplete, Next, Parked, Plain, Source},
-    std::{io, ops::Range, ptr::NonNull, time::Instant},
+    std::{
+        io,
+        ops::Range,
+        ptr::NonNull,
+        time::{Duration, Instant},
+    },
 };
 
 pub(super) const EMPTY_POLLS_PER_LIVENESS_CHECK: u32 = 1 << 16;
 const CLEARED_PER_IDLE: u64 = 4096;
 const UNCLEARED_SHARE: u64 = 4;
 pub(super) const STEPS_PER_NEXT: usize = 64;
+/// How long a frame may show both seals and a sum that does not match before the stream counts as malformed.
+///
+/// The exporter posts a frame's last line only after everything before it, so a matching tail seal means every earlier byte was sent; what has not landed is in flight, or lost and waiting for the transport to send it again. In flight is microseconds. A resend waits one acknowledgement timeout, which the two ends set to sixteen round trips, and the queue pair fails after seven of them, so a second covers every retry on a path whose round trip is under 9 ms and several on any longer one. A stream that is truly corrupt never delivers a byte either way; it only ends this much later.
+pub(super) const UNSETTLED_FOR: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Payloads {
@@ -27,10 +37,12 @@ pub struct LandingReader<M: Plain, L: Liveness> {
     region: Region,
     payloads: Payloads,
     key: Key,
+    seed: Seed,
     largest_frame: usize,
     seq: u64,
     position: u64,
     cleared: u64,
+    unsettled: Option<Unsettled>,
     held: Option<Held<M>>,
     finished: Option<Finish>,
     liveness: L,
@@ -43,10 +55,12 @@ impl<M: Plain, L: Liveness> LandingReader<M, L> {
             region: Region::zeroed(shape.capacity())?,
             payloads,
             key,
+            seed: Seed::of(key),
             largest_frame: shape.largest_frame(),
             seq: 0,
             position: 0,
             cleared: 0,
+            unsettled: None,
             held: None,
             finished: None,
             liveness,
@@ -99,7 +113,7 @@ impl<M: Plain, L: Liveness> LandingReader<M, L> {
         self.region.store_consumed(through);
     }
 
-    fn landed(&self) -> Landed {
+    fn landed(&mut self) -> Landed {
         let at = self.offset();
         let seal = self.key.seal(self.seq);
         if self.region.word(at + SEAL_AT) != seal {
@@ -115,11 +129,18 @@ impl<M: Plain, L: Liveness> LandingReader<M, L> {
         self.sealed(at, header)
     }
 
-    fn sealed(&self, at: usize, seen: Header) -> Landed {
+    fn sealed(&mut self, at: usize, seen: Header) -> Landed {
         let header = Header::of(self.region.word(at + HEADER_AT));
         if header != seen {
             return Landed::Pending;
         }
+        if header.kind == Some(Kind::Skip) {
+            return Landed::Skip(header.bytes());
+        }
+        if self.sum(at, header.bytes()) != self.region.word(at + header.bytes() - TRAILER) {
+            return self.unsettled();
+        }
+        self.unsettled = None;
         let kind = header.kind.filter(|kind| kind.fits::<M>(header.body));
         let frame = |carries| {
             Landed::Sealed(Frame {
@@ -138,8 +159,33 @@ impl<M: Plain, L: Liveness> LandingReader<M, L> {
                 advance: self.region.field(at + ADVANCE_AT),
                 next_seq: self.region.field(at + NEXT_SEQ_AT),
             },
-            Some(Kind::Skip) => Landed::Skip(header.bytes()),
-            None => Landed::Malformed,
+            Some(Kind::Skip) | None => Landed::Malformed,
+        }
+    }
+
+    fn sum(&self, at: usize, bytes: usize) -> u64 {
+        let last = at + bytes - LINE;
+        let mut sum = self.seed.sum();
+        for line in (at..last).step_by(LINE) {
+            sum.line(self.region.line(line));
+        }
+        sum.close(self.region.line(last))
+    }
+
+    fn unsettled(&mut self) -> Landed {
+        let now = Instant::now();
+        let fresh = Unsettled {
+            position: self.position,
+            since: now,
+        };
+        let unsettled = match self.unsettled {
+            Some(unsettled) if unsettled.position == self.position => unsettled,
+            _ => fresh,
+        };
+        self.unsettled = Some(unsettled);
+        match now.saturating_duration_since(unsettled.since) < UNSETTLED_FOR {
+            true => Landed::Pending,
+            false => Landed::Malformed,
         }
     }
 
@@ -382,6 +428,12 @@ enum Landed {
 enum Stepped {
     Over,
     Malformed,
+}
+
+#[derive(Clone, Copy)]
+struct Unsettled {
+    position: u64,
+    since: Instant,
 }
 
 struct Held<M> {

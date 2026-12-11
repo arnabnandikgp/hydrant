@@ -1,10 +1,14 @@
 use {
-    super::frame::{CONTROL_BYTES, WORD},
-    hydrant::journal::Plain,
+    super::{
+        frame::{CONTROL_BYTES, LINE, WORD},
+        sum::WORDS,
+    },
+    hydrant::{journal::Plain, racy::atomic_copy_relaxed},
     std::{
         alloc::{self, Layout},
-        io,
-        ptr::{self, NonNull},
+        array, io,
+        mem::MaybeUninit,
+        ptr::NonNull,
         sync::atomic::{
             AtomicU64,
             Ordering::{Acquire, Relaxed, Release},
@@ -62,21 +66,38 @@ impl Region {
         u64::from_le(self.atomic(at).load(Acquire))
     }
 
+    /// Zeroes the two words of the line at `at` that can hold a seal: its first, where a frame starts, and its last, where one ends.
     pub(super) fn clear(&self, at: usize) {
         self.atomic(at).store(0, Relaxed);
+        self.atomic(at + LINE - WORD).store(0, Relaxed);
+    }
+
+    /// The eight words of the line at `at` as they are now, which the caller trusts only once a sum over them matches.
+    pub(super) fn line(&self, at: usize) -> [u64; WORDS] {
+        assert!(at.is_multiple_of(LINE) && at + LINE <= self.capacity);
+        // SAFETY: the line is inside the ring, which starts on a page, so each of its words is aligned and mapped; an atomic load is defined whatever the remote writer is doing to the word
+        let words = unsafe { &*self.ring_at().add(at).as_ptr().cast::<[AtomicU64; WORDS]>() };
+        array::from_fn(|word| u64::from_le(words[word].load(Relaxed)))
     }
 
     pub(super) fn copy(&self, at: usize, out: &mut [u8]) {
         assert!(at + out.len() <= self.capacity);
-        // SAFETY: the range is inside the ring, both seals of its frame matched, and the writer does not touch it before the consumed count passes it
+        // SAFETY: the range is inside the ring, which only the remote writer, outside this program, writes; `out` is an exclusive borrow of `out.len()` bytes outside the ring
         unsafe {
-            ptr::copy_nonoverlapping(self.ring_at().add(at).as_ptr(), out.as_mut_ptr(), out.len())
+            atomic_copy_relaxed(
+                self.ring_at().add(at).as_ptr(),
+                out.as_mut_ptr().cast(),
+                out.len(),
+            )
         };
     }
 
+    /// The bytes of the ring themselves, for a reader whose caller vouched for the exporter.
+    ///
+    /// The slice is sound only while nothing writes the range: the reader lends bytes of a frame whose sum it checked and has not released, and whoever built the reader with `Payloads::Lent` promised through `trusting` that the exporter leaves such bytes alone.
     pub(super) fn bytes(&self, at: usize, len: usize) -> &[u8] {
         assert!(at + len <= self.capacity);
-        // SAFETY: the range is inside the ring and sealed, and the reader lends it only when its caller asserted the exporter never writes over bytes the reader has not consumed, which `next`, needing `&mut self`, is the first to release
+        // SAFETY: the range is inside the ring; the reader has not counted it consumed, so by the promise made to `trusting` the remote writer does not write it, and the reader's own clearing needs `&mut` on the reader, which ends this borrow first
         unsafe { std::slice::from_raw_parts(self.ring_at().add(at).as_ptr(), len) }
     }
 
@@ -84,9 +105,10 @@ impl Region {
         assert!(at + len <= self.capacity);
         out.clear();
         out.reserve(len);
-        // SAFETY: as in `copy`, and the vector reserved room for `len` bytes
+        // SAFETY: as in `copy`, the cleared vector reserved room for `len` bytes, and the copy initialised that many
         unsafe {
-            ptr::copy_nonoverlapping(self.ring_at().add(at).as_ptr(), out.as_mut_ptr(), len);
+            let spare = out.spare_capacity_mut().as_mut_ptr();
+            atomic_copy_relaxed(self.ring_at().add(at).as_ptr(), spare, len);
             out.set_len(len);
         }
     }
@@ -101,13 +123,21 @@ impl Region {
 
     pub(super) fn read<T: Plain>(&self, at: usize) -> T {
         assert!(at + size_of::<T>() <= self.capacity);
-        // SAFETY: the range is inside the ring and sealed, and `Plain` makes any bytes a valid `T`
-        unsafe { ptr::read_unaligned(self.ring_at().add(at).as_ptr().cast::<T>()) }
+        let mut value = MaybeUninit::<T>::uninit();
+        // SAFETY: the range is inside the ring, which only the remote writer, outside this program, writes; `value` is this function's own and holds `size_of::<T>()` bytes, all of which the copy initialises, and `Plain` makes any bytes a valid `T`
+        unsafe {
+            atomic_copy_relaxed(
+                self.ring_at().add(at).as_ptr(),
+                value.as_mut_ptr().cast(),
+                size_of::<T>(),
+            );
+            value.assume_init()
+        }
     }
 
     fn atomic(&self, at: usize) -> &AtomicU64 {
         assert!(at.is_multiple_of(WORD) && at + WORD <= self.capacity);
-        // SAFETY: the word is aligned and inside the ring, and the remote writer only ever writes it whole or not yet
+        // SAFETY: the word is aligned and inside the ring, and an atomic may be shared with a writer outside this program
         unsafe { &*self.ring_at().add(at).as_ptr().cast::<AtomicU64>() }
     }
 

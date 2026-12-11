@@ -5,10 +5,10 @@ use {
         Key, LINE, LandingReader, Liveness, Shape, Turned,
         fanout::CHUNK,
         frame::{
-            ADVANCE_AT, BODY_AT, BODY_BITS, Header, Kind, NEXT_SEQ_AT, WORD, event_body,
+            ADVANCE_AT, BODY_AT, BODY_BITS, Header, Kind, NEXT_SEQ_AT, TRAILER, WORD, event_body,
             frame_bytes, line,
         },
-        reader::{EMPTY_POLLS_PER_LIVENESS_CHECK, STEPS_PER_NEXT},
+        reader::{EMPTY_POLLS_PER_LIVENESS_CHECK, STEPS_PER_NEXT, UNSETTLED_FOR},
     },
     hydrant::{
         Event, Received, Subscriber,
@@ -27,12 +27,12 @@ use {
 const SIZES: [usize; 6] = [0, 1, 200, 4096, 65_536, 3 << 20];
 const LARGEST: usize = 3 << 20;
 const SMALL_PAYLOAD: usize = 200;
-const SMALL_RING: usize = 1024;
+const SMALL_RING: usize = 2048;
 const TINY: usize = 8;
 const BURST: u64 = 10;
 const MEGABYTE: usize = 1 << 20;
 const CHUNKS: usize = 4;
-const LAPS: usize = 6;
+const LAPS: usize = 8;
 const FLOOD: u64 = 100;
 const STALE_SEQ: u64 = 0;
 const ABSURD_BODY: usize = u32::MAX as usize;
@@ -793,21 +793,24 @@ fn the_consumed_count_moves_once_the_reader_finds_nothing_new() {
 #[test]
 fn a_reader_that_never_idles_frees_its_ring_once_a_quarter_is_uncleared() {
     let mut rig = Rig::new(small(), Landing::Whole, 1);
-    rig.push(Item::event(1, SMALL_PAYLOAD));
-    rig.push(Item::event(2, SMALL_PAYLOAD));
-    rig.turn();
-    rig.turn();
-    let first = (LINE + frame_bytes(event_body::<u64>(SMALL_PAYLOAD))) as u64;
-    assert!(first > (SMALL_RING / 4) as u64);
+    for meta in 1..=3 {
+        rig.push(Item::event(meta, SMALL_PAYLOAD));
+        rig.turn();
+    }
+    let frame = frame_bytes(event_body::<u64>(SMALL_PAYLOAD)) as u64;
+    let (first, second) = (LINE as u64 + frame, LINE as u64 + 2 * frame);
+    assert!(first <= (SMALL_RING / 4) as u64 && second > (SMALL_RING / 4) as u64);
 
+    assert!(matches!(rig.reader(0).next(), Next::Event(_)));
     assert!(matches!(rig.reader(0).next(), Next::Event(_)));
     assert_eq!(rig.consumed(0), 0);
     assert!(matches!(rig.reader(0).next(), Next::Event(_)));
-    assert_eq!(rig.consumed(0), first);
+    assert_eq!(rig.consumed(0), second);
 }
 
 #[test]
-fn every_line_head_the_reader_consumed_is_zero_before_the_consumed_count_moves() {
+fn the_first_and_last_word_of_every_line_the_reader_consumed_are_zero_before_the_consumed_count_moves()
+ {
     let mut rig = Rig::new(small(), Landing::Whole, 1);
     for meta in 0..LAPS as u64 * 4 {
         rig.push(Item::event(meta, small_len(meta)));
@@ -816,10 +819,92 @@ fn every_line_head_the_reader_consumed_is_zero_before_the_consumed_count_moves()
 
         assert!(
             ring.chunks(LINE)
-                .all(|line| line[..WORD].iter().all(|byte| *byte == 0)),
+                .flat_map(|line| line[..WORD].iter().chain(&line[LINE - WORD..]))
+                .all(|byte| *byte == 0),
             "after event {meta}"
         );
     }
+}
+
+#[test]
+fn a_tail_seal_an_earlier_lap_left_is_cleared_before_a_frame_can_end_on_it() {
+    let mut rig: Rig = Rig::new(small(), Landing::Whole, 1);
+    let key = rig.key;
+    let (skipped, frame) = (3 * LINE, 2 * LINE);
+    let tail_at = (frame - WORD) as u64;
+    let to_end = (SMALL_RING - skipped) as u64;
+    let skip = Header::word(Kind::Skip, skipped - BODY_AT - TRAILER);
+    rig.put(0, tail_at, &key.seal(AHEAD_SEQ).to_le_bytes());
+    rig.plant(0, key.seal(0), skip, skipped);
+    let jump = line(key, 1, Kind::Jump, [to_end, AHEAD_SEQ]);
+    rig.put(0, skipped as u64, &jump);
+
+    assert!(matches!(rig.reader(0).next(), Next::Idle));
+    assert_eq!(rig.consumed(0), SMALL_RING as u64);
+    assert_eq!(rig.snapshot(0)[tail_at as usize..][..WORD], [0; WORD]);
+
+    let header = Header::word(Kind::Event, frame - BODY_AT - TRAILER);
+    rig.plant_head(0, key.seal(AHEAD_SEQ), header);
+    assert!(matches!(rig.reader(0).next(), Next::Idle));
+    rig.plant(0, key.seal(AHEAD_SEQ), header, frame);
+    let Next::Event(event) = rig.reader(0).next() else {
+        panic!("the frame landed whole");
+    };
+    assert_eq!(event.len, frame - BODY_AT - TRAILER - event_body::<u64>(0));
+}
+
+#[test]
+fn a_frame_whose_first_and_last_lines_landed_before_a_middle_one_waits_for_it() {
+    let mut rig = Rig::new(small(), Landing::Whole, 1);
+    rig.push(Item::event(1, SMALL_PAYLOAD));
+    rig.turn();
+    let whole = rig.snapshot(0);
+    let frame = LINE..LINE + frame_bytes(event_body::<u64>(SMALL_PAYLOAD));
+    let middles = (frame.start + LINE..frame.end - LINE).step_by(LINE);
+    assert!(middles.len() > 1);
+
+    for (missing, stale) in middles.zip([0, u8::MAX].into_iter().cycle()) {
+        let mut half_landed = whole.clone();
+        half_landed[missing..][..LINE].fill(stale);
+        rig.restore(0, &half_landed);
+        assert_eq!(rig.drain(0), [], "line {missing}");
+        assert_eq!(rig.drain(0), [], "line {missing}");
+    }
+
+    rig.restore(0, &whole);
+    assert_eq!(rig.drain(0), [Got::event(1, SMALL_PAYLOAD)]);
+}
+
+#[test]
+fn a_sealed_frame_whose_sum_never_matches_ends_the_stream_once_it_had_time_to_settle() {
+    let mut rig = Rig::new(small(), Landing::Whole, 1);
+    rig.push(Item::event(1, SMALL_PAYLOAD));
+    rig.turn();
+    let payload_at = (LINE + BODY_AT + event_body::<u64>(0)) as u64;
+    rig.put(0, payload_at, &[!pattern(1, 1)[0]]);
+
+    assert!(matches!(rig.reader(0).next(), Next::Idle));
+    assert!(matches!(rig.reader(0).next(), Next::Idle));
+    thread::sleep(UNSETTLED_FOR);
+    assert!(matches!(rig.reader(0).next(), Next::Gone));
+}
+
+#[test]
+fn a_torn_frame_is_stepped_over_whatever_its_unfinished_body_and_sum_hold() {
+    let mut rig: Rig = Rig::new(small(), Landing::Whole, 1);
+    let key = rig.key;
+    let skipped = 3 * LINE;
+    let skip = Header::word(Kind::Skip, skipped - BODY_AT - TRAILER);
+    rig.plant(0, key.seal(0), skip, skipped);
+    rig.put(0, BODY_AT as u64, &[u8::MAX; LINE]);
+    rig.put(
+        0,
+        skipped as u64,
+        &line(key, 1, Kind::Jump, [LINE as u64, 1]),
+    );
+
+    assert!(matches!(rig.reader(0).next(), Next::Idle));
+    assert_eq!(rig.consumed(0), (skipped + LINE) as u64);
 }
 
 #[test]
@@ -936,16 +1021,16 @@ fn fuzzed_ring_bytes_never_panic_the_reader() {
         let header = (u64::from(kind) << BODY_BITS) | body as u64;
         let frame = frame_bytes(body);
         let seal = rig.key.seal(0);
-        match frame <= SMALL_RING {
-            true => rig.plant(0, seal, header, frame),
-            false => rig.plant_head(0, seal, header),
-        }
         rig.put(0, ADVANCE_AT as u64, &random.word_for_line().to_le_bytes());
         rig.put(
             0,
             NEXT_SEQ_AT as u64,
             &random.below(LINE as u64).to_le_bytes(),
         );
+        match frame <= SMALL_RING {
+            true => rig.plant(0, seal, header, frame),
+            false => rig.plant_head(0, seal, header),
+        }
         let reader = rig.reader(0);
         for _ in 0..FUZZ_NEXTS {
             let len = match reader.next() {
