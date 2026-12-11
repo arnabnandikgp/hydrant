@@ -289,10 +289,15 @@ impl Mapped {
         if mapped == libc::MAP_FAILED {
             return Err(io::Error::last_os_error());
         }
-        Ok(Self {
+        let mapped = Self {
             base: NonNull::new(mapped.cast()).ok_or_else(io::Error::last_os_error)?,
             len,
-        })
+        };
+        // SAFETY: the range is the whole mapping just made
+        match unsafe { libc::madvise(mapped.base.as_ptr().cast(), len, libc::MADV_DONTFORK) } {
+            0 => Ok(mapped),
+            _ => Err(io::Error::last_os_error()),
+        }
     }
 
     pub(super) fn register(&self, domain: &Arc<Domain>, access: Access) -> io::Result<Region> {

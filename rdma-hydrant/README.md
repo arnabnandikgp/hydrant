@@ -122,6 +122,7 @@ A light load (940 events a second, 2.2 KB on average, in bursts of about five):
 - Without a secret, anyone who can connect to the exporter's address can read the whole stream. See [Security](#security).
 - The reader trusts the exporter it connects to: the exporter writes straight into the reader's memory, so a faulty exporter can corrupt what the reader is reading.
 - The default reader copies each payload out of its ring. `connect_trusting` lends it instead and is `unsafe` because it relies on the exporter.
+- A child process does not inherit the reader's ring or the exporter's staging. A `fork` in the host process cannot move the pages the NIC uses, and a child that touches them faults.
 
 ## Security
 
