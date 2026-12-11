@@ -31,6 +31,8 @@ cargo bench -p solana-hydrant --bench grpc_load -- 127.0.0.1:10000 4
 
 `grpc_load <addr> <clients> [owner:<pubkey> | accounts:<pubkey>,...] [gzip | zstd]` opens that many subscriptions and prints messages, uncompressed bytes and throughput per client. With an encoding it accepts compressed responses.
 
+It also prints latency percentiles, per client and over all clients. The latency of an account update is the client's wall clock when the message is decoded, minus the update's `created_at`. `created_at` is the publisher's stamp mapped to wall time, or the daemon's wall clock when the publisher did not stamp the update. So the figure is only meaningful when the client's clock agrees with the daemon's, as it does on the same machine. Clients are numbered in the order they were started. Percentiles come from a histogram and are rounded up by at most 1.6%.
+
 ## Commands
 
 | command | does |

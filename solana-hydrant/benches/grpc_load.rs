@@ -5,7 +5,16 @@ use {
     bytes::Buf,
     clap::Parser,
     http::uri::PathAndQuery,
-    std::{str::FromStr, thread, time::Instant},
+    prost::{
+        Message,
+        encoding::{DecodeContext, WireType, decode_key, decode_varint, skip_field},
+    },
+    prost_types::Timestamp,
+    std::{
+        str::FromStr,
+        thread,
+        time::{Instant, SystemTime, UNIX_EPOCH},
+    },
     tokio::runtime::Builder,
     tonic::{
         Request, Status,
@@ -20,34 +29,163 @@ use {
 };
 
 const SUBSCRIBE: &str = "/geyser.Geyser/Subscribe";
+const UPDATE_ACCOUNT: u32 = 2;
+const UPDATE_CREATED_AT: u32 = 11;
+const NANOS_PER_SECOND: u64 = 1_000_000_000;
+const NANOS_PER_MICRO: f64 = 1_000.0;
+const SUB_BUCKET_BITS: u32 = 6;
+const SUB_BUCKETS: usize = 1 << SUB_BUCKET_BITS;
+const BUCKETS: usize = (u64::BITS - SUB_BUCKET_BITS + 1) as usize * SUB_BUCKETS;
+const PER_TEN_THOUSAND: u64 = 10_000;
+const QUANTILES: [(&str, u64); 4] = [
+    ("p50", 5_000),
+    ("p90", 9_000),
+    ("p99", 9_900),
+    ("p99.9", 9_990),
+];
 
-struct MessageLen;
+struct Arrival {
+    len: usize,
+    latency_ns: Option<u64>,
+}
 
-impl Decoder for MessageLen {
-    type Item = usize;
+struct Arrivals;
+
+impl Decoder for Arrivals {
+    type Item = Arrival;
     type Error = Status;
 
-    fn decode(&mut self, message: &mut DecodeBuf<'_>) -> Result<Option<usize>, Status> {
+    fn decode(&mut self, message: &mut DecodeBuf<'_>) -> Result<Option<Arrival>, Status> {
+        let received_ns = wall_ns();
         let len = message.remaining();
-        message.advance(len);
-        Ok(Some(len))
+        let latency_ns =
+            account_created_at_ns(message).map(|created| received_ns.saturating_sub(created));
+        message.advance(message.remaining());
+        Ok(Some(Arrival { len, latency_ns }))
     }
+}
+
+fn wall_ns() -> u64 {
+    let since_epoch = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    u64::try_from(since_epoch.as_nanos()).unwrap_or(u64::MAX)
+}
+
+fn account_created_at_ns(message: &mut impl Buf) -> Option<u64> {
+    let (mut account, mut created_at) = (false, None);
+    while message.has_remaining() {
+        match decode_key(message).ok()? {
+            (UPDATE_CREATED_AT, WireType::LengthDelimited) => {
+                let len = usize::try_from(decode_varint(message).ok()?).ok()?;
+                if len > message.remaining() {
+                    return None;
+                }
+                created_at = timestamp_ns(&Timestamp::decode((&mut *message).take(len)).ok()?);
+            }
+            (tag, wire) => {
+                account |= tag == UPDATE_ACCOUNT;
+                skip_field(wire, tag, message, DecodeContext::default()).ok()?;
+            }
+        }
+    }
+    created_at.filter(|_| account)
+}
+
+fn timestamp_ns(timestamp: &Timestamp) -> Option<u64> {
+    let seconds = u64::try_from(timestamp.seconds).ok()?;
+    let nanos = u64::try_from(timestamp.nanos).ok()?;
+    seconds.checked_mul(NANOS_PER_SECOND)?.checked_add(nanos)
+}
+
+struct Latencies {
+    counts: Vec<u64>,
+    count: u64,
+    max_ns: u64,
+}
+
+impl Latencies {
+    fn new() -> Self {
+        Self {
+            counts: vec![0; BUCKETS],
+            count: 0,
+            max_ns: 0,
+        }
+    }
+
+    fn record(&mut self, latency_ns: u64) {
+        self.counts[bucket(latency_ns)] += 1;
+        self.count += 1;
+        self.max_ns = self.max_ns.max(latency_ns);
+    }
+
+    fn merge(&mut self, other: &Self) {
+        for (count, more) in self.counts.iter_mut().zip(&other.counts) {
+            *count += more;
+        }
+        self.count += other.count;
+        self.max_ns = self.max_ns.max(other.max_ns);
+    }
+
+    fn at(&self, per_ten_thousand: u64) -> u64 {
+        let rank = (self.count * per_ten_thousand)
+            .div_ceil(PER_TEN_THOUSAND)
+            .max(1);
+        let mut seen = 0;
+        for (bucket, count) in self.counts.iter().enumerate() {
+            seen += count;
+            if seen >= rank {
+                return ceiling(bucket).min(self.max_ns);
+            }
+        }
+        self.max_ns
+    }
+
+    fn summary(&self) -> String {
+        if self.count == 0 {
+            return "latency: no stamped account updates".to_owned();
+        }
+        let micros = |ns: u64| ns as f64 / NANOS_PER_MICRO;
+        let mut line = format!("latency us over {} updates:", self.count);
+        for (name, quantile) in QUANTILES {
+            line += &format!(" {name}={:.1}", micros(self.at(quantile)));
+        }
+        line + &format!(" max={:.1}", micros(self.max_ns))
+    }
+}
+
+fn bucket(latency_ns: u64) -> usize {
+    if latency_ns < SUB_BUCKETS as u64 {
+        return latency_ns as usize;
+    }
+    let shift = latency_ns.ilog2() - SUB_BUCKET_BITS;
+    let sub = (latency_ns >> shift) as usize & (SUB_BUCKETS - 1);
+    (shift as usize + 1) * SUB_BUCKETS + sub
+}
+
+fn ceiling(bucket: usize) -> u64 {
+    if bucket < SUB_BUCKETS {
+        return bucket as u64;
+    }
+    let shift = bucket / SUB_BUCKETS - 1;
+    let floor = ((SUB_BUCKETS + bucket % SUB_BUCKETS) as u64) << shift;
+    floor + ((1 << shift) - 1)
 }
 
 struct Counting;
 
 impl Codec for Counting {
     type Encode = SubscribeRequest;
-    type Decode = usize;
+    type Decode = Arrival;
     type Encoder = <ProstCodec<SubscribeRequest, SubscribeUpdate> as Codec>::Encoder;
-    type Decoder = MessageLen;
+    type Decoder = Arrivals;
 
     fn encoder(&mut self) -> Self::Encoder {
         ProstCodec::<SubscribeRequest, SubscribeUpdate>::default().encoder()
     }
 
-    fn decoder(&mut self) -> MessageLen {
-        MessageLen
+    fn decoder(&mut self) -> Arrivals {
+        Arrivals
     }
 }
 
@@ -55,6 +193,7 @@ struct Outcome {
     messages: u64,
     bytes: u64,
     seconds: f64,
+    latencies: Latencies,
 }
 
 #[derive(Clone)]
@@ -124,16 +263,20 @@ fn main() {
             })
         })
         .collect();
+    let mut all = Latencies::new();
     for (index, thread) in threads.into_iter().enumerate() {
         let outcome = thread.join().unwrap();
         println!(
-            "client {index}: {} messages, {:.1} MB, {:.3} s, {:.1} MB/s",
+            "client {index}: {} messages, {:.1} MB, {:.3} s, {:.1} MB/s, {}",
             outcome.messages,
             outcome.bytes as f64 / 1e6,
             outcome.seconds,
-            outcome.bytes as f64 / 1e6 / outcome.seconds
+            outcome.bytes as f64 / 1e6 / outcome.seconds,
+            outcome.latencies.summary()
         );
+        all.merge(&outcome.latencies);
     }
+    println!("all clients: {}", all.summary());
 }
 
 fn request(filter: SubscribeRequestFilterAccounts) -> SubscribeRequest {
@@ -174,13 +317,17 @@ async fn run_client(
         .unwrap()
         .into_inner();
     let (mut messages, mut bytes) = (0, 0);
+    let mut latencies = Latencies::new();
     let mut started = None;
     loop {
         match stream.message().await {
-            Ok(Some(len)) => {
+            Ok(Some(Arrival { len, latency_ns })) => {
                 started.get_or_insert_with(Instant::now);
                 messages += 1;
                 bytes += len as u64;
+                if let Some(latency_ns) = latency_ns {
+                    latencies.record(latency_ns);
+                }
             }
             Ok(None) => break,
             Err(status) => {
@@ -193,5 +340,6 @@ async fn run_client(
         messages,
         bytes,
         seconds: started.map_or(0.0, |started| started.elapsed().as_secs_f64()),
+        latencies,
     }
 }
