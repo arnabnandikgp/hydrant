@@ -85,7 +85,7 @@ Requests may be gzip or zstd. Responses follow the plugin's (tonic's) rule:
 - A non-OK status with a resume slot ends with `, resubscribe with from_slot <slot>` and has the trailer `x-hydrant-resume-slot: <slot>`. Resubscribing from it leaves no gap.
 - The resume slot is never one the server would refuse. If the last sent slot is below `first_available`, the status names `first_available`. The rest of the older slot is lost.
 - `<cause>` is the Rust `Debug` text of the cause and may change.
-- A `Reconnected` gap starts a new generation. Its resume slot is one above the highest slot held before. New updates sit at or above it in replay order, whatever their own slot. Replays from below it get `OUT_OF_RANGE`. So a client that follows the resume slot misses nothing, even after a validator restart from an older snapshot.
+- A `Reconnected` gap starts a new generation. Its resume slot is one above the highest slot held before. New updates sit at or above it in replay order, whatever their own slot. Replays from below it get `OUT_OF_RANGE`. If the first update after the gap has a slot above the resume slot, replays from below that slot get `OUT_OF_RANGE` too. So a client that follows the resume slot misses nothing, even after a validator restart from an older snapshot.
 
 A client that keeps the connection open but stops reading gets no status:
 

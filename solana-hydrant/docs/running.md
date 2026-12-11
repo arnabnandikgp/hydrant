@@ -238,10 +238,10 @@ The default keeps at least 150 slots (the geyser plugin's replay depth) for any 
 
 Gap causes:
 
-- `torn`: update read without its head or with a cell missing. One per update.
+- `torn`: update read without its head, with a cell missing, or with a cell not cut as the publisher cuts it (every cell full but the last, the last not empty), or a large update the shared journal had no free slot for. One per update.
 - `reconnected`: ring replaced.
 - `dropped`: refused or overwritten by the ring while attached. Counted when the lane next publishes.
-- `missed_before_attach`: published before first attach and no longer in the ring.
+- `missed_before_attach`: published before first attach and no longer in the ring. Also reported by the first update of a lane after a reconnect: the exact count for a publisher that went on across it, everything it published before for a new one.
 - `publisher_gone`, `abandoned`.
 
 Close reasons: `gap`, `lagged`, `overrun`, `incomplete`, `shutdown`, `source_exhausted`, `client` (left while streaming), `stalled` (evicted, stream reset). Each close also logs `session closed peer <addr> reason <reason>`. The shard thread only queues the line: a `hydrant-log` thread writes it, so a stopped terminal or a full pipe never blocks a shard. Up to 1024 lines wait. Further ones are dropped and counted, and the next line written is preceded by `log: dropped <n> lines` on stderr. The `--subscription-limit log` line and the certificate reload line go the same way.
