@@ -9,7 +9,7 @@ use {
     std::{
         env, fs, io,
         io::{BufRead, BufReader, Read, Write},
-        net::{Ipv4Addr, SocketAddr},
+        net::{IpAddr, Ipv4Addr, SocketAddr},
         path::{Path, PathBuf},
         process::{self, Child, ChildStdout, Command, Stdio},
         slice,
@@ -24,7 +24,7 @@ const PACE: &str = "RDMA_HYDRANT_PACE";
 const DAEMON_TEST: &str = "daemon";
 const EXPORTER_TEST: &str = "exporter";
 const LISTENING: &str = "exporter listening on ";
-const LOOPBACK: &str = "127.0.0.1:0";
+const TEST_ADDR: &str = "RDMA_HYDRANT_TEST_ADDR";
 const WILDCARD: &str = "0.0.0.0:0";
 const SCHEMA: u64 = 0x5EED;
 const BUDGET: usize = 16 << 20;
@@ -81,6 +81,11 @@ const STOPPED: &str = "stopped";
 const STEADY: &str = "steady";
 const GUARDED: &str = "guarded";
 const REPLACED: &str = "replaced";
+const HUGE: &str = "huge";
+const HUGE_BUDGET: usize = 256 << 20;
+const HUGE_LARGEST_UPDATE: usize = 16 << 20;
+const HUGE_EVENTS: u64 = 4;
+const HUGE_BYTES: usize = 12 << 20;
 const SECRET_BYTE: u8 = 0x5a;
 const WRONG_BYTE: u8 = 0xa5;
 
@@ -475,6 +480,28 @@ fn a_reader_arriving_after_the_journal_ended_is_served_the_journal_that_replaced
 }
 
 #[test]
+#[ignore = "needs an RDMA device"]
+fn events_larger_than_a_software_device_carries_in_one_write_arrive_whole() {
+    let dir = scratch(HUGE);
+    let mut daemon = Spawned::daemon(&dir, HUGE);
+    let _same_box = Follower::<Id>::attach_when_serving(&dir, SCHEMA).unwrap();
+    let mut exporter = Serving::start(&dir, Pace::Spinning);
+    let remotes = exporter.connect(2);
+
+    daemon.go();
+    let followed = follow_on_threads(tracked(remotes), HUGE_EVENTS - 1, huge_payload);
+    let snapshot = exporter.snapshot();
+
+    for reader in &followed {
+        assert_eq!(reader.ids, (0..HUGE_EVENTS).collect::<Vec<_>>());
+        assert!(reader.intact);
+    }
+    assert_eq!(snapshot.dropped, 0);
+    exporter.stop().unwrap();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 #[ignore = "spawned as the daemon of the end-to-end tests"]
 fn daemon() {
     let (Ok(dir), Ok(plan)) = (env::var(DIR), env::var(PLAN)) else {
@@ -482,6 +509,7 @@ fn daemon() {
     };
     let (budget, largest_update) = match plan.as_str() {
         MIXED => (BUDGET, LARGEST_UPDATE),
+        HUGE => (HUGE_BUDGET, HUGE_LARGEST_UPDATE),
         _ => (STALL_BUDGET, STALL_LARGEST_UPDATE),
     };
     let config = JournalConfig {
@@ -496,6 +524,7 @@ fn daemon() {
         FLEET => (FLEET_EVENTS, fleet_payload),
         LAG => (LAG_EVENTS, lag_payload),
         STEADY => (STEADY_EVENTS, steady_payload),
+        HUGE => (HUGE_EVENTS, huge_payload),
         _ => (EVENTS, mixed_payload),
     };
     for first in (0..events).step_by(BURST as usize) {
@@ -515,7 +544,7 @@ fn exporter() {
         return;
     };
     let pace: Pace = pace.parse().unwrap();
-    let exporter = Exporter::<Id>::bind(Path::new(&dir), LOOPBACK).unwrap();
+    let exporter = Exporter::<Id>::bind(Path::new(&dir), (test_address(), 0)).unwrap();
     println!("{LISTENING}{}", exporter.local_addr().unwrap());
     std::io::stdout().flush().unwrap();
     exporter.serve(pace).unwrap();
@@ -543,7 +572,7 @@ impl Serving {
 
     fn over(exporter: Exporter<Id>, pace: Pace) -> Self {
         let port = exporter.local_addr().unwrap().port();
-        let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+        let addr = SocketAddr::from((test_address(), port));
         let (stop, counters) = (exporter.stopper(), exporter.counters());
         let serving = thread::spawn(move || exporter.serve(pace));
         Self {
@@ -666,6 +695,14 @@ impl Drop for Spawned {
     }
 }
 
+/// The address the tests reach their RDMA device through: `RDMA_HYDRANT_TEST_ADDR` when set, which picks the device that carries it, and otherwise loopback, which picks the first active RoCE v2 port with an IPv4 address.
+fn test_address() -> IpAddr {
+    match env::var(TEST_ADDR) {
+        Ok(address) => address.parse().expect("an IP address to test through"),
+        Err(_) => Ipv4Addr::LOCALHOST.into(),
+    }
+}
+
 fn scratch(name: &str) -> PathBuf {
     let dir = env::temp_dir().join(format!("rdma-hydrant-{name}-{}", process::id()));
     let _ = fs::remove_dir_all(&dir);
@@ -691,6 +728,10 @@ fn fleet_payload(id: u64) -> Vec<u8> {
 
 fn steady_payload(id: u64) -> Vec<u8> {
     pattern(id, STEADY_BYTES)
+}
+
+fn huge_payload(id: u64) -> Vec<u8> {
+    pattern(id, HUGE_BYTES)
 }
 
 fn lag_payload(id: u64) -> Vec<u8> {

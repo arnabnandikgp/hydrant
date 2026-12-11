@@ -134,6 +134,10 @@ The event data on the wire is never encrypted. RoCE carries it in clear and anyo
 
 The default reader trusts nothing it reads from its ring before both seals of a frame match. `connect_trusting` also trusts the exporter never to write over bytes the reader has not consumed.
 
+## Tests
+
+`cargo test -p rdma-hydrant -- --include-ignored --test-threads=1` also runs the tests that need an RDMA device. They reach it through loopback, which picks the first active RoCE v2 port with an IPv4 address, in the order of the device names. Set `RDMA_HYDRANT_TEST_ADDR` to an address of this machine to run them on the device that carries it, for example a soft-RoCE one.
+
 ## License
 
 Apache-2.0
