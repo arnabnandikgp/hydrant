@@ -29,7 +29,10 @@ use {
     region::Backing,
     std::{
         marker::PhantomData,
-        sync::{Arc, atomic::AtomicU64},
+        sync::{
+            Arc,
+            atomic::{AtomicU64, Ordering::Relaxed},
+        },
     },
     wake::PortSlot,
 };
@@ -64,6 +67,8 @@ const SEQ_MASK: u64 = !CLOSED;
 const DEFAULT_BUDGET: usize = 1 << 30;
 const ADDRESSABLE_BYTES: u64 = isize::MAX as u64;
 const DRAFT_SLACK: usize = INLINE_RESERVATION_MAX;
+
+static JOURNALS: AtomicU64 = AtomicU64::new(0);
 
 pub struct Opened<M: Meta> {
     pub writer: Writer<M>,
@@ -130,6 +135,7 @@ pub(crate) struct Journal<M> {
     parked: Box<[CachePadded<AtomicU64>]>,
     slots: Box<[CachePadded<PortSlot>]>,
     stats: CachePadded<PumpCells>,
+    id: u64,
     meta: PhantomData<fn() -> M>,
 }
 
@@ -148,6 +154,7 @@ impl<M> Journal<M> {
                 .map(|_| CachePadded::new(PortSlot::default()))
                 .collect(),
             stats: CachePadded::new(PumpCells::default()),
+            id: JOURNALS.fetch_add(1, Relaxed),
             meta: PhantomData,
         }
     }

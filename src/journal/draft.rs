@@ -1,4 +1,6 @@
-use super::{INLINE_RESERVATION_MAX, large::LargeBuf};
+use super::{DRAFT_SLACK, INLINE_RESERVATION_MAX, large::LargeBuf};
+
+pub(super) const LARGEST_ROOM: usize = u32::MAX as usize - DRAFT_SLACK;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Room {
@@ -8,8 +10,11 @@ pub struct Room {
 }
 
 impl Room {
+    /// It saturates, and `Writer::draft` refuses a total no record can name.
     pub fn total(&self) -> usize {
-        self.prefix + self.data + self.suffix
+        self.prefix
+            .saturating_add(self.data)
+            .saturating_add(self.suffix)
     }
 
     pub fn is_large(&self) -> bool {
@@ -18,7 +23,7 @@ impl Room {
 }
 
 pub(super) enum Home {
-    Arena { slot: u32, epoch: u32, start: u32 },
+    Arena { slot: u32, start: u32, epoch: u64 },
     Large(LargeBuf),
 }
 
@@ -30,6 +35,7 @@ pub(super) struct Marks {
 
 #[must_use = "a draft holds journal memory until it is committed or discarded"]
 pub struct Draft {
+    pub(super) journal: u64,
     pub(super) home: Home,
     pub(super) prefix_room: u32,
     pub(super) bound: u32,

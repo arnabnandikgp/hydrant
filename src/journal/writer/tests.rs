@@ -740,3 +740,124 @@ fn a_publisher_claiming_the_largest_loss_and_horizon_cannot_overflow_the_counter
 
     assert_eq!(writer.stats().lost_events, u64::MAX);
 }
+
+fn framed_room() -> Room {
+    Room {
+        prefix: 0,
+        data: 8,
+        suffix: 8,
+    }
+}
+
+#[test]
+fn bytes_written_after_a_suffix_was_framed_drop_the_suffix_and_the_wire_stays_inside_the_draft() {
+    let Opened {
+        mut writer,
+        mut ports,
+        ..
+    } = open_tiny::<Id>(SEGMENT, 4, 1);
+    let mut draft = writer.draft(framed_room());
+    writer.frame(&mut draft).put_suffix(&[7; 8]);
+    writer.write(&mut draft, &[1; 16]);
+    let sealed = Sealed::new(draft, Id(1), 1);
+
+    assert_eq!(writer.wire(&sealed), &[1; 16]);
+    writer.commit(sealed);
+    writer.end_sweep(SweepStats::default());
+
+    assert_eq!(payloads(&mut ports[0]), vec![(1, vec![1; 16])]);
+}
+
+#[test]
+#[should_panic]
+fn a_suffix_longer_than_what_the_data_left_of_the_draft_is_refused() {
+    let Opened { mut writer, .. } = open_tiny::<Id>(SEGMENT, 4, 1);
+    let mut draft = writer.draft(framed_room());
+    writer.write(&mut draft, &[1; 12]);
+
+    writer.frame(&mut draft).put_suffix(&[7; 8]);
+}
+
+#[test]
+#[should_panic]
+fn a_prefix_longer_than_its_room_is_refused() {
+    let Opened { mut writer, .. } = open_tiny::<Id>(SEGMENT, 4, 1);
+    let mut draft = writer.draft(framed_room());
+
+    writer.frame(&mut draft).put_prefix(&[7; 1]);
+}
+
+#[test]
+#[should_panic(expected = "a draft's room is larger than a record can name")]
+fn a_room_whose_parts_overflow_when_added_is_refused() {
+    let Opened { mut writer, .. } = open_tiny::<Id>(SEGMENT, 4, 1);
+
+    let _ = writer.draft(Room {
+        prefix: usize::MAX,
+        data: 2,
+        suffix: 0,
+    });
+}
+
+#[test]
+#[should_panic(expected = "a draft's room is larger than a record can name")]
+fn a_room_longer_than_a_record_can_name_is_refused_before_any_memory_is_taken() {
+    let Opened { mut writer, .. } = open_tiny::<Id>(SEGMENT, 4, 1);
+
+    let _ = writer.draft(Room {
+        prefix: 0,
+        data: u32::MAX as usize,
+        suffix: 1,
+    });
+}
+
+fn two_writers() -> (Writer<Id>, Writer<Id>) {
+    let first = open_tiny::<Id>(SEGMENT, 4, 1).writer;
+    let second = open_tiny::<Id>(SEGMENT, 4, 1).writer;
+    (first, second)
+}
+
+#[test]
+#[should_panic(expected = "a draft belongs to the journal that made it")]
+fn a_draft_cannot_be_written_through_the_writer_of_another_journal() {
+    let (mut first, mut second) = two_writers();
+    let mut draft = first.draft(framed_room());
+
+    second.write(&mut draft, &[1; 8]);
+}
+
+#[test]
+#[should_panic(expected = "a draft belongs to the journal that made it")]
+fn a_draft_cannot_be_framed_through_the_writer_of_another_journal() {
+    let (mut first, mut second) = two_writers();
+    let mut draft = first.draft(framed_room());
+
+    second.frame(&mut draft).put_suffix(&[1; 8]);
+}
+
+#[test]
+#[should_panic(expected = "a draft belongs to the journal that made it")]
+fn a_draft_cannot_be_read_through_the_writer_of_another_journal() {
+    let (mut first, second) = two_writers();
+    let sealed = Sealed::new(drafted(&mut first, 1), Id(1), 1);
+
+    let _ = second.wire(&sealed);
+}
+
+#[test]
+#[should_panic(expected = "a draft belongs to the journal that made it")]
+fn a_draft_cannot_be_committed_to_another_journal() {
+    let (mut first, mut second) = two_writers();
+    let sealed = Sealed::new(drafted(&mut first, 1), Id(1), 1);
+
+    second.commit(sealed);
+}
+
+#[test]
+#[should_panic(expected = "a draft belongs to the journal that made it")]
+fn a_draft_cannot_be_discarded_into_another_journal() {
+    let (mut first, mut second) = two_writers();
+    let draft = drafted(&mut first, 1);
+
+    second.discard(draft);
+}
