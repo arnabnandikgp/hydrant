@@ -89,16 +89,29 @@ The TCP connection stays open for liveness: the reader treats its close as the e
 
 ## Performance
 
-Measured on one machine, through the internal loopback of a Mellanox ConnectX-4 Lx (RoCE v2, MTU 1024): both queue pairs sit on the same NIC, so the numbers contain the NIC and both processes but no cable, no switch and no second machine. The load has the shape of Solana mainnet account updates: about 9,300 a second in bursts, 6 KB on average, about 25 a second near 1 MB. Time runs from the publish to the reader holding the event, in microseconds, in steady state, one run of 330 s per row.
+Measured on one machine, through the internal loopback of a Mellanox ConnectX-4 Lx (RoCE v2, MTU 1024): both ends sit on the same NIC, so the numbers contain the NIC and both processes but no cable, no switch and no second machine. Time runs from the publish to the reader holding the event, p50 / p99 / p99.9 in µs, one run of 330 s per row. One exporter with a spinning serving thread serves every reader.
 
-| Reader | p50 | p99 | p99.9 |
-|---|---|---|---|
-| Same machine, shared memory | 6.2 | 26 | 360 |
-| RDMA, exporter spinning | 10.5 | 98 | 549 |
-| RDMA, exporter parking | 12.6 | 99 | 529 |
-| RDMA, two readers, exporters spinning | 11.8 | 278 | 711 |
+Solana mainnet-shaped account updates (9,300 a second, 6 KB on average, about 25 a second near 1 MB):
 
-One write of a 4 KiB frame is visible to the reader 1.9 µs after it is posted. A 1 MB event takes about 270 µs to cross this NIC, and the events behind it wait: that sets the p99. Two readers share the NIC, so a large event takes each of them longer.
+| Readers | RDMA | Same machine, shared memory |
+|---|---|---|
+| 1 | 12.0 / 263 / 796 | 6.9 / 106 / 552 |
+| 1, `connect_trusting` | 11.9 / 210 / 720 | |
+| 16 | 30.1 / 4,240 / 6,673 | 7.1 / 99 / 556 |
+
+A light load (940 events a second, 2.2 KB on average, in bursts of about five):
+
+| Readers | RDMA | Same machine, shared memory |
+|---|---|---|
+| 2 | 17.4 / 35 / 196 | 10.5 / 20 / 177 |
+| 16 | 30.6 / 83 / 159 | 10.7 / 20 / 121 |
+| 256 | 227 / 957 / 1,189 | 10.9 / 20 / 120 |
+| 1,000 | 841 / 3,831 / 5,353 | 10.9 / 20 / 136 |
+
+- The exporter uses one core at every reader count, and pins 66 to 75 MB on the light load and 131 MB on the mainnet-shaped one. Nothing is allocated per reader beyond its queue pair.
+- Latency grows with readers because every reader's bytes cross the NIC: while a write is outstanding the exporter moves 6.6 GB/s, and this NIC's loopback carries 6.4 to 6.5 GB/s. A burst of 12 KB to 1,000 readers is 12 MB, and a reader waits half of that on average.
+- One write of a 4 KiB frame is visible to the reader 1.9 µs after it is posted. A 1 MB event takes about 270 µs to cross this NIC, and the events behind it wait: that sets the p99 on the mainnet-shaped load, 16 times over with 16 readers.
+- Readers on other machines were not measured.
 
 ## What to know
 

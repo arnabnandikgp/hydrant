@@ -10,28 +10,36 @@ publisher threads -> ring (shared memory) -> pump -> journal -> readers
 
 ## Against the Solana geyser plugin
 
-[`solana-hydrant`](solana-hydrant) serves a validator's account updates in place of the geyser plugin:
+[`solana-hydrant`](solana-hydrant) serves a validator's account updates in place of the geyser plugin, in three ways:
 
-| Use | When your reader is | Readers | hydrant, median | geyser plugin, median | |
-|---|---|---|---|---|---|
-| **shared ring** | on the validator's machine | 1 | 8 µs | 17 µs | **2x faster** |
-| **RDMA** | on another machine with an RDMA NIC (measured through one NIC's loopback) | 1 | 12 µs | 17 µs | **1.4x faster** |
-| **gRPC** | anywhere, in any number | 16 | 28 µs | 42 µs | **1.5x faster** |
-| | | 1 | 19 µs | 17 µs | plugin 2 µs ahead |
+- **shared ring**: the reader is on the validator's machine.
+- **RDMA**: the reader is on another machine with an RDMA NIC.
+- **gRPC**: the reader is anywhere.
 
-The validator spends **3.8x less time per update** with one client, 216 ns against 826 ns, and 2.4x less with 16.
+Time from the validator publishing an update to the client holding it, p50 / p99. Every client receives every update.
 
-On a lighter load (about 800 updates a second, an earlier build), up to 1,000 clients, p50 / p99:
+Mainnet-shaped load (9,300 updates a second, 6 KB on average, some near 1 MB):
 
-| Clients | geyser plugin | hydrant gRPC | hydrant RDMA (estimated) |
-|---|---|---|---|
-| 16 | 37 µs / 190 µs | **21 µs / 83 µs** | 5 µs / 18 µs |
-| 256 | 1.8 ms / 32 ms | **0.3 ms / 1.4 ms** | 25 µs / 57 µs |
-| 1,000 | 7.4 ms / 184 ms | **1.9 ms / 21 ms** | 0.09 ms / 0.18 ms |
+| Clients | geyser plugin | hydrant gRPC | hydrant shared ring | hydrant RDMA |
+|---|---|---|---|---|
+| 2 | 18 µs / 372 µs | 19 µs / 184 µs | **7 µs / 106 µs** | 12 µs / 263 µs (1 reader) |
+| 16 | 39 µs / 5.2 ms | 26 µs / 1.8 ms | **7 µs / 99 µs** | 30 µs / 4.2 ms |
 
-gRPC is measured at every row, and it serves 1,000 clients with 0.7 cores outside the validator, against 2.2 cores inside it for the plugin. RDMA is measured with one reader, where it is faster than gRPC: 12 µs against 19 µs. Its other rows are estimates for small updates and readers on separate machines, from the measured cost of one thread writing to that many readers through the NIC (0.16 µs per reader); the exporter that serves many readers that way is being built.
+Light load (940 updates a second, 2.2 KB on average):
 
-All figures are measured on one machine. Every figure and how it was measured: [measurements](solana-hydrant/docs/benchmarks.md).
+| Clients | geyser plugin | hydrant gRPC | hydrant shared ring | hydrant RDMA |
+|---|---|---|---|---|
+| 2 | 23 µs / 44 µs | 23 µs / 46 µs | **11 µs / 20 µs** | 17 µs / 35 µs |
+| 16 | 41 µs / 70 µs | 32 µs / 52 µs | **11 µs / 20 µs** | 31 µs / 83 µs |
+| 256 | 268 µs / 730 µs | 184 µs / 485 µs | **11 µs / 20 µs** | 227 µs / 957 µs |
+| 1,000 | 1.3 ms / 5.9 ms | 0.7 ms / 4.5 ms | **11 µs / 20 µs** | 0.8 ms / 3.8 ms |
+
+- **Shared ring**: 2.6x faster than the plugin at the median with 2 clients, and it does not slow down with more readers: 11 µs at 1,000, where the plugin takes 1.3 ms.
+- **gRPC**: level with the plugin at 2 clients, with half the p99 on the mainnet-shaped load. 1.3x to 1.5x faster at 16, 1.5x at 256 and 1.9x at 1,000.
+- **RDMA**: 1.5x faster than the plugin with one reader and 1.3x at 2 and 16. With 1,000 readers one exporter thread serves them all in 1.6x less time than the plugin. Both ends were on one machine, through one NIC's loopback, so every reader's bytes cross that one NIC, which gRPC on the same machine never touches: that is why gRPC is ahead of RDMA here at 256 readers and at the median at 1,000.
+- **Load on the validator**: publishing costs the validator 216 ns per update against 826 ns for the plugin. Serving 1,000 clients takes 2.9 cores outside the validator for gRPC, 1 core for the RDMA exporter and 0.01 cores for the shared ring, against 4.9 cores inside the validator for the plugin.
+
+All figures are from one machine, one run of 330 s per cell. A mainnet-rate stream to 256 or more clients (14 GB/s and up) is more than that machine moves, so the mainnet-shaped load stops at 16. Every figure and how it was measured: [measurements](solana-hydrant/docs/benchmarks.md).
 
 ## Features
 
