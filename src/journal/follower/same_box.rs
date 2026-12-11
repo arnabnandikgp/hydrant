@@ -9,12 +9,13 @@ mod linux {
         super::super::{
             AttachError, Parked, Why,
             geometry::{HEAD_AT, LARGE_AT_AT, OCTAVES_AT},
-            transport::{Spare, Transport, Width},
+            transport::{Spare, Transport, Width, load_mapped},
         },
         crate::{
             journal::{
                 bell::{
-                    BELL_BYTES, BELL_LINK, BELL_MAGIC, BELL_VERSION, MAGIC_AT, VERSION_AT, sleep_on,
+                    BELL_BYTES, BELL_LINK, BELL_MAGIC, BELL_VERSION, Head, MAGIC_AT, VERSION_AT,
+                    sleep_on,
                 },
                 futex::{Kernel, Waited},
                 region::CONTROL_BYTES,
@@ -48,9 +49,26 @@ mod linux {
     struct Mapping {
         base: NonNull<u8>,
         len: usize,
+        writable: bool,
     }
 
-    // SAFETY: a mapping is memory of this process that is only read, or written through atomics, and `munmap` is called once by its owner
+    /// The head of the journal in a mapping that may only be read.
+    struct MappedHead<'m>(&'m Mapping);
+
+    // SAFETY: `low_half` is the address of the word `load` reads, eight-aligned inside the mapping, which is borrowed, and on a little-endian target, which `futex.rs` requires, its first four bytes are its low half; the word's only writer is the daemon, another process
+    unsafe impl Head for MappedHead<'_> {
+        fn load(&self) -> u64 {
+            self.0.load(HEAD_AT, Width::Whole)
+        }
+
+        fn low_half(&self) -> *const u32 {
+            assert!(self.0.holds(HEAD_AT, Width::Whole));
+            // SAFETY: the word lies inside the mapping, as just asserted
+            unsafe { self.0.base.as_ptr().add(HEAD_AT).cast() }
+        }
+    }
+
+    // SAFETY: a mapping is memory of this process that is only read, with loads that are no atomics, or, where it was mapped for writing, written through atomics, and `munmap` is called once by its owner
     unsafe impl Send for Mapping {}
 
     impl Mapping {
@@ -76,6 +94,7 @@ mod linux {
             Ok(Self {
                 base: NonNull::new(mapped.cast()).expect("mmap returned null"),
                 len,
+                writable: matches!(access, Access::ReadWrite),
             })
         }
 
@@ -96,9 +115,30 @@ mod linux {
             unsafe { out.advance(len) };
         }
 
+        fn holds(&self, at: usize, width: Width) -> bool {
+            let size = match width {
+                Width::Half => size_of::<u32>(),
+                Width::Whole => size_of::<u64>(),
+            };
+            at.is_multiple_of(size) && at + size <= self.len
+        }
+
+        /// Loads a word in sequentially consistent order without making an atomic over it, so of a mapping that may only be read too.
+        #[inline(always)]
+        fn load(&self, at: usize, width: Width) -> u64 {
+            assert!(self.holds(at, width));
+            // SAFETY: the word lies inside the mapping, aligned for its width, as just asserted of a mapping that starts on a page, and stays mapped as long as `self`; its only writer is the daemon, another process
+            unsafe { load_mapped(self.base.as_ptr(), at, width) }
+        }
+
+        /// An atomic over a word of a mapping made for writing: the bell.
         fn atomic<A>(&self, at: usize) -> &A {
+            assert!(
+                self.writable,
+                "an atomic is made over memory that may be written"
+            );
             assert!(at.is_multiple_of(align_of::<A>()) && at + size_of::<A>() <= self.len);
-            // SAFETY: the word lies inside the mapping, is aligned for `A`, and stays mapped as long as `self`; the callers use atomic types only
+            // SAFETY: the word lies inside the mapping, which is mapped for reading and writing, is aligned for `A`, and stays mapped as long as `self`; the callers use atomic types only
             unsafe { &*self.base.as_ptr().add(at).cast::<A>() }
         }
     }
@@ -214,8 +254,8 @@ mod linux {
         // the large area is punched as its slots are released, so it is read with `pread` and only what lies before it is mapped
         fn punched_from(journal: &File, len: usize) -> io::Result<usize> {
             let control = Mapping::of(journal, CONTROL_BYTES, Access::Read)?;
-            let large_at = control.atomic::<AtomicU64>(LARGE_AT_AT).load(SeqCst);
-            Ok(match control.atomic::<AtomicU32>(OCTAVES_AT).load(SeqCst) {
+            let large_at = control.load(LARGE_AT_AT, Width::Whole);
+            Ok(match control.load(OCTAVES_AT, Width::Half) {
                 0 => len,
                 _ => large_at.clamp(CONTROL_BYTES as u64, len as u64) as usize,
             })
@@ -278,10 +318,7 @@ mod linux {
 
     impl Transport for SameBox {
         fn load(&self, at: usize, width: Width) -> u64 {
-            match width {
-                Width::Half => u64::from(self.mapped.atomic::<AtomicU32>(at).load(SeqCst)),
-                Width::Whole => self.mapped.atomic::<AtomicU64>(at).load(SeqCst),
-            }
+            self.mapped.load(at, width)
         }
 
         fn copy(&self, at: u64, out: &mut Spare<'_>) -> io::Result<()> {
@@ -298,8 +335,7 @@ mod linux {
 
         fn park(&self, seen: u64) -> Parked {
             let waiting = self.bell.atomic::<AtomicU32>(0);
-            let head = self.mapped.atomic::<AtomicU64>(HEAD_AT);
-            match sleep_on(&Kernel, waiting, head, seen) {
+            match sleep_on(&Kernel, waiting, &MappedHead(&self.mapped), seen) {
                 Waited::TimedOut if pidfd::exited(&self.daemon) => Parked::Gone,
                 Waited::TimedOut => Parked::TimedOut,
                 Waited::Woken | Waited::Changed | Waited::Interrupted => Parked::Woken,

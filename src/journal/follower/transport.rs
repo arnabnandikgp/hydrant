@@ -64,6 +64,25 @@ impl<'a> Spare<'a> {
     }
 }
 
+/// Loads the control word `at` bytes into memory that this process may only read, in sequentially consistent order.
+///
+/// No atomic is made over the word: an atomic's memory must be valid for writes, which a mapping made read-only and memory behind a shared reference are not.
+///
+/// # Safety
+///
+/// `base + at` is aligned for the width, valid for reads of it and mapped for the call, and every concurrent write to the word comes from outside the Rust program.
+#[cfg(any(target_os = "linux", test))]
+#[inline(always)]
+pub(crate) unsafe fn load_mapped(base: *const u8, at: usize, width: Width) -> u64 {
+    // SAFETY: the caller aligned and mapped the word of this width
+    unsafe {
+        match width {
+            Width::Half => u64::from(crate::racy::load_u32(base, at)),
+            Width::Whole => crate::racy::load_u64(base, at),
+        }
+    }
+}
+
 pub trait Transport {
     /// The word at `at` lies in the control region and is loaded sequentially consistently.
     fn load(&self, at: usize, width: Width) -> u64;

@@ -101,18 +101,43 @@ pub(super) fn wake_followers<F: Futex>(
     }
 }
 
+/// The head of a journal as a follower that parks reads it: the writer's own atomic, or a word of a mapping the follower may only read.
+///
+/// # Safety
+///
+/// `low_half` returns the address of the first four bytes of the word `load` reads, aligned and mapped for reading for as long as the value is borrowed, and whatever writes the word does so atomically or from outside the Rust program.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-pub(super) fn sleep_on<F: Futex>(
+pub(super) unsafe trait Head {
+    /// The head, loaded in sequentially consistent order.
+    fn load(&self) -> u64;
+
+    fn low_half(&self) -> *const u32;
+}
+
+// SAFETY: the address is that of the atomic itself, which is borrowed, and an atomic is written atomically
+unsafe impl Head for AtomicU64 {
+    fn load(&self) -> u64 {
+        self.load(SeqCst)
+    }
+
+    fn low_half(&self) -> *const u32 {
+        low_half(self).as_ptr()
+    }
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(super) fn sleep_on<F: Futex, H: Head>(
     futex: &F,
     waiting: &AtomicU32,
-    head: &AtomicU64,
+    head: &H,
     seen: u64,
 ) -> Waited {
     waiting.store(tag(seen), SeqCst);
-    if head.load(SeqCst) != seen {
+    if head.load() != seen {
         return Waited::Changed;
     }
-    futex.wait(low_half(head), seen as u32, Some(PARK))
+    // SAFETY: the contract of `Head` is the one `wait` asks of its word, and `head` is borrowed for the call
+    unsafe { futex.wait(head.low_half(), seen as u32, Some(PARK)) }
 }
 
 pub(super) fn serve_wakes<F: Futex>(futex: &F, ring: &Ring, head: &AtomicU32) {
@@ -122,7 +147,8 @@ pub(super) fn serve_wakes<F: Futex>(futex: &F, ring: &Ring, head: &AtomicU32) {
         if ring.stopped.load(Acquire) {
             return;
         }
-        futex.wait(&ring.word, seen, None);
+        // SAFETY: the word is an atomic borrowed for the call
+        unsafe { futex.wait(ring.word.as_ptr(), seen, None) };
     }
 }
 
@@ -174,7 +200,7 @@ mod tests {
             self.sleepers.min(count)
         }
 
-        fn wait(&self, _: &AtomicU32, _: u32, _: Option<Duration>) -> Waited {
+        unsafe fn wait(&self, _: *const u32, _: u32, _: Option<Duration>) -> Waited {
             Waited::TimedOut
         }
     }

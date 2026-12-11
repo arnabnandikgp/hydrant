@@ -71,6 +71,48 @@ mod load {
         value
     }
 
+    /// A load of the aligned word `at` bytes from `base` that is ordered as a sequentially consistent one: on this processor every load is. The address is formed by the instruction, as it is for a load of an atomic.
+    ///
+    /// # Safety
+    ///
+    /// `base + at` is aligned and mapped for reading.
+    #[inline(always)]
+    pub(super) unsafe fn ordered_word(base: *const u8, at: usize) -> u64 {
+        let value: u64;
+        // SAFETY: the instruction reads the one aligned word the caller mapped and writes only the output register
+        unsafe {
+            asm!(
+                "mov {value}, qword ptr [{base} + {at}]",
+                base = in(reg) base,
+                at = in(reg) at,
+                value = lateout(reg) value,
+                options(nostack, preserves_flags, readonly),
+            );
+        }
+        value
+    }
+
+    /// As `ordered_word`, of four bytes.
+    ///
+    /// # Safety
+    ///
+    /// `base + at` is aligned and mapped for reading.
+    #[inline(always)]
+    pub(super) unsafe fn ordered_half(base: *const u8, at: usize) -> u32 {
+        let value: u32;
+        // SAFETY: the instruction reads the four aligned bytes the caller mapped and writes only the output register
+        unsafe {
+            asm!(
+                "mov {value:e}, dword ptr [{base} + {at}]",
+                base = in(reg) base,
+                at = in(reg) at,
+                value = lateout(reg) value,
+                options(nostack, preserves_flags, readonly),
+            );
+        }
+        value
+    }
+
     /// Copies `len` bytes, a multiple of four words and not zero, a word at a time.
     ///
     /// # Safety
@@ -163,6 +205,50 @@ mod load {
         value
     }
 
+    /// A load of the aligned word `at` bytes from `base` that is ordered as a sequentially consistent one: `ldar`, the instruction such a load of an atomic is compiled to.
+    ///
+    /// # Safety
+    ///
+    /// `base + at` is aligned and mapped for reading.
+    #[inline(always)]
+    pub(super) unsafe fn ordered_word(base: *const u8, at: usize) -> u64 {
+        // SAFETY: the word lies in the memory the caller mapped
+        let at = unsafe { base.add(at) };
+        let value: u64;
+        // SAFETY: the instruction reads the one aligned word the caller mapped and writes only the output register
+        unsafe {
+            asm!(
+                "ldar {value}, [{at}]",
+                at = in(reg) at,
+                value = lateout(reg) value,
+                options(nostack, preserves_flags, readonly),
+            );
+        }
+        value
+    }
+
+    /// As `ordered_word`, of four bytes.
+    ///
+    /// # Safety
+    ///
+    /// `base + at` is aligned and mapped for reading.
+    #[inline(always)]
+    pub(super) unsafe fn ordered_half(base: *const u8, at: usize) -> u32 {
+        // SAFETY: the four bytes lie in the memory the caller mapped
+        let at = unsafe { base.add(at) };
+        let value: u32;
+        // SAFETY: the instruction reads the four aligned bytes the caller mapped and writes only the output register
+        unsafe {
+            asm!(
+                "ldar {value:w}, [{at}]",
+                at = in(reg) at,
+                value = lateout(reg) value,
+                options(nostack, preserves_flags, readonly),
+            );
+        }
+        value
+    }
+
     /// Copies `len` bytes, a multiple of four words and not zero, a word at a time.
     ///
     /// # Safety
@@ -234,6 +320,28 @@ mod load {
         unsafe { at.read_volatile() }
     }
 
+    /// A load of the aligned word `at` bytes from `base`: Miri runs one thread at a time and sees no other process, so any read is ordered.
+    ///
+    /// # Safety
+    ///
+    /// `base + at` is aligned and mapped for reading.
+    #[inline(always)]
+    pub(super) unsafe fn ordered_word(base: *const u8, at: usize) -> u64 {
+        // SAFETY: the caller mapped the word and aligned its address
+        unsafe { base.add(at).cast::<u64>().read_volatile() }
+    }
+
+    /// As `ordered_word`, of four bytes.
+    ///
+    /// # Safety
+    ///
+    /// `base + at` is aligned and mapped for reading.
+    #[inline(always)]
+    pub(super) unsafe fn ordered_half(base: *const u8, at: usize) -> u32 {
+        // SAFETY: the caller mapped the four bytes and aligned their address
+        unsafe { base.add(at).cast::<u32>().read_volatile() }
+    }
+
     /// Copies `len` bytes, a multiple of four words and not zero, a word at a time.
     ///
     /// # Safety
@@ -250,6 +358,32 @@ mod load {
             };
         }
     }
+}
+
+/// Loads the aligned word `at` bytes from `base`, ordered as a sequentially consistent load of an atomic is, with the one instruction such a load is compiled to.
+///
+/// It is for a word of memory this process may only read, which no atomic can be made over: a header word of a journal another process writes. The value is some value the word held.
+///
+/// # Safety
+///
+/// - `base + at` lies in the allocation of `base`, is aligned for a `u64`, valid for reads of one and stays mapped for the call.
+/// - Every concurrent write to the word comes from outside the Rust program (another process, the kernel, a device).
+#[inline(always)]
+pub unsafe fn load_u64(base: *const u8, at: usize) -> u64 {
+    // SAFETY: the caller aligned and mapped the word
+    unsafe { load::ordered_word(base, at) }
+}
+
+/// As `load_u64`, of four bytes.
+///
+/// # Safety
+///
+/// - `base + at` lies in the allocation of `base`, is aligned for a `u32`, valid for reads of one and stays mapped for the call.
+/// - Every concurrent write to the word comes from outside the Rust program (another process, the kernel, a device).
+#[inline(always)]
+pub unsafe fn load_u32(base: *const u8, at: usize) -> u32 {
+    // SAFETY: the caller aligned and mapped the four bytes
+    unsafe { load::ordered_half(base, at) }
 }
 
 /// Copies `len` bytes from `src` to `dst`, reading the source with loads that are each one instruction and never write.
@@ -365,7 +499,7 @@ mod tests {
 
     #[cfg(all(target_os = "linux", not(miri)))]
     #[test]
-    fn a_mapping_that_may_only_be_read_is_copied() {
+    fn a_mapping_that_may_only_be_read_is_copied_and_its_words_are_loaded() {
         const LEN: usize = 4096;
         let mapping = |protection, flags, file| {
             // SAFETY: a fresh mapping of one page, anonymous or of the descriptor given, that aliases nothing
@@ -395,6 +529,19 @@ mod tests {
                 .map(|byte| unsafe { byte.assume_init() })
                 .collect();
             assert_eq!(out, contents[start..start + len], "start {start} len {len}");
+        }
+
+        for at in [0, 64, LEN - 8] {
+            let word = contents[at..at + 8].try_into().unwrap();
+            // SAFETY: the word lies inside the read-only mapping, which starts on a page, and nothing writes it
+            let loaded = unsafe { load_u64(read_only, at) };
+            assert_eq!(loaded, u64::from_ne_bytes(word), "at {at}");
+        }
+        for at in [0, 68, LEN - 4] {
+            let half = contents[at..at + 4].try_into().unwrap();
+            // SAFETY: the four bytes lie inside the read-only mapping, aligned, and nothing writes them
+            let loaded = unsafe { load_u32(read_only, at) };
+            assert_eq!(loaded, u32::from_ne_bytes(half), "at {at}");
         }
 
         // SAFETY: both mappings and the descriptor are this test's own and are not used again

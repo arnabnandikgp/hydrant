@@ -88,14 +88,15 @@ impl Futex for Model {
         woken
     }
 
-    fn wait(&self, word: &AtomicU32, expected: u32, _timeout: Option<Duration>) -> Waited {
+    unsafe fn wait(&self, word: *const u32, expected: u32, _timeout: Option<Duration>) -> Waited {
         let mut queue = self.lock();
-        if word.load(SeqCst) != expected {
+        // SAFETY: the tests of the model wait only on atomics they hold for the call, which other threads store to
+        if unsafe { AtomicU32::from_ptr(word.cast_mut()) }.load(SeqCst) != expected {
             return Waited::Changed;
         }
         let token = queue.next;
         queue.next += 1;
-        queue.waiters.push((ptr::from_ref(word) as usize, token));
+        queue.waiters.push((word as usize, token));
         while !queue.woken.remove(&token) {
             queue = self
                 .changed
@@ -155,7 +156,7 @@ impl Rig {
                     if seen >= round {
                         break;
                     }
-                    sleep_on(&*futex, &waiting, &head, seen);
+                    sleep_on(&*futex, &waiting, &*head, seen);
                 }
                 progress[index].store(round, SeqCst);
             }
@@ -265,7 +266,7 @@ fn strand_after_a_late_tag(wake: impl Fn(&Rig, u64)) -> bool {
         );
         thread::spawn(move || {
             started.recv().unwrap();
-            sleep_on(&*futex, &waiting, &head, 1);
+            sleep_on(&*futex, &waiting, &*head, 1);
         })
     };
     let hooked = {
@@ -331,13 +332,18 @@ fn the_model_futex_sleeps_only_while_the_word_equals_the_expected_value_and_wake
     let model = Arc::new(Model::default());
     let word = Arc::new(AtomicU32::new(7));
     let reached = Arc::new(AtomicUsize::new(0));
-    assert_eq!(model.wait(&word, 8, None), Waited::Changed);
+    // SAFETY: the word is an atomic this test holds
+    assert_eq!(
+        unsafe { model.wait(word.as_ptr(), 8, None) },
+        Waited::Changed
+    );
     let sleepers: Vec<_> = (0..3)
         .map(|_| {
             let (model, word, reached) =
                 (Arc::clone(&model), Arc::clone(&word), Arc::clone(&reached));
             thread::spawn(move || {
-                model.wait(&word, 7, None);
+                // SAFETY: the word is an atomic this thread holds
+                unsafe { model.wait(word.as_ptr(), 7, None) };
                 reached.fetch_add(1, Relaxed);
             })
         })
