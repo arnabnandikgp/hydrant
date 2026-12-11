@@ -45,9 +45,13 @@ Requests may be gzip or zstd. Responses follow the plugin's (tonic's) rule:
 - Filter fields: `account`, `owner`, `filters`, `nonempty_txn_signature`, `cuckoo_accounts_filter`.
 - `filters`: memcmp (bytes, base58, base64), datasize, token_account_state, lamports eq/ne/lt/gt. At most 4 per filter.
 - With a cuckoo filter, a pubkey matches if it is in `account` or in the cuckoo filter. Such a filter is always scanned.
+- A cuckoo filter must be the shape the client library builds: `SIP_HASH`, 4 entries per bucket, 16 fingerprint bits, a power-of-two `bucket_count`, and 8 bytes of `data` per bucket. `data` is at most `--max-cuckoo-bytes` (1 MiB by default).
+- With `--reject-accounts` set, every cuckoo filter is refused, because the pubkeys it holds cannot be checked against the list.
+- A request holds at most `--max-filters` filters (128 by default).
 - An update lists every matching filter name, alphabetically.
 - A `pong` is sent only if the request's accounts, commitment and data slices are valid. The rest of that request is ignored.
-- A new `SubscribeRequest` on the same stream replaces the filters. Only the first `from_slot` counts.
+- A new `SubscribeRequest` on the same stream replaces the filters. Only the first `from_slot` counts, and it stays in force under the new filters.
+- The new filters apply to updates the daemon receives after it reads the request. Updates received before that, whether queued or still to be replayed, are sent under the earlier filters and their names.
 
 | request error | status |
 |---|---|
@@ -63,7 +67,7 @@ Requests may be gzip or zstd. Responses follow the plugin's (tonic's) rule:
 - `first_available` is the oldest slot from which a `from_slot` replay is complete. Before the first record it is `u64::MAX`, as in the plugin.
 - A `from_slot` below `first_available` gets `OUT_OF_RANGE`.
 - Any `from_slot` before the first record also gets `OUT_OF_RANGE`, with no resume slot. Resubscribe without `from_slot`.
-- Records whose own slot is below `from_slot` (late writes of an older slot) are skipped.
+- During the replay, records whose own slot is below `from_slot` (late writes of an older slot) are skipped. Once the stream is live they are sent like any other update.
 
 ## Stream endings
 
@@ -128,12 +132,35 @@ To resume, keep the slot of the last processed update and call `subscribe()` wit
 - The first slot after the daemon attached is never replayable. The floor is the first record's slot plus one.
 - `from_slot` on an empty journal is refused. The plugin accepts it and goes live.
 - Filter names are alphabetical. The plugin's order is undefined (hash map).
-- A filter change during replay applies at once. Of two requests read in one poll, the later filters run with the first `from_slot`. The plugin finishes the replay with the first filters.
+- A filter change during replay applies to the records the daemon received after the change. The records before it are replayed with the first filters, and the first `from_slot` applies to both. Of two requests read in one poll, only the later filters run, with the first `from_slot`. The plugin finishes the replay with the first filters.
 - No startup snapshot. `x-request-snapshot` is ignored. Startup stores, if the validator fork publishes them, arrive as ordinary updates.
 - `created_at` and the other fields differ as listed in [Field differences](#field-differences).
-- Different accounts are ordered by publish stamp across ring lanes. One account's writes keep their order.
+- Updates are ordered by publish stamp across ring lanes, with the exceptions under [Order of one account's writes](#order-of-one-accounts-writes).
+- `--max-filters` defaults to 128. The plugin's `accounts.max` defaults to unlimited.
+- A cuckoo filter is validated and capped, and refused under `--reject-accounts`, as listed under [Subscribe requests](#subscribe-requests).
 - Auth is the static `--x-token`, compared in constant time. No file, HTTP or metadata modes, no rate limits.
 - Server windows are hyper's defaults, not configurable.
+
+## Order of one account's writes
+
+Two writes of one account (same `bank_id` and pubkey) can reach the daemon on different ring lanes, with publish stamps that disagree with their `write_version` by a few nanoseconds.
+
+The older `write_version` is sent first when:
+
+- both are on the same lane;
+- their stamps are equal;
+- the older one is still being read from the ring, in several cells, when the newer one is ready;
+- the older one has the later stamp, and each is the next update of its lane at the same moment.
+
+The newer one is sent first, in stamp order, when:
+
+- it was already sent before the older one was read from the ring;
+- the older one has the later stamp and is behind another update on its lane;
+- the older one has the later stamp and is itself waiting for an update that is not the next of its lane.
+
+So `write_version` can go backwards for an account on rare occasions. A client that keeps the latest state should compare `write_version` within a `bank_id` and drop the older update.
+
+The daemon holds at most 1,048,576 complete updates for ordering. At that bound it sends the oldest one. An older write still being read from the ring at that moment is dropped and reported once as a `Torn` gap, which ends the streams with `DATA_LOSS` like any gap.
 
 ## Known limits
 

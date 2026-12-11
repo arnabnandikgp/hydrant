@@ -42,6 +42,8 @@ validator thread -> ring::Lane::publish -> shared-memory ring (one lane per publ
 - Each accepted connection goes to the least loaded shard.
 - Each shard runs its own current-thread runtime and journal cursor.
 - A shard offers a record only to sessions whose filters match, using indexes by pubkey, owner, memcmp window and data size, plus a scan list.
+- The memcmp index holds at most 64 distinct `(offset, length)` windows, one lookup per record each. Filters of further windows are scanned.
+- Each record starts every list of routes one entry later than the record before, so no session is always matched, queued and woken first.
 - A shard that has drained the journal polls its head for 12 µs before it parks, so appends inside a burst wake nobody.
 - A shard with no session is dormant: it reads no journal, holds no segment and wakes only for a new session, the journal's end or its 2.5 s tick.
 - A new session on a dormant shard starts at the journal head, and a `from_slot` replays as on any shard.

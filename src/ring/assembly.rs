@@ -78,6 +78,14 @@ impl<E: Assembled> Assembly<E> {
         }
     }
 
+    /// Drops the update in flight and skips the cells of it still to come, so the caller reports its loss once.
+    pub(super) fn shed(&mut self, writer: &mut Writer<E::Meta>) {
+        if let Self::Assembling(in_flight) = mem::replace(self, Self::Idle) {
+            *self = Self::Discarding(in_flight.expected.origin);
+            writer.discard(in_flight.draft);
+        }
+    }
+
     pub(super) fn begin(
         &mut self,
         head: &Cell<'_, E>,

@@ -26,9 +26,10 @@ pub fn unsupported(reason: impl std::fmt::Display) -> Status {
     Status::unimplemented(format!("hydrant serves account updates only: {reason}"))
 }
 
-pub const DEFAULT_MAX_FILTERS: usize = usize::MAX;
+pub const DEFAULT_MAX_FILTERS: usize = 128;
 pub const DEFAULT_MAX_DATA_SLICES: usize = usize::MAX;
 pub const DEFAULT_MESSAGE_BYTES: usize = 4 << 20;
+pub const DEFAULT_MAX_CUCKOO_BYTES: usize = 1 << 20;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
 pub enum MatchAll {
@@ -68,6 +69,7 @@ pub struct Limits {
     pub filters: usize,
     pub data_slices: usize,
     pub message_bytes: usize,
+    pub cuckoo_bytes: usize,
     pub match_all: MatchAll,
     pub account_keys: usize,
     pub owner_keys: usize,
@@ -87,6 +89,7 @@ impl Default for Limits {
             filters: DEFAULT_MAX_FILTERS,
             data_slices: DEFAULT_MAX_DATA_SLICES,
             message_bytes: DEFAULT_MESSAGE_BYTES,
+            cuckoo_bytes: DEFAULT_MAX_CUCKOO_BYTES,
             match_all: MatchAll::default(),
             account_keys: usize::MAX,
             owner_keys: usize::MAX,

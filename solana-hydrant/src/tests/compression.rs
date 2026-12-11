@@ -496,6 +496,11 @@ fn wide_request() -> SubscribeRequest {
     }
 }
 
+fn admitting_wide_requests(mut config: ServeConfig) -> ServeConfig {
+    config.limits.filters = WIDE_FILTERS;
+    config
+}
+
 fn names_for_owner(offset: usize) -> Vec<String> {
     (offset..WIDE_FILTERS)
         .step_by(OWNERS)
@@ -504,7 +509,7 @@ fn names_for_owner(offset: usize) -> Vec<String> {
 }
 
 async fn wide_session_names_exactly_the_matching_filters(encoding: CompressionEncoding) {
-    let (server, feed) = steered(config(1, 1));
+    let (server, feed) = steered(admitting_wide_requests(config(1, 1)));
     let mut client = compressed_client(&server, encoding).await;
     let mut stream = client
         .subscribe(iter([wide_request()]))
@@ -550,7 +555,7 @@ fn wide_sliced_request() -> SubscribeRequest {
 }
 
 async fn every_account_message_is_identical_to_identity(request: SubscribeRequest) {
-    let (server, feed) = steered(config(1, 3));
+    let (server, feed) = steered(admitting_wide_requests(config(1, 3)));
     let address = support::address(&server).to_string();
     let sessions = [None, Some("gzip"), Some("zstd")]
         .map(|accept| tokio::spawn(raw_session(address.clone(), accept, request.clone())));

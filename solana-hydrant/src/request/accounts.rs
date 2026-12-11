@@ -12,7 +12,8 @@ use {
     yellowstone_grpc_proto::{
         cuckoo::CuckooFilter,
         geyser::{
-            SubscribeRequestFilterAccounts, SubscribeRequestFilterAccountsFilter,
+            CuckooFilter as CuckooProto, CuckooHashAlgorithm, SubscribeRequestFilterAccounts,
+            SubscribeRequestFilterAccountsFilter,
             SubscribeRequestFilterAccountsFilterLamports as LamportsProto,
             SubscribeRequestFilterAccountsFilterMemcmp as MemcmpProto,
             subscribe_request_filter_accounts_filter::Filter as Kind,
@@ -27,6 +28,9 @@ const MAX_NAME_BYTES: usize = 128;
 const MAX_MEMCMP_BYTES: usize = 128;
 const MAX_BASE58_CHARS: usize = 175;
 const MAX_BASE64_CHARS: usize = 172;
+const CUCKOO_ENTRIES_PER_BUCKET: u32 = 4;
+const CUCKOO_FINGERPRINT_BITS: u32 = 16;
+const CUCKOO_BUCKET_BYTES: u64 = 8;
 
 pub fn filters(
     requested: &HashMap<String, SubscribeRequestFilterAccounts>,
@@ -54,10 +58,9 @@ fn account_filter(
         name,
         pubkeys: accounts,
         owners,
-        cuckoo: requested
-            .cuckoo_accounts_filter
-            .as_ref()
-            .map(|proto| Box::new(CuckooFilter::from(proto))),
+        cuckoo: (requested.cuckoo_accounts_filter.as_ref())
+            .map(|proto| cuckoo(proto, limits))
+            .transpose()?,
         criteria: Criteria {
             signature: match requested.nonempty_txn_signature {
                 None => TxnSignature::Any,
@@ -67,6 +70,42 @@ fn account_filter(
             ..criteria(&requested.filters)?
         },
     })
+}
+
+fn cuckoo(proto: &CuckooProto, limits: &Limits) -> Result<Box<CuckooFilter<[u8; 32]>>, Status> {
+    if limits.rejected_accounts.listed().is_some() {
+        return Err(invalid(
+            "cuckoo_accounts_filter is not allowed while accounts are rejected",
+        ));
+    }
+    let max = limits.cuckoo_bytes;
+    if proto.data.len() > max {
+        return Err(invalid(format!(
+            "cuckoo filter data too large, only {max} bytes allowed"
+        )));
+    }
+    if proto.hash_algorithm != CuckooHashAlgorithm::SipHash as i32 {
+        return Err(invalid("cuckoo filter hash algorithm must be SIP_HASH"));
+    }
+    if proto.entries_per_bucket != CUCKOO_ENTRIES_PER_BUCKET {
+        return Err(invalid(format!(
+            "cuckoo filter must have {CUCKOO_ENTRIES_PER_BUCKET} entries per bucket"
+        )));
+    }
+    if proto.fingerprint_bits != CUCKOO_FINGERPRINT_BITS {
+        return Err(invalid(format!(
+            "cuckoo filter must have {CUCKOO_FINGERPRINT_BITS} fingerprint bits"
+        )));
+    }
+    if !proto.bucket_count.is_power_of_two() {
+        return Err(invalid("cuckoo filter bucket count must be a power of two"));
+    }
+    if u64::from(proto.bucket_count) * CUCKOO_BUCKET_BYTES != proto.data.len() as u64 {
+        return Err(invalid(format!(
+            "cuckoo filter data must be {CUCKOO_BUCKET_BYTES} bytes per bucket"
+        )));
+    }
+    Ok(Box::new(CuckooFilter::from(proto)))
 }
 
 fn named(name: &str) -> Result<Bytes, Status> {

@@ -77,8 +77,15 @@ fn single(filter: SubscribeRequestFilterAccounts) -> SubscribeRequest {
     accounts(vec![("f", filter)])
 }
 
+fn any_number_of_filters() -> Limits {
+    Limits {
+        filters: usize::MAX,
+        ..Limits::default()
+    }
+}
+
 fn subscribe(request: SubscribeRequest) -> Result<request::Subscribe, tonic::Status> {
-    match request::parse(request, &Limits::default())? {
+    match request::parse(request, &any_number_of_filters())? {
         Request::Subscribe(subscribe) => Ok(subscribe),
         Request::Ping(_) => panic!("not a subscribe request"),
     }
@@ -601,20 +608,22 @@ fn more_data_slices_than_the_limit_are_rejected_naming_the_limit() {
 }
 
 #[test]
-fn the_default_limits_are_the_plugins_defaults() {
+fn the_default_limits_are_the_plugins_defaults_except_for_128_filters() {
     const PAST_THE_OLD_PUBKEY_LIMIT: u32 = 10_001;
     const PAST_THE_OLD_SLICE_LIMIT: u64 = 33;
-    const PAST_THE_OLD_FILTER_LIMIT: usize = 1_000;
+    const DEFAULT_FILTERS: usize = 128;
     let limits = Limits::default();
-    let names: Vec<String> = (0..PAST_THE_OLD_FILTER_LIMIT)
+    let names: Vec<String> = (0..=DEFAULT_FILTERS)
         .map(|index| format!("f{index}"))
         .collect();
-    let many_filters = accounts(
-        names
-            .iter()
-            .map(|name| (name.as_str(), SubscribeRequestFilterAccounts::default()))
-            .collect(),
-    );
+    let filters = |count: usize| {
+        accounts(
+            names[..count]
+                .iter()
+                .map(|name| (name.as_str(), SubscribeRequestFilterAccounts::default()))
+                .collect(),
+        )
+    };
     let many_pubkeys = single(SubscribeRequestFilterAccounts {
         account: (0..PAST_THE_OLD_PUBKEY_LIMIT)
             .map(|index| {
@@ -637,8 +646,14 @@ fn the_default_limits_are_the_plugins_defaults() {
 
     assert!(within(limits, many_pubkeys).is_ok());
     assert!(within(limits, many_slices).is_ok());
-    assert!(within(limits, many_filters).is_ok());
+    assert!(within(limits, filters(DEFAULT_FILTERS)).is_ok());
+    assert_limit_named(
+        within(limits, filters(DEFAULT_FILTERS + 1)).unwrap_err(),
+        DEFAULT_FILTERS,
+    );
+    assert!(within(any_number_of_filters(), filters(DEFAULT_FILTERS + 1)).is_ok());
     assert_eq!(limits.message_bytes, 4 * 1024 * 1024);
+    assert_eq!(limits.cuckoo_bytes, 1024 * 1024);
 }
 
 #[test]
@@ -766,6 +781,105 @@ fn a_rejected_pubkey_or_owner_is_refused_by_name() {
     assert_refused(
         within(limits, naming(vec![], vec![banned.to_string()])).unwrap_err(),
         &text,
+    );
+}
+
+#[test]
+fn a_cuckoo_filter_that_is_not_the_shape_the_client_library_builds_is_refused_by_its_fault() {
+    let sound = cuckoo_of(&[1]);
+    let buckets = sound.bucket_count;
+    let malformed = [
+        (
+            CuckooFilterProto {
+                hash_algorithm: 1,
+                ..sound.clone()
+            },
+            "cuckoo filter hash algorithm must be SIP_HASH",
+        ),
+        (
+            CuckooFilterProto {
+                entries_per_bucket: 2,
+                ..sound.clone()
+            },
+            "cuckoo filter must have 4 entries per bucket",
+        ),
+        (
+            CuckooFilterProto {
+                fingerprint_bits: 8,
+                ..sound.clone()
+            },
+            "cuckoo filter must have 16 fingerprint bits",
+        ),
+        (
+            CuckooFilterProto {
+                bucket_count: 3,
+                data: vec![0; 24],
+                ..sound.clone()
+            },
+            "cuckoo filter bucket count must be a power of two",
+        ),
+        (
+            CuckooFilterProto {
+                bucket_count: 0,
+                data: Vec::new(),
+                ..sound.clone()
+            },
+            "cuckoo filter bucket count must be a power of two",
+        ),
+        (
+            CuckooFilterProto {
+                bucket_count: 2 * buckets,
+                ..sound.clone()
+            },
+            "cuckoo filter data must be 8 bytes per bucket",
+        ),
+        (
+            CuckooFilterProto {
+                data: sound.data[1..].to_vec(),
+                ..sound.clone()
+            },
+            "cuckoo filter data must be 8 bytes per bucket",
+        ),
+    ];
+
+    assert_eq!(sound.data.len(), buckets as usize * 8);
+    for (cuckoo, text) in malformed {
+        let request = single(SubscribeRequestFilterAccounts {
+            cuckoo_accounts_filter: Some(cuckoo),
+            ..Default::default()
+        });
+        assert_refused(within(Limits::default(), request).unwrap_err(), text);
+    }
+}
+
+#[test]
+fn a_cuckoo_filter_is_refused_above_the_byte_limit_and_whenever_accounts_are_rejected() {
+    let bytes = cuckoo_of(&[1]).data.len();
+    let sized = |cuckoo_bytes: usize| Limits {
+        cuckoo_bytes,
+        ..Limits::default()
+    };
+    let rejecting = Limits {
+        rejected_accounts: Rejected::listing(vec![Pubkey::new_from_array([9; 32])]),
+        ..Limits::default()
+    };
+    let rejecting_owners = Limits {
+        rejected_owners: Rejected::listing(vec![Pubkey::new_from_array([9; 32])]),
+        ..Limits::default()
+    };
+
+    assert!(within(sized(bytes), single(with_cuckoo(&[1]))).is_ok());
+    assert!(within(rejecting_owners, single(with_cuckoo(&[1]))).is_ok());
+    assert_refused(
+        within(sized(bytes - 1), single(with_cuckoo(&[1]))).unwrap_err(),
+        &format!(
+            "cuckoo filter data too large, only {} bytes allowed",
+            bytes - 1
+        ),
+    );
+    assert_refused(
+        within(rejecting, single(with_cuckoo(&[1]))).unwrap_err(),
+        "cuckoo_accounts_filter is not allowed while accounts are rejected",
     );
 }
 

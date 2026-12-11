@@ -56,12 +56,13 @@ The two bench programs run in `solana-hydrant/`, so a relative capture path star
 | `--pin-pump <cpu>`, `--pin-shards <cpu,...>` | none | CPU affinity on Linux, one CPU per shard in order. A warning elsewhere. |
 | `--share-dir DIR` | off | Share the journal locally. See [Sharing the journal](#sharing-the-journal). |
 | `--journal-bytes N` | 10737418240 (10 GiB) | Journal budget. Sets the replay depth. See [Sizing the journal](#sizing-the-journal). |
-| `--max-filters N` | unlimited | Account filters per request (plugin: `accounts.max`). |
+| `--max-filters N` | 128 | Account filters per request (plugin: `accounts.max`, unlimited there). |
 | `--max-data-slices N` | unlimited | Data slices per request. |
 | `--max-request-kib N` | 4096 | Largest request message, for `Subscribe` and the unary methods, also after decompression. |
+| `--max-cuckoo-bytes N` | 1048576 (1 MiB) | Largest `data` of one `cuckoo_accounts_filter`. |
 | `--match-all allow\|forbid` | `allow` | `forbid` refuses a filter with no `account`, `owner` or `cuckoo_accounts_filter` (plugin: `any: false`). |
 | `--max-account-keys N`, `--max-owner-keys N` | unlimited | Pubkeys per filter (plugin: `account_max`, `owner_max`). |
-| `--reject-accounts k,...`, `--reject-owners k,...` | none | Refuse a filter naming one of these pubkeys. |
+| `--reject-accounts k,...`, `--reject-owners k,...` | none | Refuse a filter naming one of these pubkeys. `--reject-accounts` also refuses every `cuckoo_accounts_filter`. |
 | `--max-subscriptions N` | 1000 | Concurrent `Subscribe` streams per subscriber. |
 | `--subscription-limit log\|enforce` | `log` | Over the limit: `log` prints a line and admits. `enforce` answers `RESOURCE_EXHAUSTED`, "max subscription limit exceeded". |
 | `--max-ip-connections N` | unlimited | Open TCP connections per peer IP. Extra ones are closed at once. |
