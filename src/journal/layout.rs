@@ -6,7 +6,9 @@ use {
         header::{Control, Header},
         large::{Area, Returns, Seats},
         record_bytes,
-        region::{Array, Backing, Plan, Region, SegmentHead},
+        region::{
+            Array, Backing, CONTROL_BYTES, HEADER_BYTES, LINE_BYTES, Plan, Region, SegmentHead,
+        },
         segment::Segment,
     },
     std::{
@@ -16,6 +18,19 @@ use {
             atomic::{AtomicU32, AtomicU64},
         },
     },
+};
+
+const MOST_SEGMENTS: usize = 2 * SEGMENTS_TARGET - 1;
+pub(super) const MOST_PORTS: usize = (MOST_SEGMENTS - 2) / PIN_SLOTS;
+
+const _: () = {
+    let table = MOST_SEGMENTS.next_power_of_two();
+    let horizons_at = (HEADER_BYTES + table * size_of::<AtomicU32>()).next_multiple_of(LINE_BYTES);
+    let heads_at = (horizons_at + table * size_of::<AtomicU64>()).next_multiple_of(LINE_BYTES);
+    assert!(
+        heads_at + MOST_SEGMENTS * size_of::<SegmentHead>() <= CONTROL_BYTES,
+        "the control words of the largest pool a budget yields fit their region"
+    );
 };
 
 #[repr(C)]
@@ -39,6 +54,11 @@ pub(crate) struct Layout {
 
 impl Layout {
     pub(super) fn for_config<M>(config: &JournalConfig) -> Result<Self, ConfigError> {
+        if config.ports > MOST_PORTS {
+            return Err(ConfigError::TooManyPorts {
+                maximum: MOST_PORTS,
+            });
+        }
         let segment_bytes = segment_bytes_for(config.budget);
         let minimum = minimum_budget(config, segment_bytes);
         if config.budget < minimum {
@@ -159,9 +179,9 @@ fn segment_bytes_for(budget: usize) -> usize {
 }
 
 fn minimum_budget(config: &JournalConfig, segment_bytes: usize) -> usize {
-    (2 * config.ports + 2)
+    (PIN_SLOTS * config.ports + 2)
         .saturating_mul(segment_bytes)
-        .max(LARGEST_UPDATES_RESIDENT * config.largest_update)
+        .max(LARGEST_UPDATES_RESIDENT.saturating_mul(config.largest_update))
 }
 
 pub(super) fn table_slot(mask: u64, number: u64) -> usize {
@@ -183,6 +203,26 @@ mod tests {
 
     const SEGMENT: usize = 4096;
     const NUMBERS: u64 = 200;
+
+    #[test]
+    fn no_budget_yields_more_segments_than_the_control_region_was_checked_for() {
+        let budgets = (0..usize::BITS).flat_map(|bit| {
+            let power = 1usize << bit;
+            [power - 1, power, power + power / 2, power + (power - 1)]
+        });
+        for budget in budgets.chain([usize::MAX]) {
+            let segments = budget / segment_bytes_for(budget);
+            assert!(segments <= MOST_SEGMENTS, "budget {budget}");
+        }
+        let widest = (MOST_SEGMENTS + 1) * MIN_SEGMENT_BYTES - 1;
+        assert_eq!(widest / segment_bytes_for(widest), MOST_SEGMENTS);
+    }
+
+    #[test]
+    fn the_most_ports_fit_the_widest_pool_and_one_more_never_does() {
+        assert!(PIN_SLOTS * MOST_PORTS + 2 <= MOST_SEGMENTS);
+        assert!(PIN_SLOTS * (MOST_PORTS + 1) + 2 > MOST_SEGMENTS);
+    }
 
     #[test]
     fn the_table_is_a_power_of_two_and_a_mask_indexes_it_like_a_modulo_for_any_live_count() {
