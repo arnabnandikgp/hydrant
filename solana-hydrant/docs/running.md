@@ -63,6 +63,7 @@ The two bench programs run in `solana-hydrant/`, so a relative capture path star
 | `--max-subscriptions N` | 1000 | Concurrent `Subscribe` streams per subscriber. |
 | `--subscription-limit log\|enforce` | `log` | Over the limit: `log` prints a line and admits. `enforce` answers `RESOURCE_EXHAUSTED`, "max subscription limit exceeded". |
 | `--max-ip-connections N` | unlimited | Open TCP connections per peer IP. Extra ones are closed at once. |
+| `--max-streams N` | 128 | Open HTTP/2 streams per connection, advertised as `SETTINGS_MAX_CONCURRENT_STREAMS`. A stream above it is reset with `REFUSED_STREAM` and the connection stays open. |
 
 - The reader lock is `<dir>.hydrant`, outside the events directory, which the validator wipes at start.
 - A `unix://` socket replaces a stale file, gets mode 0660, and is removed when the server stops listening (at once on a stop). It stays plain under TLS.
@@ -70,6 +71,7 @@ The two bench programs run in `solana-hydrant/`, so a relative capture path star
 - `--metrics` runs on its own thread. Other paths get 404. Other methods on `/metrics` get 405.
 - Below the minimum `--journal-bytes`, the server refuses to start and prints the minimum.
 - `--reject-owners` with `--events-dir` also drops updates of those owners before the journal, for every subscriber, counted in `rejected_owner_updates`. `--capture` checks only requests. An empty list adds nothing to the update path.
+- `--max-streams` counts every open stream: `Subscribe`, `Health/Watch` and unary calls in flight. tonic and Go clients queue calls above the advertised limit, so a client that puts more than 128 subscriptions on one connection needs a higher value or more connections.
 - A subscriber is keyed by `x-subscription-id`, else the peer IP. A unix socket without the header has no key.
 
 ### Sharing the journal

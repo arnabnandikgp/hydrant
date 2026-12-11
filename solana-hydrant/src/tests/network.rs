@@ -57,6 +57,7 @@ fn bounded() -> ServeConfig {
         keepalive: Keepalive {
             interval: Duration::from_secs(60),
             timeout: BOUND,
+            ..Keepalive::default()
         },
         ..support::config(1, 0)
     }

@@ -11,7 +11,14 @@ use {
     grpc_hydrant::quota::Enforcement,
     hydrant::ring::RingDirs,
     solana_pubkey::Pubkey,
-    std::{ffi::OsString, io, mem::take, net::SocketAddr, num::NonZeroUsize, path::PathBuf},
+    std::{
+        ffi::OsString,
+        io,
+        mem::take,
+        net::SocketAddr,
+        num::{NonZeroU32, NonZeroUsize},
+        path::PathBuf,
+    },
     tonic::metadata::AsciiMetadataValue,
 };
 
@@ -109,6 +116,9 @@ struct GrpcOptions {
     /// most connections from one IP address
     #[arg(long, value_name = "n")]
     max_ip_connections: Option<usize>,
+    /// most open streams on one connection, default 128
+    #[arg(long, value_name = "n")]
+    max_streams: Option<NonZeroU32>,
     /// require this x-token from gRPC clients
     #[arg(long, value_name = "token")]
     x_token: Option<AsciiMetadataValue>,
@@ -121,7 +131,7 @@ struct GrpcOptions {
 }
 
 impl GrpcOptions {
-    fn given(&self) -> [(&'static str, bool); 14] {
+    fn given(&self) -> [(&'static str, bool); 15] {
         [
             ("--pin-shards", self.pin_shards.is_some()),
             ("--max-filters", self.max_filters.is_some()),
@@ -134,6 +144,7 @@ impl GrpcOptions {
             ("--max-subscriptions", self.max_subscriptions.is_some()),
             ("--subscription-limit", self.subscription_limit.is_some()),
             ("--max-ip-connections", self.max_ip_connections.is_some()),
+            ("--max-streams", self.max_streams.is_some()),
             ("--x-token", self.x_token.is_some()),
             ("--tls-cert", self.tls_cert.is_some()),
             ("--tls-key", self.tls_key.is_some()),
@@ -171,6 +182,10 @@ impl GrpcOptions {
             self.subscription_limit.map(Enforcement::from),
         );
         set(&mut quotas.connections_per_ip, self.max_ip_connections);
+        set(
+            &mut config.keepalive.max_streams,
+            self.max_streams.map(NonZeroU32::get),
+        );
         set(&mut config.shard_cpus, self.pin_shards.clone());
         config.x_token = self.x_token.clone();
         if let (Some(cert), Some(key)) = (&self.tls_cert, &self.tls_key) {
@@ -461,6 +476,16 @@ mod tests {
     }
 
     #[test]
+    fn the_stream_limit_is_a_flag_above_zero_and_defaults_to_128() {
+        let default = parsed(&["--events-dir", "e"]);
+        let raised = parsed(&["--events-dir", "e", "--max-streams", "1000"]);
+
+        assert_eq!(default.config.keepalive.max_streams, 128);
+        assert_eq!(raised.config.keepalive.max_streams, 1000);
+        assert!(Args::try_parse_from(argv(&["--events-dir", "e", "--max-streams", "0"])).is_err());
+    }
+
+    #[test]
     fn an_empty_owner_list_selects_the_plain_path() {
         let launch = parsed(&["--events-dir", "e"]);
         let listed = parsed(&[
@@ -538,6 +563,7 @@ mod tests {
             ("--max-subscriptions", "1"),
             ("--subscription-limit", "log"),
             ("--max-ip-connections", "1"),
+            ("--max-streams", "1"),
             ("--x-token", "secret"),
         ];
         let untested = ["--tls-cert", "--tls-key"];

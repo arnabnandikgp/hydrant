@@ -39,7 +39,7 @@ impl Keepalive {
             .timer(TokioTimer::new())
             .keep_alive_interval(self.interval)
             .keep_alive_timeout(self.timeout)
-            .max_concurrent_streams(None);
+            .max_concurrent_streams(self.max_streams);
         builder
     }
 }
