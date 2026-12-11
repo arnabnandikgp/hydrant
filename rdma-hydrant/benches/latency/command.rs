@@ -18,13 +18,16 @@ pub struct Bench {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Share a journal at DIR and publish RATE events per second for SECONDS
+    /// Share a journal at DIR and publish RATE events per second for SECONDS, stamping each before it is written
     Daemon {
         dir: PathBuf,
         rate: u64,
         seconds: u64,
         #[arg(long)]
         cpu: usize,
+        /// MiB of memory the payloads are taken from in rotation; keep it larger than the last-level cache so each write copies bytes that are not cached
+        #[arg(long, default_value_t = 512)]
+        source_mib: usize,
     },
     /// Export the journal at DIR to RDMA followers connecting on ADDR, spinning or parking when idle
     Export {
@@ -47,7 +50,7 @@ enum Command {
         #[command(flatten)]
         plan: Plan,
     },
-    /// Attach many remote readers to the exporter at ADDR on a few threads, counting events, gaps and laps per reader
+    /// Attach many remote readers to the exporter at ADDR on a few threads, copying each payload out unless told to read metadata only, and counting events, gaps and laps per reader
     FollowMany {
         addr: SocketAddr,
         #[command(flatten)]
@@ -63,7 +66,8 @@ impl Bench {
                 rate,
                 seconds,
                 cpu,
-            } => daemon::run(&dir, rate, seconds, cpu),
+                source_mib,
+            } => daemon::run(&dir, rate, seconds, cpu, source_mib),
             Command::Export {
                 dir,
                 addr,

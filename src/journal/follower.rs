@@ -1,3 +1,5 @@
+#[cfg(feature = "fuzzing")]
+pub mod fuzzing;
 mod geometry;
 mod same_box;
 mod seek;

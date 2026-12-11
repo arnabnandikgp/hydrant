@@ -5,6 +5,12 @@ hydrant builds against three patched crates. Each patch is pinned by commit in
 hydrant needs it, and where it stands upstream. When a patch is released
 upstream, its pin is removed.
 
+Cargo applies `[patch.crates-io]` only from the root of the workspace being
+built. A project that depends on hydrant by git must copy the section from
+hydrant's `Cargo.toml` into its own root `Cargo.toml`, with the same commits,
+until the patches are released upstream. Without it the build takes the stock
+crates and fails.
+
 ## Required to build
 
 | Upstream | Patch | Why hydrant needs it | Upstream status |

@@ -72,6 +72,8 @@ cargo run --release --example ring -- publish /tmp/events
 cargo run --release --example ring -- receive /tmp/events
 ```
 
+hydrant builds against patched crates, pinned under `[patch.crates-io]` in `Cargo.toml` and listed in [UPSTREAM.md](UPSTREAM.md). Cargo reads that section only from the root of the workspace being built. To depend on hydrant by git, copy it into your own root `Cargo.toml` until the patches are released upstream.
+
 ## License
 
 Apache-2.0

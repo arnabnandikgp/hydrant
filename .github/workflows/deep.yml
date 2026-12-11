@@ -29,7 +29,8 @@ jobs:
       - run: rustup toolchain install "$NIGHTLY" --profile minimal --component miri,rust-src
       - uses: Swatinem/rust-cache@v2
       - run: |
-          cargo +$NIGHTLY miri test -p hydrant --lib -- journal:: shard:: ring::lanes:: ring::ledger::
+          cargo +$NIGHTLY miri test -p hydrant --lib -- journal:: shard:: ring::lanes:: ring::ledger:: racy::
+          cargo +$NIGHTLY miri test -p rdma-hydrant --lib
         env:
           MIRIFLAGS: -Zmiri-tree-borrows -Zmiri-strict-provenance -Zmiri-disable-isolation
 
@@ -39,7 +40,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [cell_decode, lane_assembly, capture_reader, reader_lock, subscribe_request]
+        target: [cell_decode, lane_assembly, capture_reader, reader_lock, subscribe_request, journal_follower]
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install "$NIGHTLY" --profile minimal

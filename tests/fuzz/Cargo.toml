@@ -30,9 +30,9 @@ server = []
 [workspace]
 
 [patch.crates-io]
-agave-event-system = { git = "https://github.com/loocapro/agave-sdk", rev = "0e110cb32eb4d011913fe3bc8a245757e9f0db2f" }
+agave-event-system = { git = "https://github.com/loocapro/agave-sdk", rev = "377d3ccf35cf58c04defae64e6bed711370d60f4" }
 h2 = { git = "https://github.com/loocapro/h2", rev = "9007b2c58ac9014dc5f3a841fac862990ed21074" }
-shaq = { git = "https://github.com/loocapro/shaq", rev = "3cc6409db1cc64dda4c3afe085b4f665df32d868" }
+shaq = { git = "https://github.com/loocapro/shaq", rev = "b0191ecb560eedf48ba75a410ab9b0d6b780ae3c" }
 
 [[bin]]
 name = "cell_decode"
@@ -65,6 +65,13 @@ bench = false
 [[bin]]
 name = "subscribe_request"
 path = "fuzz_targets/subscribe_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "journal_follower"
+path = "fuzz_targets/journal_follower.rs"
 test = false
 doc = false
 bench = false

@@ -176,7 +176,7 @@ impl<R: Router> Routing<R> {
         }
     }
 
-    fn beat(&mut self, oldest: u64) {
+    fn beat(&mut self, oldest: u64, stalled: &mut Vec<Rc<dyn Evict>>) {
         for (_, cell) in self.slab.iter() {
             let mut cell = cell.borrow_mut();
             if let Beat::Raised = cell.ping.on_tick() {
@@ -184,7 +184,7 @@ impl<R: Router> Routing<R> {
             }
             if let Some(evict) = cell.take_stalled(oldest) {
                 self.report.evicted += 1;
-                evict.evict();
+                stalled.push(evict);
             }
         }
     }
@@ -349,6 +349,7 @@ impl<R: Router> ShardCore<R> {
 pub struct Shard<R: Router> {
     core: Rc<ShardCore<R>>,
     ticker: Option<Ticker>,
+    stalled: Vec<Rc<dyn Evict>>,
 }
 
 pub struct Opener<R: Router> {
@@ -415,6 +416,7 @@ impl<R: Router> Shard<R> {
             Self {
                 core: Rc::clone(&core),
                 ticker: None,
+                stalled: Vec::new(),
             },
             Opener { core, evict: None },
         )
@@ -480,13 +482,18 @@ impl<R: Router> Future for Shard<R> {
         if let Some(ticker) = &mut this.ticker {
             while let Poll::Ready(()) = ticker.poll_tick(cx) {
                 let oldest = state.port.tail();
-                state.routing.beat(oldest);
+                state.routing.beat(oldest, &mut this.stalled);
             }
         }
         state.routing.wake_dirty();
-        state.port.publish(state.routing.report.port_stats());
+        let report = state.routing.report;
+        state.port.publish(report.port_stats());
+        drop(state);
+        for evict in this.stalled.drain(..) {
+            evict.evict();
+        }
         match routed {
-            Routed::Ended => Poll::Ready(state.routing.report),
+            Routed::Ended => Poll::Ready(report),
             _ => Poll::Pending,
         }
     }

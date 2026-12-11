@@ -6,7 +6,7 @@ use {
         shard::{ENTRY_QUEUE_BOUND, Evict, Opener, Pulled, Reason, SessionHandle, Shard, Tick},
     },
     std::{
-        cell::Cell,
+        cell::{Cell, RefCell},
         future::Future,
         pin::Pin,
         rc::Rc,
@@ -34,6 +34,22 @@ struct Evictions(Cell<usize>);
 impl Evict for Evictions {
     fn evict(&self) {
         self.0.set(self.0.get() + 1);
+    }
+}
+
+#[derive(Default)]
+struct Reentering {
+    opener: RefCell<Option<Opener<Everyone>>>,
+    session: RefCell<Option<SessionHandle<Everyone>>>,
+    evicted_when_called: Cell<Option<u64>>,
+}
+
+impl Evict for Reentering {
+    fn evict(&self) {
+        let opener = self.opener.borrow();
+        let opener = opener.as_ref().expect("the evictor was given its opener");
+        self.evicted_when_called.set(Some(opener.report().evicted));
+        drop(self.session.take());
     }
 }
 
@@ -259,4 +275,42 @@ async fn draining_a_connection_closes_only_its_sessions_with_the_shutdown_status
         Pulled::Idle
     );
     assert_eq!(kept.ids(), [0, 1, 2]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_evictor_that_reads_the_shard_and_drops_its_session_while_it_is_called_does_not_panic() {
+    let mut rig = rig();
+    let reentering = Rc::new(Reentering::default());
+    let opener = rig.plain.evicting(reentering.clone());
+    *reentering.session.borrow_mut() = Some(opener.open(Every(1), None).unwrap());
+    *reentering.opener.borrow_mut() = Some(opener);
+    rig.pass_the_journal_beyond(4).await;
+
+    for _ in 0..TICKS_TO_EVICT {
+        rig.tick().await;
+    }
+
+    assert_eq!(reentering.evicted_when_called.get(), Some(1));
+    assert!(reentering.session.borrow().is_none());
+    assert_eq!(rig.opener.report().evicted, 1);
+    reentering.opener.take();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_shard_given_a_zero_ping_interval_ticks_instead_of_panicking() {
+    let Opened { mut ports, .. } = open::<Item>(JournalConfig {
+        budget: BUDGET,
+        ports: 1,
+        ..JournalConfig::default()
+    })
+    .unwrap();
+    let (mut shard, _opener) = Shard::ticking(
+        ports.remove(0),
+        Everyone::default(),
+        Tick::new(Duration::ZERO),
+    );
+
+    let _ = Pin::new(&mut shard).poll(&mut Context::from_waker(Waker::noop()));
+    advance(TICK).await;
+    let _ = Pin::new(&mut shard).poll(&mut Context::from_waker(Waker::noop()));
 }
