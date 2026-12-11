@@ -823,6 +823,46 @@ fn the_pool_is_conserved_and_evicted_segments_held_by_ports_stay_within_the_pin_
 }
 
 #[test]
+fn a_draft_committed_as_its_evicted_segment_is_recycled_under_it_keeps_its_bytes() {
+    let Opened {
+        mut writer,
+        mut ports,
+        ..
+    } = open_tiny::<Id>(SEGMENT, 2 + PIN_SLOTS, 1);
+    let held = drafted(&mut writer, 0xEE);
+    let Home::Arena {
+        slot: held_slot, ..
+    } = held.home
+    else {
+        panic!("a small draft lives in the arena");
+    };
+    let is_draining = |writer: &Writer<Id>| {
+        let mut draining = writer.draining.iter();
+        draining.any(|draining| draining.slot == held_slot)
+    };
+    while !is_draining(&writer) {
+        put_filled(&mut writer, 1, BIG);
+    }
+    writer.end_sweep(SweepStats::default());
+    payloads(&mut ports[0]);
+    let pinned = writer.open.as_ref().map(|open| open.number);
+    while writer.open.as_ref().map(|open| open.number) == pinned {
+        put_filled(&mut writer, 2, BIG);
+    }
+    while writer.has_room(SMALL) {
+        put_filled(&mut writer, 3, SMALL);
+    }
+
+    writer.commit(Sealed::new(held, Id(0xEE), 0xEE));
+    writer.end_sweep(SweepStats::default());
+
+    assert_eq!(writer.relocations, 1);
+    assert_eq!(writer.open.as_ref().map(|open| open.slot), Some(held_slot));
+    let found = payloads(&mut ports[0]);
+    assert_eq!(found.last(), Some(&(0xEE, vec![0xEE; SMALL])));
+}
+
+#[test]
 fn a_draft_that_outlives_its_segment_while_the_pool_starves_is_abandoned_and_reported() {
     let Opened {
         mut writer,
