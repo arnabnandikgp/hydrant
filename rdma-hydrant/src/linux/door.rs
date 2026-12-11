@@ -947,6 +947,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "Miri has no TCP keepalive socket options")]
     fn a_caller_past_the_most_greetings_is_left_unaccepted_until_one_of_them_ends() {
         let (mut door, addr) = door();
         let callers: Vec<_> = (0..=MOST_GREETINGS)
@@ -995,6 +996,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "Miri has no TCP keepalive socket options")]
     fn a_reader_proving_the_secret_reaches_the_journal() {
         let honest = answered(secret(SECRET_BYTE), |proof| proof);
 
@@ -1002,6 +1004,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "Miri has no TCP keepalive socket options")]
     fn a_wrong_or_missing_proof_is_refused_before_anything_is_attached() {
         let wrong = answered(secret(WRONG_BYTE), |proof| proof);
         let missing = answered(secret(SECRET_BYTE), |mut proof| {
@@ -1017,6 +1020,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "Miri has no TCP keepalive socket options")]
     fn a_replayed_hello_and_proof_are_refused_before_anything_is_attached() {
         let recorded = answered(secret(SECRET_BYTE), |proof| proof);
         let mut admission = guarded();

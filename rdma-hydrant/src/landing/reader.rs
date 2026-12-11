@@ -18,7 +18,7 @@ use {
     },
 };
 
-pub(super) const EMPTY_POLLS_PER_LIVENESS_CHECK: u32 = 1 << 16;
+pub(super) const EMPTY_POLLS_PER_LIVENESS_CHECK: u32 = if cfg!(miri) { 1 << 8 } else { 1 << 16 };
 const CLEARED_PER_IDLE: u64 = 4096;
 const UNCLEARED_SHARE: u64 = 4;
 pub(super) const STEPS_PER_NEXT: usize = 64;

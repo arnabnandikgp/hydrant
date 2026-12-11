@@ -115,8 +115,8 @@ mod tests {
     const DRAWN_LENGTHS: u64 = if cfg!(miri) { 4 } else { 64 };
     const LONGEST_DRAWN: usize = 300;
     const SUM_AT: usize = LINE - 2 * WORD;
-    /// Miri flips every 61st bit, which still lands inside each frame's sum word.
-    const BIT_STEP: usize = if cfg!(miri) { 61 } else { 1 };
+    /// Miri flips every 251st bit.
+    const BIT_STEP: usize = if cfg!(miri) { 251 } else { 1 };
     const PINNED: [(usize, u64); 3] = [
         (1, 0x43B9_1D7A_B9A2_3D9E),
         (2, 0xB309_52BC_3270_C44E),

@@ -46,7 +46,7 @@ mod tests {
 
     const KEYS: [u64; 4] = [MARK | MIXERS[0], u64::MAX, MARK | 1, MARK | STRIDE];
     const SEQS: [u64; 8] = [0, 1, 2, 63, 64, 1 << 32, LOW - 1, LOW];
-    const RUN: u64 = 1 << 12;
+    const RUN: u64 = if cfg!(miri) { 1 << 7 } else { 1 << 12 };
     const NEWTON_STEPS: usize = 6;
 
     fn inverse(odd: u64) -> u64 {

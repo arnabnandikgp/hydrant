@@ -488,6 +488,7 @@ mod tests {
     };
 
     const LARGEST_PAYLOAD: usize = 4096;
+    const FLIPPED_EVERY: usize = if cfg!(miri) { 97 } else { 1 };
     const ADDRESS: u64 = 1 << 20;
     const CONTROL_RKEY: u32 = 7;
     const RING_RKEY: u32 = 8;
@@ -816,7 +817,7 @@ mod tests {
             (Message::Landing, Landing::FRAME),
         ];
         for (message, len) in messages {
-            for at in 0..len {
+            for at in (0..len).step_by(FLIPPED_EVERY) {
                 let ended = handshake(Some(&shared), Some(&shared), Some((message, at)));
 
                 assert_ne!(ended, Ended::Joined, "byte {at} of the {message:?}");
