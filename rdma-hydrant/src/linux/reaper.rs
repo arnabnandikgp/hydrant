@@ -2,55 +2,76 @@ use {
     super::{door::Ticket, push::Lane},
     crate::landing::Reader,
     std::{
-        iter,
+        io, iter,
         sync::mpsc::{Receiver, Sender},
     },
 };
 
-pub(super) struct Closing {
-    lane: Lane,
-    reader: Reader,
-    released: Sender<Reader>,
+pub(super) trait Reapable {
+    type Freed;
+
+    /// Starts failing what the lane has posted; the device may still read what those posts named until `destroy` returns.
+    fn fail(&self) -> io::Result<()>;
+
+    fn ticket(&self) -> Ticket;
+
+    /// Returns once the device no longer touches anything the lane posted.
+    fn destroy(self) -> Self::Freed;
 }
 
-impl Closing {
-    pub(super) fn new(lane: Lane, reader: Reader, released: Sender<Reader>) -> Self {
+pub(super) struct Released<F> {
+    pub(super) reader: Reader,
+    pub(super) freed: F,
+}
+
+pub(super) struct Closing<L: Reapable = Lane> {
+    lane: Option<L>,
+    reader: Reader,
+    released: Sender<Released<L::Freed>>,
+}
+
+impl<L: Reapable> Closing<L> {
+    pub(super) fn new(lane: L, reader: Reader, released: Sender<Released<L::Freed>>) -> Self {
         Self {
-            lane,
+            lane: Some(lane),
             reader,
             released,
         }
     }
 
     fn fence(&self) {
-        if self.lane.fail().is_ok() {
-            self.release();
+        if let Some(lane) = &self.lane {
+            let _ = lane.fail();
         }
     }
 
     fn finish(self, gone: &Sender<Ticket>) {
-        let _ = gone.send(self.lane.ticket());
-        let Self {
-            lane,
-            reader,
-            released,
-        } = self;
-        drop(lane);
-        let _ = released.send(reader);
-    }
-
-    fn release(&self) {
-        let _ = self.released.send(self.reader);
+        if let Some(lane) = &self.lane {
+            let _ = gone.send(lane.ticket());
+        }
     }
 }
 
-pub(super) struct Reaper {
-    closing: Receiver<Closing>,
+impl<L: Reapable> Drop for Closing<L> {
+    fn drop(&mut self) {
+        let Some(lane) = self.lane.take() else {
+            return;
+        };
+        let released = Released {
+            reader: self.reader,
+            freed: lane.destroy(),
+        };
+        let _ = self.released.send(released);
+    }
+}
+
+pub(super) struct Reaper<L: Reapable = Lane> {
+    closing: Receiver<Closing<L>>,
     gone: Sender<Ticket>,
 }
 
-impl Reaper {
-    pub(super) fn new(closing: Receiver<Closing>, gone: Sender<Ticket>) -> Self {
+impl<L: Reapable> Reaper<L> {
+    pub(super) fn new(closing: Receiver<Closing<L>>, gone: Sender<Ticket>) -> Self {
         Self { closing, gone }
     }
 
@@ -64,5 +85,123 @@ impl Reaper {
                 closing.finish(&self.gone);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use {
+        super::*,
+        std::sync::{
+            Arc, Mutex,
+            mpsc::{self, TryRecvError},
+        },
+    };
+
+    const READERS: u64 = 3;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Did {
+        Failed(Ticket),
+        Destroyed(Ticket),
+    }
+
+    type Log = Arc<Mutex<Vec<Did>>>;
+    type Heard = Arc<Mutex<Receiver<Released<Ticket>>>>;
+
+    struct Fake {
+        ticket: Ticket,
+        log: Log,
+        released: Heard,
+    }
+
+    impl Fake {
+        fn note(&self, did: Did) {
+            self.log.lock().unwrap().push(did);
+        }
+    }
+
+    impl Reapable for Fake {
+        type Freed = Ticket;
+
+        fn fail(&self) -> io::Result<()> {
+            self.note(Did::Failed(self.ticket));
+            Ok(())
+        }
+
+        fn ticket(&self) -> Ticket {
+            self.ticket
+        }
+
+        fn destroy(self) -> Ticket {
+            let early = self.released.lock().unwrap().try_recv().err();
+            assert_eq!(
+                early,
+                Some(TryRecvError::Empty),
+                "nothing is released while its lane is alive"
+            );
+            self.note(Did::Destroyed(self.ticket));
+            self.ticket
+        }
+    }
+
+    fn closing(ticket: Ticket, log: &Log) -> (Closing<Fake>, Heard) {
+        let (release, released) = mpsc::channel();
+        let released = Arc::new(Mutex::new(released));
+        let lane = Fake {
+            ticket,
+            log: Arc::clone(log),
+            released: Arc::clone(&released),
+        };
+        (
+            Closing::new(lane, Reader::from_bits(ticket), release),
+            released,
+        )
+    }
+
+    fn released(heard: &Heard) -> Vec<(Reader, Ticket)> {
+        let heard = heard.lock().unwrap();
+        heard
+            .try_iter()
+            .map(|released| (released.reader, released.freed))
+            .collect()
+    }
+
+    #[test]
+    fn a_batch_is_failed_together_and_each_reader_released_only_after_its_lane_is_destroyed() {
+        let log = Log::default();
+        let (close, closings) = mpsc::channel();
+        let (gone, heard) = mpsc::channel();
+        let mut waiting = Vec::new();
+        for ticket in 0..READERS {
+            let (closing, released) = closing(ticket, &log);
+            close.send(closing).unwrap();
+            waiting.push(released);
+        }
+        drop(close);
+
+        Reaper::new(closings, gone).run();
+
+        let failed = (0..READERS).map(Did::Failed);
+        let destroyed = (0..READERS).map(Did::Destroyed);
+        assert_eq!(
+            *log.lock().unwrap(),
+            failed.chain(destroyed).collect::<Vec<_>>()
+        );
+        assert_eq!(heard.try_iter().collect::<Vec<_>>(), [0, 1, 2]);
+        for (ticket, heard) in (0..READERS).zip(&waiting) {
+            assert_eq!(released(heard), [(Reader::from_bits(ticket), ticket)]);
+        }
+    }
+
+    #[test]
+    fn a_closing_the_reaper_never_received_still_destroys_its_lane_before_it_releases() {
+        let log = Log::default();
+        let (closing, heard) = closing(0, &log);
+
+        drop(closing);
+
+        assert_eq!(*log.lock().unwrap(), [Did::Destroyed(0)]);
+        assert_eq!(released(&heard), [(Reader::from_bits(0), 0)]);
     }
 }

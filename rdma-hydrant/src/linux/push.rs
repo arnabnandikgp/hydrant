@@ -3,7 +3,7 @@ use {
         door::Ticket,
         ffi::{IbvWc, WC_SUCCESS},
         handshake::Landing,
-        reaper::Closing,
+        reaper::{Closing, Reapable, Released},
         verbs::{Access, AckTimeout, Block, Mapped, Op, QueuePair, Region, Transfer},
     },
     crate::landing::{Completion, LINE, Posted, READER_BITS, Reader, Wire},
@@ -65,14 +65,6 @@ impl Lane {
         }
     }
 
-    pub(super) fn fail(&self) -> io::Result<()> {
-        self.pair.fail()
-    }
-
-    pub(super) fn ticket(&self) -> Ticket {
-        self.ticket
-    }
-
     fn ring(&self, at: u64, len: usize, capacity: u64) -> io::Result<u64> {
         match at.checked_add(len as u64) {
             Some(end) if end <= capacity => Ok(self.landing.ring_at + at),
@@ -81,6 +73,22 @@ impl Lane {
                 "a write outside the landing ring",
             )),
         }
+    }
+}
+
+impl Reapable for Lane {
+    type Freed = ();
+
+    fn fail(&self) -> io::Result<()> {
+        self.pair.fail()
+    }
+
+    fn ticket(&self) -> Ticket {
+        self.ticket
+    }
+
+    fn destroy(self) {
+        drop(self.pair);
     }
 }
 
@@ -99,8 +107,8 @@ pub(super) struct Push {
     reaped: Reaped,
     rotation: usize,
     closing: Sender<Closing>,
-    release: Sender<Reader>,
-    released: Receiver<Reader>,
+    release: Sender<Released<()>>,
+    released: Receiver<Released<()>>,
 }
 
 impl Push {
@@ -326,7 +334,7 @@ impl Wire for Push {
     }
 
     fn poll(&mut self) -> io::Result<Option<Completion>> {
-        if let Ok(reader) = self.released.try_recv() {
+        if let Ok(Released { reader, freed: () }) = self.released.try_recv() {
             self.forgive(reader);
             return Ok(Some(Completion::Released { reader }));
         }
@@ -350,7 +358,6 @@ impl Wire for Push {
         let closing = Closing::new(lane, reader, self.release.clone());
         if let Err(unsent) = self.closing.send(closing) {
             drop(unsent.0);
-            let _ = self.release.send(reader);
         }
     }
 }
