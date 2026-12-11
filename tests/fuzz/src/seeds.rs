@@ -81,7 +81,12 @@ fn main() {
     let largest = [0, 0, 1, 255, 0, 1, 0, 255, 0, 0, 1, 4, 5];
     let next_to_largest = [0, 0, 1, 254, 0, 1, 0, 254, 0, 0, 1, 4, 5];
     let (tear, reconnect, flood) = ([3, 0, 5], [6, 1, 5], [2, 0, 1, 255, 200]);
-    let horizon_ops: [(&str, Vec<u8>); 6] = [
+    let withheld = [0, 0, 0, 0, 3, 1, 0, 0, 0, 0, 3, 2, 1, 0, 1, 180, 3, 0];
+    let horizon_ops: [(&str, Vec<u8>); 7] = [
+        (
+            "finding-2-held-draft-relocated-into-its-own-segment",
+            withheld.to_vec(),
+        ),
         (
             "generation-started-at-the-largest-position",
             [&largest[..], &reconnect].concat(),
