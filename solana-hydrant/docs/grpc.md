@@ -166,7 +166,6 @@ The daemon holds at most 1,048,576 complete updates for ordering. At that bound 
 ## Known limits
 
 - A `--reject-owners` update is dropped after its journal space was reserved. With concurrent lanes some space can stay unused until its segment is evicted.
-- The session close log is a `println!` on the shard thread.
 - One journal budget (`--journal-bytes`) for all subscribers. A subscriber that keeps reading but falls further behind than the journal holds is closed with a resume slot. One that stops reading is reset, as described under Stream endings.
 
 ## Wire format and test data
