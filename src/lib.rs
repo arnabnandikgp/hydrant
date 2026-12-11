@@ -4,6 +4,7 @@ mod event;
 pub mod journal;
 pub mod pin;
 pub mod pump;
+pub mod racy;
 pub mod ring;
 #[cfg(feature = "tokio")]
 pub mod shard;
