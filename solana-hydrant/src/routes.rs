@@ -218,6 +218,10 @@ impl Router for Routes {
             false => subscription.mask_for(&event),
         }
     }
+
+    fn admits(subscription: &Subscription, event: EventRef<'_, AccountMeta>) -> bool {
+        !subscription.precedes(event.position)
+    }
 }
 
 fn remember<K: Hash + Eq>(routes: &mut KeyMap<K, Vec<Route>>, at: K, route: Route) {

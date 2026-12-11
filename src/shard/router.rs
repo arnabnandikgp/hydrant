@@ -44,9 +44,13 @@ pub trait Router: 'static {
     /// A live `Match` is delivered whatever its mask, so push none with mask 0, which replay would drop.
     fn route(&mut self, event: EventRef<'_, Self::Meta>, matches: &mut Vec<Match>);
     /// Called per event when a session replays, and 0 means the event is not delivered: it must return the mask `route` would give this subscription.
-    /// A session that began from a position is also asked per live event `route` matched, and 0 drops it, so a subscription may refuse here what `route` does not check, such as events below that position.
     /// The library gives the mask no meaning: it is queued with the entry and handed to `Sink::record` unchanged.
     fn select(subscription: &Self::Subscription, event: EventRef<'_, Self::Meta>) -> u64;
+    /// Called per live event `route` matched for a session that began from a position, with the subscription the event was matched under, and false means the event is not delivered.
+    /// It need refuse only what `select` refuses and `route` does not check, such as an event below that position; unless a router says otherwise every such event is delivered.
+    fn admits(_: &Self::Subscription, _: EventRef<'_, Self::Meta>) -> bool {
+        true
+    }
 }
 
 const EVERYONE: u64 = 1;

@@ -172,6 +172,10 @@ impl Router for Labelled {
             false => Broadcast::<()>::select(&(), event),
         }
     }
+
+    fn admits(label: &Label, event: EventRef<'_, ()>) -> bool {
+        event.position >= label.since
+    }
 }
 
 fn version_labels() -> Vec<(&'static str, &'static str)> {

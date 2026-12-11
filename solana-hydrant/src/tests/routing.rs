@@ -17,7 +17,10 @@ use {
         wire,
     },
     bytes::Bytes,
-    grpc_hydrant::frames::{Frames, Framing, Head},
+    grpc_hydrant::{
+        frames::{Frames, Framing, Head},
+        protocol::Selects,
+    },
     hydrant::{
         journal::{Cause, JournalConfig, Lost, Opened, SweepStats, Writer, open},
         shard::{
@@ -249,6 +252,24 @@ fn from_slot_replays_the_journal_from_that_slot_and_then_continues_live_without_
     run(&mut rig.shard);
 
     assert_eq!(slots(&mut session), [4, 5, 6, 7]);
+}
+
+#[test]
+fn a_from_slot_session_that_went_live_is_not_sent_an_update_below_its_slot() {
+    let mut rig = rig();
+    for slot in 1..=6 {
+        append(&mut rig.writer, slot, 1, 7);
+    }
+    run(&mut rig.shard);
+    let late = owned_by("late", &[7]).since(4);
+    let mut session = rig.opener.open(late, Some(4)).unwrap();
+    assert_eq!(slots(&mut session), [4, 5, 6]);
+
+    append(&mut rig.writer, 3, 1, 7);
+    append(&mut rig.writer, 7, 1, 7);
+    run(&mut rig.shard);
+
+    assert_eq!(slots(&mut session), [7]);
 }
 
 #[test]
