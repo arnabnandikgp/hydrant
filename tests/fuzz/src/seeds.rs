@@ -112,6 +112,46 @@ fn main() {
         write(root, "reader_lock", name, &input);
     }
 
+    let follower_ops: [(&str, &[u8]); 12] = [
+        ("few-from-the-start", &[0, 2, 1, 3, 15]),
+        ("few-from-the-head", &[0, 2, 0, 3, 1, 6]),
+        ("wrapped-from-the-start", &[1, 2, 1, 3, 15, 3, 15]),
+        ("closed", &[2, 2, 1, 3, 15]),
+        ("large", &[3, 2, 1, 3, 2, 5, 0, 0, 16, 0]),
+        ("seek", &[0, 2, 0, 4, 3, 0, 0, 0, 0, 0, 0, 0, 3, 15]),
+        (
+            "wrong-magic",
+            &[0, 0, 0, 0, 0, 7, 9, 9, 9, 9, 9, 9, 9, 9, 2, 1],
+        ),
+        (
+            "record-tag-outside-its-enum",
+            &[0, 0, 4, 16, 0, 3, 99, 0, 0, 0, 0, 0, 0, 0, 2, 1, 3, 15],
+        ),
+        (
+            "payload-longer-than-its-segment",
+            &[
+                0, 0, 4, 28, 0, 3, 255, 255, 255, 255, 0, 0, 0, 0, 2, 1, 3, 15,
+            ],
+        ),
+        (
+            "segment-taken-while-it-is-read",
+            &[1, 2, 1, 1, 3, 3, 0, 0, 7, 7, 7, 7, 7, 7, 7, 7, 7, 3, 15],
+        ),
+        (
+            "tail-past-the-head",
+            &[
+                1, 0, 0, 192, 0, 7, 255, 255, 255, 255, 255, 255, 255, 255, 2, 1, 3, 15,
+            ],
+        ),
+        (
+            "large-word-outside-the-area",
+            &[3, 0, 4, 32, 0, 7, 0, 0, 0, 0, 0, 0, 0, 1, 2, 1, 3, 2],
+        ),
+    ];
+    for (name, ops) in follower_ops {
+        write(root, "journal_follower", name, ops);
+    }
+
     let empty = [8, 8, 8];
     let requests: [(&str, Vec<u8>); 4] = [
         ("empty-request", vec![]),

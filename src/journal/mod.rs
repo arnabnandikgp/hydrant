@@ -18,6 +18,8 @@ mod stats;
 mod wake;
 mod writer;
 
+#[cfg(feature = "fuzzing")]
+pub use follower::fuzzing;
 #[cfg(test)]
 pub(crate) use follower::memory::{Memory, Op};
 pub(crate) use stats::CAUSES;
