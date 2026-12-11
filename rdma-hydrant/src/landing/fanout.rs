@@ -8,6 +8,7 @@ use {
             SEQ_AT, event_body, frame_bytes,
         },
         stream::Stream,
+        visits::{Slots, Visits},
     },
     hydrant::journal::{Cause, Copied, Ended, Next, Parked, Plain, Source},
     std::{
@@ -59,6 +60,7 @@ pub struct Fanout<M: Plain, S: Source<M>, W: Wire> {
     batch: usize,
     copying: Option<Copying>,
     rotation: usize,
+    visits: Visits,
     flow: Flow,
     tally: Tally,
     meta: PhantomData<fn() -> M>,
@@ -76,6 +78,7 @@ impl<M: Plain, S: Source<M>, W: Wire> Fanout<M, S, W> {
             batch: BATCH_BYTES.min(shape.capacity() / BATCHES_PER_STAGING),
             copying: None,
             rotation: 0,
+            visits: Visits::default(),
             flow: Flow::Open,
             tally: Tally::default(),
             meta: PhantomData,
@@ -94,6 +97,8 @@ impl<M: Plain, S: Source<M>, W: Wire> Fanout<M, S, W> {
         self.wire.admit(reader, &peer, self.stream.slab())?;
         self.readers[slot].cursor = Some(Cursor::new(reader, peer, self.stream.entry()));
         self.attached += 1;
+        self.visits.grow(self.readers.len());
+        self.visits.wake(slot);
         Ok(reader)
     }
 
@@ -105,6 +110,11 @@ impl<M: Plain, S: Source<M>, W: Wire> Fanout<M, S, W> {
 
     pub fn readers(&self) -> usize {
         self.attached
+    }
+
+    #[cfg(test)]
+    pub(super) fn due(&self) -> usize {
+        self.visits.due()
     }
 
     pub fn tally(&self) -> Tally {
@@ -145,12 +155,14 @@ impl<M: Plain, S: Source<M>, W: Wire> Fanout<M, S, W> {
                 Completion::Written { reader, writes } => {
                     if let Some(cursor) = self.cursor(reader) {
                         cursor.retire(writes);
+                        self.visits.wake(reader.slot());
                     }
                 }
                 Completion::Consumed { reader, consumed } => {
-                    let observed = self.cursor(reader).map(|cursor| cursor.observe(consumed));
-                    if observed == Some(Observed::Impossible) {
-                        self.cut(reader.slot as usize);
+                    match self.cursor(reader).map(|cursor| cursor.observe(consumed)) {
+                        Some(Observed::Kept) => self.visits.wake(reader.slot()),
+                        Some(Observed::Impossible) => self.cut(reader.slot()),
+                        None => {}
                     }
                 }
                 Completion::Failed { reader } => {
@@ -268,11 +280,9 @@ impl<M: Plain, S: Source<M>, W: Wire> Fanout<M, S, W> {
             let Some(cursor) = self.readers[slot].cursor.as_mut() else {
                 continue;
             };
-            if cursor
-                .resend_head(&mut self.wire, at, line, capacity)
-                .is_err()
-            {
-                self.cut(slot);
+            match cursor.resend_head(&mut self.wire, at, line, capacity) {
+                Ok(()) => self.visits.wake(slot),
+                Err(_) => self.cut(slot),
             }
         }
     }
@@ -327,7 +337,10 @@ impl<M: Plain, S: Source<M>, W: Wire> Fanout<M, S, W> {
             match cursor.pin(required, &self.stream) {
                 Pinned::From(pinned) => floor = floor.min(pinned),
                 Pinned::Nothing => {}
-                Pinned::Lapped => self.tally.lapped += 1,
+                Pinned::Lapped => {
+                    self.tally.lapped += 1;
+                    self.visits.wake(slot);
+                }
                 Pinned::Dead => self.cut(slot),
             }
         }
@@ -336,20 +349,39 @@ impl<M: Plain, S: Source<M>, W: Wire> Fanout<M, S, W> {
     }
 
     fn offer(&mut self) -> Turned {
-        let count = self.readers.len();
+        self.visits.staged_through(self.stream.ready());
+        let turned = match self.visits.take() {
+            Some(due) => self.visit(due),
+            None => Turned::Idle,
+        };
+        self.rotation = (self.rotation + 1) % self.readers.len().max(1);
+        turned
+    }
+
+    fn visit(&mut self, due: Slots) -> Turned {
         let mut turned = Turned::Idle;
-        for step in 0..count {
-            let slot = (self.rotation + step) % count;
-            let Some(cursor) = self.readers[slot].cursor.as_mut() else {
-                continue;
-            };
-            match cursor.offer(&mut self.wire, &self.stream) {
-                Ok(offered) => turned = turned.or(offered),
-                Err(_) => self.cut(slot),
+        for slot in due.rotated(self.rotation) {
+            turned = turned.or(self.offer_to(slot));
+        }
+        self.visits.visited(due);
+        turned
+    }
+
+    fn offer_to(&mut self, slot: usize) -> Turned {
+        let Some(cursor) = self.readers[slot].cursor.as_mut() else {
+            return Turned::Idle;
+        };
+        match cursor.offer(&mut self.wire, &self.stream) {
+            Ok(offered) => {
+                let awaits = cursor.awaits(&self.stream);
+                self.visits.park(slot, awaits);
+                offered
+            }
+            Err(_) => {
+                self.cut(slot);
+                Turned::Idle
             }
         }
-        self.rotation = (self.rotation + 1) % count.max(1);
-        turned
     }
 
     fn cut_stalled(&mut self) {
@@ -393,6 +425,7 @@ impl<M: Plain, S: Source<M>, W: Wire> Fanout<M, S, W> {
             let (reader, peer, reading_from) = cursor.into_parts();
             slot.fence = Some(Fence { reading_from });
             self.wire.wire.close(reader, peer);
+            self.visits.forget(reader.slot());
         }
     }
 

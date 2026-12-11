@@ -122,6 +122,10 @@ impl<B: DerefMut<Target = [u8]>> Stream<B> {
         self.seq
     }
 
+    pub(super) fn ready(&self) -> u64 {
+        self.ready
+    }
+
     pub(super) fn slab(&self) -> &B {
         &self.slab
     }

@@ -57,6 +57,8 @@ const PENDING: usize = 0;
 const CHOKED: usize = 2;
 const TAKING: [usize; 3] = [PENDING, 1, CHOKED];
 const NEVER_CONSUMES: usize = 3;
+const QUIET_READERS: [usize; 2] = [1, 1000];
+const CHOKED_LANE: usize = 0;
 
 fn small() -> Shape {
     let largest_frame = frame_bytes(event_body::<u64>(SMALL_PAYLOAD));
@@ -471,6 +473,37 @@ fn one_read_of_the_source_serves_every_reader() {
         assert!(got.iter().all(|got| *got == events(0..SCRIPTED, small_len)));
         assert_eq!(rig.pulls(), SCRIPTED as usize);
         assert_eq!(rig.copies(), SCRIPTED as usize);
+    }
+}
+
+#[test]
+fn a_turn_after_every_reader_caught_up_visits_no_reader_and_new_work_visits_only_readers_with_work()
+{
+    for readers in QUIET_READERS {
+        let mut rig = Rig::new(small(), Landing::Whole, readers);
+        for meta in 0..SCRIPTED {
+            rig.push(Item::event(meta, small_len(meta)));
+        }
+        let lanes: Vec<_> = (0..readers).collect();
+        rig.settle(&lanes);
+        let posted: usize = lanes.iter().map(|lane| rig.posts(*lane).len()).sum();
+
+        assert_eq!(rig.due(), 0, "{readers}");
+        assert_eq!(rig.turn(), Turned::Idle);
+        assert_eq!(rig.due(), 0, "{readers}");
+        let still: usize = lanes.iter().map(|lane| rig.posts(*lane).len()).sum();
+        assert_eq!(still, posted);
+
+        rig.choke(CHOKED_LANE);
+        rig.push(Item::event(SCRIPTED, TINY));
+        rig.turn();
+        assert_eq!(rig.due(), 1, "{readers}");
+        rig.turn();
+        assert_eq!(rig.due(), 1, "{readers}");
+        rig.unchoke(CHOKED_LANE);
+        let got = rig.settle(&lanes);
+        assert!(got.iter().all(|got| *got == events([SCRIPTED], |_| TINY)));
+        assert_eq!(rig.due(), 0, "{readers}");
     }
 }
 

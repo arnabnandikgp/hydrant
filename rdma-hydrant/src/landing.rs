@@ -6,6 +6,7 @@ mod reader;
 mod region;
 mod shape;
 mod stream;
+mod visits;
 
 #[cfg(test)]
 mod tests;

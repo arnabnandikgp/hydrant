@@ -3,6 +3,7 @@ use {
         Posted, Reader, Turned, Wire,
         frame::{self, Kind, LINE},
         stream::{Mark, Room, Run, Stream},
+        visits::Awaits,
     },
     std::{
         io,
@@ -194,6 +195,42 @@ impl<P> Cursor<P> {
             self.ask(wire)?;
         }
         Ok(restarted.or(followed))
+    }
+
+    pub(super) fn awaits<B: DerefMut<Target = [u8]>>(&self, stream: &Stream<B>) -> Awaits {
+        if self.in_flight.free() < FREE_SLOTS_TO_OFFER {
+            return Awaits::Wire;
+        }
+        match self.standing {
+            Standing::Joining { .. } => Awaits::Turn,
+            Standing::Lapped { .. } => self.awaits_restart(stream),
+            Standing::Following => self.awaits_staging(stream),
+        }
+    }
+
+    fn awaits_restart<B: DerefMut<Target = [u8]>>(&self, stream: &Stream<B>) -> Awaits {
+        match (self.consumed == self.written, stream.latest()) {
+            (false, _) => self.awaits_consumed(),
+            (true, None) => Awaits::Stage,
+            (true, Some(_)) => Awaits::Turn,
+        }
+    }
+
+    fn awaits_staging<B: DerefMut<Target = [u8]>>(&self, stream: &Stream<B>) -> Awaits {
+        let capacity = stream.capacity();
+        match stream.run(self.sent, self.room(capacity)) {
+            Run::Idle if self.wants_consumed(capacity) && self.asked == Asked::Idle => Awaits::Turn,
+            Run::Idle => Awaits::Stage,
+            Run::Blocked => self.awaits_consumed(),
+            Run::Jump { .. } | Run::Write(_) => Awaits::Turn,
+        }
+    }
+
+    fn awaits_consumed(&self) -> Awaits {
+        match self.asked {
+            Asked::Pending => Awaits::Wire,
+            Asked::Idle => Awaits::Turn,
+        }
     }
 
     fn join<W: Wire<Peer = P>>(

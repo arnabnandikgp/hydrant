@@ -251,6 +251,10 @@ impl<M: Tagged> Rig<M> {
         self.fanout.turn().unwrap()
     }
 
+    pub(super) fn due(&self) -> usize {
+        self.fanout.due()
+    }
+
     pub(super) fn shut(&mut self) {
         self.fanout.shut();
     }
