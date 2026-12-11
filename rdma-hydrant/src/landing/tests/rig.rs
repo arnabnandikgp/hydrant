@@ -2,7 +2,8 @@ use {
     super::super::{
         Completion, Fanout, Key, LINE, LandingReader, Payloads, Posted, Reader, Shape, Tally,
         Turned, Wire,
-        frame::{ADVANCE_AT, HEADER_AT, Header, Kind, SEAL_AT, WORD},
+        frame::{ADVANCE_AT, HEADER_AT, Header, Kind, SEAL_AT, TRAILER, WORD},
+        sum::Seed,
     },
     hydrant::journal::{Cause, Copied, Ended, Followed, Incomplete, Next, Parked, Plain, Source},
     std::{
@@ -420,6 +421,13 @@ impl<M: Tagged> Rig<M> {
     pub(super) fn plant(&self, at: u64, seal: u64, header: u64, frame: usize) {
         self.plant_head(at, seal, header);
         self.put(0, at + (frame - WORD) as u64, &seal.to_le_bytes());
+        self.sum(at, frame);
+    }
+
+    pub(super) fn sum(&self, at: u64, frame: usize) {
+        let ring = self.snapshot(0);
+        let sum = Seed::of(self.key).sum_of(&ring[at as usize..][..frame]);
+        self.put(0, at + (frame - TRAILER) as u64, &sum.to_le_bytes());
     }
 
     pub(super) fn plant_head(&self, at: u64, seal: u64, header: u64) {

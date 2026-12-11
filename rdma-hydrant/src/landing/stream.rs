@@ -1,7 +1,8 @@
 use {
     super::{
         Key, Shape,
-        frame::{self, BODY_AT, HEADER_AT, Header, Kind, LINE, WORD, frame_bytes},
+        frame::{self, BODY_AT, HEADER_AT, Header, Kind, LINE, TRAILER, WORD, frame_bytes},
+        sum::{Seed, Sum, words},
     },
     std::{
         collections::VecDeque,
@@ -66,6 +67,9 @@ impl Staged {
 pub(super) struct Stream<B> {
     slab: B,
     key: Key,
+    seed: Seed,
+    sum: Sum,
+    summed: u64,
     capacity: u64,
     frames: VecDeque<Staged>,
     head: u64,
@@ -81,9 +85,13 @@ pub(super) struct Stream<B> {
 impl<B: DerefMut<Target = [u8]>> Stream<B> {
     pub(super) fn new(slab: B, shape: Shape, key: Key) -> Self {
         assert!(slab.len() >= shape.capacity());
+        let seed = Seed::of(key);
         Self {
             slab,
             key,
+            seed,
+            sum: seed.sum(),
+            summed: 0,
             capacity: shape.capacity() as u64,
             frames: VecDeque::new(),
             head: 0,
@@ -168,6 +176,8 @@ impl<B: DerefMut<Target = [u8]>> Stream<B> {
         });
         self.head = at + bytes as u64;
         self.ready = at;
+        self.sum = self.seed.sum();
+        self.summed = at;
         let (key, offset) = (self.key, self.offset(at));
         let frame = &mut self.slab[offset..][..bytes];
         frame::seal(frame, key, seq, kind, body);
@@ -183,8 +193,10 @@ impl<B: DerefMut<Target = [u8]>> Stream<B> {
         self.horizon = horizon;
     }
 
+    /// Lets the last frame's first `through` bytes be sent, which stops short of its last line and are final from here on.
     pub(super) fn publish(&mut self, through: usize) {
         self.ready = self.last().at + through as u64;
+        self.sum_lines(self.ready - self.ready % LINE as u64);
     }
 
     pub(super) fn published(&self) -> bool {
@@ -192,14 +204,12 @@ impl<B: DerefMut<Target = [u8]>> Stream<B> {
     }
 
     pub(super) fn commit(&mut self) {
-        self.ready = self.head;
-        self.entry = Mark {
-            at: self.head,
-            seq: self.seq,
-        };
+        self.sum_last();
+        self.pass_last();
     }
 
     pub(super) fn commit_last(&mut self) {
+        self.sum_last();
         let last = self.last();
         self.ready = self.head;
         self.entry = Mark {
@@ -224,7 +234,7 @@ impl<B: DerefMut<Target = [u8]>> Stream<B> {
         if let Some(last) = self.frames.back_mut() {
             last.kind = Kind::Skip;
         }
-        self.commit();
+        self.pass_last();
         self.last().at
     }
 
@@ -324,6 +334,31 @@ impl<B: DerefMut<Target = [u8]>> Stream<B> {
         end
     }
 
+    fn pass_last(&mut self) {
+        self.ready = self.head;
+        self.entry = Mark {
+            at: self.head,
+            seq: self.seq,
+        };
+    }
+
+    fn sum_lines(&mut self, through: u64) {
+        for at in (self.summed..through).step_by(LINE) {
+            let line = self.slab[self.offset(at)..].first_chunk::<LINE>();
+            self.sum.line(line.map(words).unwrap_or_default());
+        }
+        self.summed = self.summed.max(through);
+    }
+
+    fn sum_last(&mut self) {
+        let last_line = self.last().end() - LINE as u64;
+        self.sum_lines(last_line);
+        let at = self.offset(last_line);
+        let line = self.slab[at..].first_chunk::<LINE>().map(words);
+        let sum = self.sum.close(line.unwrap_or_default());
+        self.slab[at + LINE - TRAILER..][..WORD].copy_from_slice(&sum.to_le_bytes());
+    }
+
     fn placed(&self, bytes: u64) -> u64 {
         match self.capacity - self.head % self.capacity >= bytes {
             true => self.head,
@@ -340,7 +375,7 @@ impl<B: DerefMut<Target = [u8]>> Stream<B> {
     }
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", not(miri)))]
 fn prefetch_for_write(byte: &u8) {
     // SAFETY: a prefetch reads nothing into the program and never faults or writes
     unsafe {
@@ -348,5 +383,5 @@ fn prefetch_for_write(byte: &u8) {
     }
 }
 
-#[cfg(not(target_arch = "x86_64"))]
+#[cfg(any(not(target_arch = "x86_64"), miri))]
 fn prefetch_for_write(_byte: &u8) {}

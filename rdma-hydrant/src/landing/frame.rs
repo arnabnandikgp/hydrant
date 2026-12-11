@@ -1,5 +1,8 @@
 use {
-    super::Key,
+    super::{
+        Key,
+        sum::{SUM_WORD, Seed},
+    },
     hydrant::journal::{Cause, Ended},
 };
 
@@ -9,6 +12,7 @@ pub(super) const WORD: usize = size_of::<u64>();
 pub(super) const SEAL_AT: usize = 0;
 pub(super) const HEADER_AT: usize = SEAL_AT + WORD;
 pub(super) const BODY_AT: usize = HEADER_AT + WORD;
+pub(super) const TRAILER: usize = 2 * WORD;
 pub(super) const SEQ_AT: usize = BODY_AT;
 pub(super) const HORIZON_AT: usize = SEQ_AT + WORD;
 pub(super) const POSITION_AT: usize = HORIZON_AT + WORD;
@@ -21,6 +25,7 @@ pub(super) const LANE_AT: usize = CAUSE_AT + HALF;
 pub(super) const EVENTS_AT: usize = LANE_AT + HALF;
 pub(super) const FINISH_AT: usize = BODY_AT;
 const _: () = assert!(LAPPED_BODY == JUMP_BODY && frame_bytes(JUMP_BODY) == LINE);
+const _: () = assert!(TRAILER == LINE - SUM_WORD * WORD && frame_bytes(GAP_BODY) == LINE);
 pub(super) const LAPPED_BODY: usize = 2 * WORD;
 pub(super) const GAP_BODY: usize = EVENTS_AT + WORD - BODY_AT;
 pub(super) const FINISH_BODY: usize = HALF;
@@ -47,7 +52,7 @@ pub(super) const fn event_body<M>(payload: usize) -> usize {
 }
 
 pub(super) const fn frame_bytes(body: usize) -> usize {
-    (BODY_AT + body + WORD).next_multiple_of(LINE)
+    (BODY_AT + body + TRAILER).next_multiple_of(LINE)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,6 +82,7 @@ impl Kind {
     }
 }
 
+/// Writes the seal at both ends of the frame and its header; the word before the tail seal is left for the sum of the finished frame.
 pub(super) fn seal(frame: &mut [u8], key: Key, seq: u64, kind: Kind, body: usize) {
     let seal = key.seal(seq).to_le_bytes();
     let tail = frame_bytes(body) - WORD;
@@ -90,6 +96,8 @@ pub(super) fn line(key: Key, seq: u64, kind: Kind, words: [u64; 2]) -> [u8; LINE
     seal(&mut line, key, seq, kind, JUMP_BODY);
     line[BODY_AT..][..WORD].copy_from_slice(&words[0].to_le_bytes());
     line[NEXT_SEQ_AT..][..WORD].copy_from_slice(&words[1].to_le_bytes());
+    let sum = Seed::of(key).sum_of(&line);
+    line[LINE - TRAILER..][..WORD].copy_from_slice(&sum.to_le_bytes());
     line
 }
 
