@@ -119,7 +119,7 @@ pub(super) struct SessionCell<R: Router> {
     retired: VecDeque<Retired<R>>,
     pub waker: Option<Waker>,
     delivered_horizon: Option<u64>,
-    /// Set once the session starts from a position: its subscription may then refuse events the router matches, those below the position, so each queued record is selected again before it is delivered.
+    /// Set once the session starts from a position: its subscription may then refuse events the router matches, those below the position, so the router is asked whether it admits each queued record before it is delivered.
     floored: bool,
     pub ping: Ping,
     evict: Option<Rc<dyn Evict>>,
@@ -427,7 +427,7 @@ impl<R: Router> Puller<'_, R> {
                     let cell = &mut *self.cell;
                     let floored = cell.floored;
                     let subscription = cell.subscription_for(entry.seq);
-                    if !floored || R::select(subscription, event) != 0 {
+                    if !floored || R::admits(subscription, event) {
                         sink.record(subscription, event, entry.mask);
                         cell.delivered_horizon = Some(horizon);
                     }

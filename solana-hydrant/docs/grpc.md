@@ -51,7 +51,7 @@ Requests may be gzip or zstd. Responses follow the plugin's (tonic's) rule:
 - An update lists every matching filter name, alphabetically.
 - A `pong` is sent only if the request's accounts, commitment and data slices are valid. The rest of that request is ignored.
 - A new `SubscribeRequest` on the same stream replaces the filters. Only the first `from_slot` counts, and it stays in force under the new filters.
-- The new filters apply to updates the daemon receives after it reads the request. Updates received before that, whether queued or still to be replayed, are sent under the earlier filters and their names.
+- The new filters apply to updates the daemon receives after it reads the request. Updates received before that, whether queued or still to be replayed, are sent under the earlier filters and their names. A stream that is not being read while it replays keeps at most 64 earlier filter sets for the updates it has yet to replay. Past that, the updates of a set it could not keep are replayed under the set before it.
 
 | request error | status |
 |---|---|
@@ -68,7 +68,7 @@ Requests may be gzip or zstd. Responses follow the plugin's (tonic's) rule:
 - A publisher that claims slot `u64::MAX` leaves no slot after it. `first_available` then stays `u64::MAX` and every `from_slot` gets `OUT_OF_RANGE`.
 - A `from_slot` below `first_available` gets `OUT_OF_RANGE`.
 - Any `from_slot` before the first record also gets `OUT_OF_RANGE`, with no resume slot. Resubscribe without `from_slot`.
-- During the replay, records whose own slot is below `from_slot` (late writes of an older slot) are skipped. Once the stream is live they are sent like any other update.
+- Records whose own slot is below `from_slot` (late writes of an older slot) are skipped, during the replay and once the stream is live.
 
 ## Stream endings
 
@@ -129,11 +129,11 @@ To resume, keep the slot of the last processed update and call `subscribe()` wit
 
 - Resume slot text, trailer, and `DATA_LOSS` on gaps are hydrant only.
 - The plugin cuts slow clients at a weight limit. Hydrant cuts them when the journal evicts their position.
-- `from_slot` replays records in arrival order, starting at the first record at or above that slot and skipping later records of older slots. The plugin replays each sealed bank's latest write per account.
+- `from_slot` replays records in arrival order, starting at the first record at or above that slot and skipping later records of older slots, which the stream also skips once it is live. The plugin replays each sealed bank's latest write per account.
 - The first slot after the daemon attached is never replayable. The floor is the first record's slot plus one.
 - `from_slot` on an empty journal is refused. The plugin accepts it and goes live.
 - Filter names are alphabetical. The plugin's order is undefined (hash map).
-- A filter change during replay applies to the records the daemon received after the change. The records before it are replayed with the first filters, and the first `from_slot` applies to both. Of two requests read in one poll, only the later filters run, with the first `from_slot`. The plugin finishes the replay with the first filters.
+- A filter change during replay applies to the records the daemon received after the change. The records before it are replayed with the first filters, up to 64 filter sets a stream that is not being read, and the first `from_slot` applies to both. Of two requests read in one poll, only the later filters run, with the first `from_slot`. The plugin finishes the replay with the first filters.
 - No startup snapshot. `x-request-snapshot` is ignored. Startup stores, if the validator fork publishes them, arrive as ordinary updates.
 - `created_at` and the other fields differ as listed in [Field differences](#field-differences).
 - Updates are ordered by publish stamp across ring lanes, with the exceptions under [Order of one account's writes](#order-of-one-accounts-writes).
