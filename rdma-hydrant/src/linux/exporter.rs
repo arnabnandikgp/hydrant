@@ -1,6 +1,6 @@
 use {
     super::{
-        door::{Door, Inside, Limits, MOST_GREETINGS, MOST_SLOT_READERS, Sharing},
+        door::{Door, Inside, Limits, MOST_GREETINGS, MOST_SLOT_READERS},
         reaper::{Linger, Reaper},
         seats::SWITCH_WITHIN,
         serving::{Parted, Serving},
@@ -138,7 +138,6 @@ impl<M: Plain> Exporter<M> {
         let (gone, heard) = mpsc::channel();
         let (closing, closings) = mpsc::channel();
         let reaper = Reaper::new(closings, gone.clone(), self.linger);
-        let sharing = Sharing::new();
         let ended = Stop::default();
         let door = Door::<M>::new(
             self.listener,
@@ -150,7 +149,6 @@ impl<M: Plain> Exporter<M> {
             Inside {
                 arrivals: arrive,
                 gone: heard,
-                shared: sharing.clone(),
                 ended: ended.clone(),
                 counters: self.counters.clone(),
             },
@@ -161,15 +159,7 @@ impl<M: Plain> Exporter<M> {
         let reaper = thread::Builder::new()
             .name(REAPER_THREAD.to_owned())
             .spawn(move || reaper.run());
-        let serving = Serving::new(
-            arrivals,
-            gone,
-            closing,
-            sharing,
-            key,
-            self.stop,
-            self.counters,
-        );
+        let serving = Serving::new(arrivals, gone, closing, key, self.stop, self.counters);
         let (served, parted) = match reaper.is_ok() {
             true => serving.run(pace),
             false => (Ok(()), Parted::Whole),

@@ -1,6 +1,6 @@
 use {
     super::{
-        door::{Arrival, Begin, Newcomer, Sharing, Ticket},
+        door::{Arrival, Begin, Newcomer, Ticket},
         push::{Lane, Push},
         reaper::Closing,
         seats::Pinned,
@@ -53,21 +53,19 @@ struct Shared<M: Plain> {
     fanout: Forwarding<M>,
     shape: Shape,
     turned: Turned,
-    over: bool,
 }
 
 struct Waiting<M: Plain> {
     ticket: Ticket,
     lane: Lane,
     shape: Shape,
-    follower: Option<Follower<M>>,
+    follower: Follower<M>,
 }
 
 pub(super) struct Serving<M: Plain> {
     arrivals: Receiver<Arrival<M>>,
     gone: Sender<Ticket>,
     closing: Sender<Closing>,
-    sharing: Sharing,
     key: Key,
     stop: Stop,
     counters: Counters,
@@ -84,7 +82,6 @@ impl<M: Plain> Serving<M> {
         arrivals: Receiver<Arrival<M>>,
         gone: Sender<Ticket>,
         closing: Sender<Closing>,
-        sharing: Sharing,
         key: Key,
         stop: Stop,
         counters: Counters,
@@ -93,7 +90,6 @@ impl<M: Plain> Serving<M> {
             arrivals,
             gone,
             closing,
-            sharing,
             key,
             stop,
             counters,
@@ -166,7 +162,9 @@ impl<M: Plain> Serving<M> {
         begin: Begin<M>,
     ) -> io::Result<()> {
         match begin {
-            Begin::Head(_) if self.sharing() => self.share(ticket, lane, shape, None)?,
+            Begin::Head(follower) if self.sharing(shape) => {
+                self.share(ticket, lane, shape, follower)?;
+            }
             Begin::Head(follower) => self.wait(Waiting {
                 ticket,
                 lane,
@@ -188,8 +186,10 @@ impl<M: Plain> Serving<M> {
         Ok(())
     }
 
-    fn sharing(&self) -> bool {
-        self.shared.as_ref().is_some_and(|shared| !shared.over)
+    /// True while the journal the readers at the head share still runs and has the shape of the one a newcomer attached to. Another shape means the directory holds another journal by now.
+    fn sharing(&self, shape: Shape) -> bool {
+        let running = |shared: &Shared<M>| !shared.fanout.finished() && shared.shape == shape;
+        self.shared.as_ref().is_some_and(running)
     }
 
     fn share(
@@ -197,7 +197,7 @@ impl<M: Plain> Serving<M> {
         ticket: Ticket,
         lane: Lane,
         shape: Shape,
-        follower: Option<Follower<M>>,
+        follower: Follower<M>,
     ) -> io::Result<()> {
         let reader = self.shared(follower, shape)?.adopt(lane)?;
         self.seats.insert(ticket, reader);
@@ -227,9 +227,7 @@ impl<M: Plain> Serving<M> {
             self.retired = self.retired.plus(over.fanout.tally());
             self.seats.clear();
         }
-        let mut waiting = mem::take(&mut self.waiting);
-        waiting.sort_by_key(|waiting| waiting.follower.is_none());
-        for waiting in waiting {
+        for waiting in mem::take(&mut self.waiting) {
             let Waiting {
                 ticket,
                 lane,
@@ -240,23 +238,15 @@ impl<M: Plain> Serving<M> {
                 self.turn_away(ticket, error);
             }
         }
-        if self.shared.is_none() {
-            self.sharing.want();
-        }
     }
 
-    fn shared(
-        &mut self,
-        follower: Option<Follower<M>>,
-        shape: Shape,
-    ) -> io::Result<&mut Forwarding<M>> {
+    /// The fan-out the readers at the head share, which follows through `follower` when there is none yet; the follower is dropped when there is.
+    fn shared(&mut self, follower: Follower<M>, shape: Shape) -> io::Result<&mut Forwarding<M>> {
         if self.shared.is_none() {
-            let follower = follower.ok_or_else(|| io::Error::other("no journal to share yet"))?;
             self.shared = Some(Shared {
                 fanout: self.fanout(follower, shape)?,
                 shape,
                 turned: Turned::Moved,
-                over: false,
             });
         }
         match self.shared.as_mut() {
@@ -295,10 +285,6 @@ impl<M: Plain> Serving<M> {
         if let Some(shared) = self.shared.as_mut() {
             shared.turned = shared.fanout.turn()?;
             turned = turned.or(moved(shared.turned));
-            if shared.fanout.finished() && !shared.over {
-                shared.over = true;
-                self.sharing.want();
-            }
         }
         for own in &mut self.own {
             own.turned = match own.fanout.readers() {
@@ -395,6 +381,7 @@ impl<M: Plain> Serving<M> {
             }
             fenced
         });
+        self.publish();
         if parted == Parted::Stuck {
             self.abandon();
         }

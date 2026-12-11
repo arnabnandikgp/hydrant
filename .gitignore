@@ -3,3 +3,4 @@ tests/fuzz/target
 tests/fuzz/artifacts
 tests/fuzz/corpus
 .DS_Store
+.claude/
