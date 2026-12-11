@@ -45,6 +45,9 @@ Requests may be gzip or zstd. Responses follow the plugin's (tonic's) rule:
 - Filter fields: `account`, `owner`, `filters`, `nonempty_txn_signature`, `cuckoo_accounts_filter`.
 - `filters`: memcmp (bytes, base58, base64), datasize, token_account_state, lamports eq/ne/lt/gt. At most 4 per filter.
 - With a cuckoo filter, a pubkey matches if it is in `account` or in the cuckoo filter. Such a filter is always scanned.
+- A cuckoo filter must be the shape the client library builds: `SIP_HASH`, 4 entries per bucket, 16 fingerprint bits, a power-of-two `bucket_count`, and 8 bytes of `data` per bucket. `data` is at most `--max-cuckoo-bytes` (1 MiB by default).
+- With `--reject-accounts` set, every cuckoo filter is refused, because the pubkeys it holds cannot be checked against the list.
+- A request holds at most `--max-filters` filters (128 by default).
 - An update lists every matching filter name, alphabetically.
 - A `pong` is sent only if the request's accounts, commitment and data slices are valid. The rest of that request is ignored.
 - A new `SubscribeRequest` on the same stream replaces the filters. Only the first `from_slot` counts, and it stays in force under the new filters.
@@ -133,6 +136,8 @@ To resume, keep the slot of the last processed update and call `subscribe()` wit
 - No startup snapshot. `x-request-snapshot` is ignored. Startup stores, if the validator fork publishes them, arrive as ordinary updates.
 - `created_at` and the other fields differ as listed in [Field differences](#field-differences).
 - Updates are ordered by publish stamp across ring lanes, with the exceptions under [Order of one account's writes](#order-of-one-accounts-writes).
+- `--max-filters` defaults to 128. The plugin's `accounts.max` defaults to unlimited.
+- A cuckoo filter is validated and capped, and refused under `--reject-accounts`, as listed under [Subscribe requests](#subscribe-requests).
 - Auth is the static `--x-token`, compared with `==` as in the plugin. No file, HTTP or metadata modes, no rate limits.
 - Server windows are hyper's defaults, not configurable.
 
