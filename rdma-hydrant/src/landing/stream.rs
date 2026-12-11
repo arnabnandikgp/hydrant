@@ -345,11 +345,10 @@ impl<B: DerefMut<Target = [u8]>> Stream<B> {
     }
 
     fn sum_lines(&mut self, through: u64) {
-        for at in (self.summed..through).step_by(LINE) {
-            let line = self.slab[self.offset(at)..].first_chunk::<LINE>();
-            self.sum.line(line.map(words).unwrap_or_default());
-        }
-        self.summed = self.summed.max(through);
+        let bytes = through.saturating_sub(self.summed) as usize;
+        let (lines, _) = self.slab[self.offset(self.summed)..][..bytes].as_chunks::<LINE>();
+        self.sum.lines(lines);
+        self.summed += bytes as u64;
     }
 
     fn sum_last(&mut self) {
@@ -387,3 +386,83 @@ fn prefetch_for_write(byte: &u8) {
 
 #[cfg(any(not(target_arch = "x86_64"), miri))]
 fn prefetch_for_write(_byte: &u8) {}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        super::{fanout::CHUNK, frame::event_body},
+        *,
+    };
+
+    const LARGEST_FRAME: usize = 4 * CHUNK;
+    const CAPACITY: usize = 2 * LARGEST_FRAME;
+    const LARGEST_BODY: usize = LARGEST_FRAME - BODY_AT - TRAILER;
+    const PAYLOAD_AT: usize = event_body::<u64>(0);
+    const FRAMES: usize = if cfg!(miri) { 12 } else { 3_000 };
+    const SHORT_CUT: usize = 3 * LINE;
+    const STRIDE: u64 = 0x9E37_79B9_7F4A_7C15;
+
+    struct Draws(u64);
+
+    impl Draws {
+        fn next(&mut self) -> usize {
+            self.0 = self.0.wrapping_add(STRIDE);
+            ((self.0 ^ (self.0 >> 29)).wrapping_mul(STRIDE) >> 24) as usize
+        }
+
+        fn body(&mut self) -> usize {
+            match self.next() % 4 {
+                0 => self.next() % SHORT_CUT,
+                1 => LARGEST_BODY - self.next() % SHORT_CUT,
+                _ => self.next() % (LARGEST_BODY + 1),
+            }
+        }
+
+        /// Where the next copy into a body stops: after a few bytes, after any length up to a chunk, or where the fan-out's own chunk of the payload ends.
+        fn cut(&mut self, from: usize, body: usize, cuts: usize) -> usize {
+            let to = match cuts % 3 {
+                0 => from + 1 + self.next() % SHORT_CUT,
+                1 => from + 1 + self.next() % CHUNK,
+                _ => PAYLOAD_AT + (from.saturating_sub(PAYLOAD_AT) / CHUNK + 1) * CHUNK,
+            };
+            to.min(body)
+        }
+    }
+
+    #[test]
+    fn a_frame_copied_in_chunks_of_any_length_anywhere_in_the_ring_carries_the_sum_of_its_bytes() {
+        let mut draws = Draws(STRIDE);
+        let stale: Box<[u8]> = (0..CAPACITY).map(|_| draws.next() as u8).collect();
+        let key = Key::random();
+        let shape = Shape::new(CAPACITY, LARGEST_FRAME).unwrap();
+        let mut stream = Stream::new(stale, shape, key);
+        for frame in 0..FRAMES {
+            let body = draws.body();
+            let cuts = draws.next();
+            stream.reclaim(stream.head());
+            stream.open(Kind::Event, body, 0);
+            let mut from = 0;
+            while from < body {
+                let to = draws.cut(from, body, cuts);
+                let bytes = &mut stream.body(body)[from..to];
+                bytes.iter_mut().for_each(|byte| *byte = draws.next() as u8);
+                if to < body {
+                    stream.publish(BODY_AT + to);
+                }
+                from = to;
+            }
+            stream.commit();
+
+            let bytes = frame_bytes(body);
+            let at = stream.slab_range(stream.head() - bytes as u64..stream.head());
+            let staged = &stream.slab()[at];
+            let stored = staged[bytes - TRAILER..][..WORD].try_into().unwrap();
+            assert_eq!(
+                u64::from_le_bytes(stored),
+                Seed::of(key).sum_of(staged),
+                "frame {frame}: a body of {body} bytes cut as {}",
+                cuts % 3
+            );
+        }
+    }
+}
