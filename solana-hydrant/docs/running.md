@@ -151,7 +151,7 @@ A 1.2 client that stops reading is no longer written to past that bound, and is 
 
 A TLS 1.3 application-data record of no bytes (RFC 8446 §5.1) is skipped, never taken for the end of the stream. This is a guard: Linux 6.8 did not hand such a record to the reader in our test, so the fault was not reproduced there.
 
-**Reload.** The pair is re-read on the next TLS accept after either file's modification time changes. A pair that fails to load (half written, mismatched) keeps the old one and prints a line.
+**Reload.** The pair is re-read on the next TLS accept after either file's modification time changes. Each shard looks at the two files at most once a second, so an accept can be served the old pair for up to a second after the change. A pair that fails to load (half written, mismatched) keeps the old one and prints a line.
 
 ### Drains instead of key renewal
 
