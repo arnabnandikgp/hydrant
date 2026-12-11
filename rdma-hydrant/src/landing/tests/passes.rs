@@ -10,9 +10,11 @@
 
 use {
     super::super::{
-        Key,
-        frame::{LINE, TRAILER},
+        Key, Shape,
+        fanout::CHUNK,
+        frame::{BODY_AT, Kind, LINE, TRAILER},
         region::Region,
+        stream::Stream,
         sum::{Seed, words},
     },
     hydrant::racy::atomic_copy_relaxed,
@@ -30,7 +32,6 @@ const STAGING: usize = 4 << 20;
 const FRAMES: [usize; 3] = [1 << 10, 64 << 10, 1 << 20];
 const HEAD: usize = 56;
 const RUNS: usize = 7;
-const CHUNK: usize = 64 << 10;
 const BLOCK: usize = 4 << 10;
 const FILL_STRIDE: u64 = 0x9E37_79B9_7F4A_7C15;
 
@@ -40,6 +41,7 @@ struct Bench {
     own: Box<[u8]>,
     out: Vec<u8>,
     staging: Box<[u8]>,
+    stream: Stream<Box<[u8]>>,
 }
 
 impl Bench {
@@ -61,6 +63,11 @@ impl Bench {
             own: vec![0; largest].into_boxed_slice(),
             out: Vec::with_capacity(largest),
             staging: vec![0; STAGING].into_boxed_slice(),
+            stream: Stream::new(
+                vec![0; STAGING].into_boxed_slice(),
+                Shape::new(STAGING, largest).unwrap(),
+                Key::random(),
+            ),
         }
     }
 
@@ -128,10 +135,6 @@ impl Bench {
         self.staged_in_blocks(at, frame, usize::MAX, false)
     }
 
-    fn staged_then_summed_by_chunk(&mut self, at: usize, frame: usize) -> u64 {
-        self.staged_in_blocks(at, frame, CHUNK, true)
-    }
-
     fn staged_then_summed_by_block(&mut self, at: usize, frame: usize) -> u64 {
         self.staged_in_blocks(at, frame, BLOCK, true)
     }
@@ -165,7 +168,31 @@ impl Bench {
         }
     }
 
-    /// The most a fused exporter could gain: source and staging both on a line, every word loaded once, stored and summed.
+    /// The exporter as it runs: its stream opens the frame, takes the payload a chunk at a time, sums each chunk once it is copied and closes the frame.
+    ///
+    /// The copy is the one a follower makes of a payload its journal holds inline. A larger payload it reads with `pread`, and the stream sums it the same way.
+    fn staged_by_the_stream(&mut self, at: usize, frame: usize) -> u64 {
+        let payload = frame - HEAD - TRAILER;
+        let body = HEAD - BODY_AT + payload;
+        self.stream.reclaim(self.stream.head());
+        self.stream.open(Kind::Event, body, 0);
+        for from in (0..payload).step_by(CHUNK) {
+            let len = CHUNK.min(payload - from);
+            let out = self.stream.body(body)[HEAD - BODY_AT + from..][..len].as_mut_ptr();
+            // SAFETY: the source range is inside the ring and the destination inside the body of the frame just opened, `len` bytes each
+            unsafe {
+                let source = self.ring.ring_at().as_ptr().add(at + HEAD + from);
+                atomic_copy_relaxed(source, out.cast(), len);
+            }
+            match from + len == payload {
+                true => self.stream.commit(),
+                false => self.stream.publish(HEAD + from + len),
+            }
+        }
+        self.stream.head()
+    }
+
+    /// What an exporter that summed as it copied could reach at best: source and staging both on a line, every word loaded once, stored and summed. It needs the copy in its own hands, which it has for an inline payload and not for one read with `pread`.
     fn staged_fused(&mut self, at: usize, frame: usize) -> u64 {
         let to = self.staged(at, frame);
         let out = &mut self.staging[to..][..frame];
@@ -208,8 +235,8 @@ fn the_passes_over_a_frame_cost_each_side_this_much() {
         ("lending reader: sum in place", Bench::summed_in_place),
         ("exporter: copy", Bench::staged_unsummed),
         (
-            "exporter: copy, sum each 64 KiB",
-            Bench::staged_then_summed_by_chunk,
+            "exporter: the stream, summing each copy",
+            Bench::staged_by_the_stream,
         ),
         (
             "exporter: copy, sum each 4 KiB",
