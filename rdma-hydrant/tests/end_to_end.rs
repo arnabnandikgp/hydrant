@@ -80,6 +80,7 @@ const COUNTED: &str = "counted";
 const STOPPED: &str = "stopped";
 const STEADY: &str = "steady";
 const GUARDED: &str = "guarded";
+const REPLACED: &str = "replaced";
 const SECRET_BYTE: u8 = 0x5a;
 const WRONG_BYTE: u8 = 0xa5;
 
@@ -443,6 +444,32 @@ fn only_a_reader_holding_the_exporters_secret_is_admitted() {
     unguarded.stop().unwrap();
     assert_eq!(followed[0].ids, (0..FLEET_EVENTS).collect::<Vec<_>>());
     assert!(followed[0].intact);
+    exporter.stop().unwrap();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[ignore = "needs an RDMA device"]
+fn a_reader_arriving_after_the_journal_ended_is_served_the_journal_that_replaced_it() {
+    let dir = scratch(REPLACED);
+    let mut first = Spawned::daemon(&dir, FLEET);
+    drop(Follower::<Id>::attach_when_serving(&dir, SCHEMA).unwrap());
+    let mut exporter = Serving::start(&dir, Pace::Parking);
+    let early = exporter.connect(1);
+
+    first.go();
+    let mut early = follow_on_threads(tracked(early), FLEET_EVENTS - 1, fleet_payload);
+    first.kill();
+    let ended = finish(&mut early[0].remote);
+    let mut second = Spawned::daemon(&dir, FLEET);
+    drop(Follower::<Id>::attach_when_serving(&dir, SCHEMA).unwrap());
+    let late = exporter.connect(1);
+    second.go();
+    let late = follow_on_threads(tracked(late), FLEET_EVENTS - 1, fleet_payload);
+
+    assert_eq!(ended, Finished::Gone);
+    assert_eq!(late[0].ids, (0..FLEET_EVENTS).collect::<Vec<_>>());
+    assert!(late[0].intact);
     exporter.stop().unwrap();
     let _ = fs::remove_dir_all(&dir);
 }

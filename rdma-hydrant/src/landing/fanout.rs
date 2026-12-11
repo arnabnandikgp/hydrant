@@ -151,6 +151,11 @@ impl<M: Plain, S: Source<M>, W: Wire> Fanout<M, S, W> {
         self.flow = self.flow.shut();
     }
 
+    /// True once the source ended: nothing is staged after its end, which a reader adopted from now on receives first.
+    pub fn finished(&self) -> bool {
+        matches!(self.flow, Flow::Ended | Flow::Shut)
+    }
+
     pub fn turn(&mut self) -> io::Result<Turned> {
         self.collect()?;
         let pulled = self.pull();
@@ -431,7 +436,7 @@ impl<M: Plain, S: Source<M>, W: Wire> Fanout<M, S, W> {
     }
 
     fn ended(&self) -> bool {
-        matches!(self.flow, Flow::Ended | Flow::Shut)
+        self.finished()
             && self.cursors().all(|cursor| cursor.settled(&self.stream))
             && self.readers.iter().all(|slot| slot.fence.is_none())
     }

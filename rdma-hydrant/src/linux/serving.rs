@@ -1,6 +1,6 @@
 use {
     super::{
-        door::{Arrival, Begin, Newcomer, Ticket},
+        door::{Arrival, Begin, Newcomer, Sharing, Ticket},
         push::{Lane, Push},
         reaper::Closing,
     },
@@ -12,7 +12,7 @@ use {
     std::{
         collections::HashMap,
         fmt::Display,
-        io,
+        io, mem,
         sync::mpsc::{Receiver, Sender, TryRecvError},
         thread,
         time::{Duration, Instant},
@@ -43,16 +43,26 @@ struct Shared<M: Plain> {
     fanout: Forwarding<M>,
     shape: Shape,
     turned: Turned,
+    over: bool,
+}
+
+struct Waiting<M: Plain> {
+    ticket: Ticket,
+    lane: Lane,
+    shape: Shape,
+    follower: Option<Follower<M>>,
 }
 
 pub(super) struct Serving<M: Plain> {
     arrivals: Receiver<Arrival<M>>,
     gone: Sender<Ticket>,
     closing: Sender<Closing>,
+    sharing: Sharing,
     key: Key,
     stop: Stop,
     counters: Counters,
     shared: Option<Shared<M>>,
+    waiting: Vec<Waiting<M>>,
     seats: HashMap<Ticket, Reader>,
     own: Vec<Own<M>>,
     retired: Tally,
@@ -64,6 +74,7 @@ impl<M: Plain> Serving<M> {
         arrivals: Receiver<Arrival<M>>,
         gone: Sender<Ticket>,
         closing: Sender<Closing>,
+        sharing: Sharing,
         key: Key,
         stop: Stop,
         counters: Counters,
@@ -72,10 +83,12 @@ impl<M: Plain> Serving<M> {
             arrivals,
             gone,
             closing,
+            sharing,
             key,
             stop,
             counters,
             shared: None,
+            waiting: Vec::new(),
             seats: HashMap::new(),
             own: Vec::new(),
             retired: Tally::default(),
@@ -143,10 +156,13 @@ impl<M: Plain> Serving<M> {
         begin: Begin<M>,
     ) -> io::Result<()> {
         match begin {
-            Begin::Head(follower) => {
-                let reader = self.shared(follower, shape)?.adopt(lane)?;
-                self.seats.insert(ticket, reader);
-            }
+            Begin::Head(_) if self.sharing() => self.share(ticket, lane, shape, None)?,
+            Begin::Head(follower) => self.wait(Waiting {
+                ticket,
+                lane,
+                shape,
+                follower,
+            }),
             Begin::Slot(follower) => {
                 let mut fanout = self.fanout(follower, shape)?;
                 let reader = fanout.adopt(lane)?;
@@ -161,6 +177,63 @@ impl<M: Plain> Serving<M> {
         Ok(())
     }
 
+    fn sharing(&self) -> bool {
+        self.shared.as_ref().is_some_and(|shared| !shared.over)
+    }
+
+    fn share(
+        &mut self,
+        ticket: Ticket,
+        lane: Lane,
+        shape: Shape,
+        follower: Option<Follower<M>>,
+    ) -> io::Result<()> {
+        let reader = self.shared(follower, shape)?.adopt(lane)?;
+        self.seats.insert(ticket, reader);
+        Ok(())
+    }
+
+    fn wait(&mut self, waiting: Waiting<M>) {
+        if let Some(shared) = self.shared.as_mut() {
+            shared.fanout.shut();
+        }
+        self.waiting.push(waiting);
+    }
+
+    fn reseat(&mut self) {
+        if self.waiting.is_empty() {
+            return;
+        }
+        if let Some(shared) = self.shared.as_mut() {
+            if shared.turned == Turned::Ended {
+                shared.fanout.part();
+            }
+            if !shared.fanout.vacant() {
+                return;
+            }
+        }
+        if let Some(over) = self.shared.take() {
+            self.retired = self.retired.plus(over.fanout.tally());
+            self.seats.clear();
+        }
+        let mut waiting = mem::take(&mut self.waiting);
+        waiting.sort_by_key(|waiting| waiting.follower.is_none());
+        for waiting in waiting {
+            let Waiting {
+                ticket,
+                lane,
+                shape,
+                follower,
+            } = waiting;
+            if let Err(error) = self.share(ticket, lane, shape, follower) {
+                self.turn_away(ticket, error);
+            }
+        }
+        if self.shared.is_none() {
+            self.sharing.want();
+        }
+    }
+
     fn shared(
         &mut self,
         follower: Option<Follower<M>>,
@@ -172,6 +245,7 @@ impl<M: Plain> Serving<M> {
                 fanout: self.fanout(follower, shape)?,
                 shape,
                 turned: Turned::Moved,
+                over: false,
             });
         }
         match self.shared.as_mut() {
@@ -193,6 +267,7 @@ impl<M: Plain> Serving<M> {
     }
 
     fn leave(&mut self, ticket: Ticket) {
+        self.waiting.retain(|waiting| waiting.ticket != ticket);
         if let Some(reader) = self.seats.remove(&ticket) {
             if let Some(shared) = self.shared.as_mut() {
                 shared.fanout.leave(reader);
@@ -209,6 +284,10 @@ impl<M: Plain> Serving<M> {
         if let Some(shared) = self.shared.as_mut() {
             shared.turned = shared.fanout.turn()?;
             turned = turned.or(moved(shared.turned));
+            if shared.fanout.finished() && !shared.over {
+                shared.over = true;
+                self.sharing.want();
+            }
         }
         for own in &mut self.own {
             own.turned = match own.fanout.readers() {
@@ -218,6 +297,7 @@ impl<M: Plain> Serving<M> {
             turned = turned.or(moved(own.turned));
         }
         self.retire_vacant();
+        self.reseat();
         Ok(turned)
     }
 
@@ -232,6 +312,7 @@ impl<M: Plain> Serving<M> {
 
     fn rest(&mut self) {
         match self.shared.as_mut() {
+            _ if !self.waiting.is_empty() => thread::sleep(PARTING_NAP),
             Some(shared) if shared.turned != Turned::Ended => {
                 shared.fanout.park();
             }
@@ -267,6 +348,9 @@ impl<M: Plain> Serving<M> {
     }
 
     fn shut(&mut self) -> io::Result<()> {
+        for waiting in mem::take(&mut self.waiting) {
+            self.turn_away(waiting.ticket, "the exporter stopped");
+        }
         if let Some(shared) = self.shared.as_mut() {
             shared.fanout.shut();
         }

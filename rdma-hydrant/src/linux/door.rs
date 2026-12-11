@@ -25,6 +25,7 @@ use {
         path::PathBuf,
         sync::{
             Arc,
+            atomic::{AtomicBool, Ordering::Relaxed},
             mpsc::{Receiver, Sender, TryRecvError},
         },
         thread,
@@ -44,6 +45,26 @@ pub(super) enum Begin<M: Plain> {
     Slot(Follower<M>),
 }
 
+/// Whether the serving thread has a journal to share with the readers that start at the head.
+#[derive(Clone)]
+pub(super) struct Sharing(Arc<AtomicBool>);
+
+impl Sharing {
+    pub(super) fn new() -> Self {
+        Self(Arc::new(AtomicBool::new(true)))
+    }
+
+    /// The next reader that starts at the head brings its follower.
+    pub(super) fn want(&self) {
+        self.0.store(true, Relaxed);
+    }
+
+    /// True once each time the serving thread wants a journal.
+    fn wanted(&self) -> bool {
+        self.0.swap(false, Relaxed)
+    }
+}
+
 pub(super) struct Newcomer<M: Plain> {
     pub(super) ticket: Ticket,
     pub(super) lane: Lane,
@@ -54,6 +75,13 @@ pub(super) struct Newcomer<M: Plain> {
 pub(super) enum Arrival<M: Plain> {
     Joined(Box<Newcomer<M>>),
     Left(Ticket),
+}
+
+/// What ties the door to the serving thread.
+pub(super) struct Inside<M: Plain> {
+    pub(super) arrivals: Sender<Arrival<M>>,
+    pub(super) gone: Receiver<Ticket>,
+    pub(super) shared: Sharing,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -80,9 +108,13 @@ impl<M: Plain> Door<M> {
         key: Key,
         secret: Option<Secret>,
         stop: Stop,
-        arrivals: Sender<Arrival<M>>,
-        gone: Receiver<Ticket>,
+        inside: Inside<M>,
     ) -> Self {
+        let Inside {
+            arrivals,
+            gone,
+            shared,
+        } = inside;
         Self {
             listener,
             admission: Admission {
@@ -90,7 +122,7 @@ impl<M: Plain> Door<M> {
                 key,
                 secret,
                 devices: Vec::new(),
-                shared: Sharing::Unsent,
+                shared,
                 meta: PhantomData,
             },
             stop,
@@ -208,7 +240,7 @@ impl<M: Plain> Door<M> {
             ..
         } = *admitted;
         let begin = match start {
-            Start::Head => Begin::Head(self.admission.shared.once(follower)),
+            Start::Head => Begin::Head(self.admission.shared.wanted().then_some(follower)),
             Start::Slot(_) => Begin::Slot(follower),
         };
         let arrival = Arrival::Joined(Box::new(Newcomer {
@@ -539,20 +571,6 @@ struct Admitted<M: Plain> {
     pact: Option<Pact>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Sharing {
-    Unsent,
-    Sent,
-}
-
-impl Sharing {
-    fn once<M: Plain>(&mut self, follower: Follower<M>) -> Option<Follower<M>> {
-        let first = *self == Self::Unsent;
-        *self = Self::Sent;
-        first.then_some(follower)
-    }
-}
-
 struct Admission<M: Plain> {
     share: PathBuf,
     key: Key,
@@ -802,7 +820,7 @@ mod tests {
             key: Key::random(),
             secret: Some(secret(SECRET_BYTE)),
             devices: Vec::new(),
-            shared: Sharing::Unsent,
+            shared: Sharing::new(),
             meta: PhantomData,
         }
     }
@@ -864,6 +882,17 @@ mod tests {
 
     fn unauthenticated() -> String {
         format!("{:?}", Refusal::Unauthenticated)
+    }
+
+    #[test]
+    fn one_reader_brings_its_follower_each_time_the_serving_thread_wants_a_journal() {
+        let sharing = Sharing::new();
+
+        let at_first = [sharing.wanted(), sharing.wanted()];
+        sharing.clone().want();
+        let once_wanted = [sharing.wanted(), sharing.wanted()];
+
+        assert_eq!((at_first, once_wanted), ([true, false], [true, false]));
     }
 
     #[test]
