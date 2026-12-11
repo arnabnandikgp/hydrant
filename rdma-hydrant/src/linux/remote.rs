@@ -41,9 +41,16 @@ impl<M: Schema, A: ToSocketAddrs> Dialing<M, A> {
         }
     }
 
+    /// Makes the reader lend each payload as the bytes in its ring instead of copying them out.
+    ///
     /// # Safety
     ///
-    /// The exporter must be trusted to honour flow control: never to write over bytes of the ring this reader has not consumed. A faulty or hostile exporter could otherwise change the bytes behind a lent payload.
+    /// A lent payload is a `&[u8]` over memory the exporter's NIC writes without asking the reader, so nothing on this machine can keep it unchanged. The caller promises that from the moment the reader delivers an event until the reader is next borrowed mutably, nothing writes a byte of that event's frame:
+    ///
+    /// - the exporter is a correct exporter of this crate, which never writes past the bytes the reader reported consumed, and the reader does not report a held event consumed;
+    /// - nothing else can write the ring through the queue pair: the data path is a network on which no one forges RoCE packets.
+    ///
+    /// The reader checks a frame's seals and its checksum before it delivers it, so the promise covers only what happens after that. If it is broken, bytes change under a live shared slice, which is undefined behaviour and not merely a wrong payload.
     pub unsafe fn trusting(self) -> Self {
         Self {
             payloads: Payloads::Lent,
@@ -84,9 +91,11 @@ impl<M: Schema> Remote<M> {
         Self::dialing(addr).connect()
     }
 
+    /// Connects a reader that lends each payload as the bytes in its ring instead of copying them out.
+    ///
     /// # Safety
     ///
-    /// The exporter at `addr` must be trusted to honour flow control: never to write over bytes of the ring this reader has not consumed. A faulty or hostile exporter could otherwise change the bytes behind a lent payload.
+    /// The same promise as [`Dialing::trusting`], about the exporter at `addr` and the network to it: nothing writes a byte of an event's frame from the moment the reader delivers it until the reader is next borrowed mutably. If that is broken, bytes change under a live shared slice, which is undefined behaviour.
     pub unsafe fn connect_trusting(addr: impl ToSocketAddrs) -> Result<Self, ConnectError> {
         // SAFETY: the caller upholds `trusting`'s contract, which is this function's
         unsafe { Self::dialing(addr).trusting() }.connect()

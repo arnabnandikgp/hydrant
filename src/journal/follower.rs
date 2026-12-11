@@ -51,8 +51,11 @@ const _: () = {
     assert!(offset_of!(Record<[u64; 10]>, kind) == KIND_AT);
 };
 
+/// The fixed part of a record, which is read back from bytes another process or machine wrote.
+///
+/// # Safety
+///
 /// An implementor promises that the type is `#[repr(C)]`, holds no pointer and is valid for every bit pattern, and changes the schema tag with its layout.
-#[allow(clippy::missing_safety_doc)]
 pub unsafe trait Plain: Meta {}
 
 pub trait Schema: Plain {
