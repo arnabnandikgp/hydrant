@@ -70,6 +70,7 @@ After a kill -9, updates read but not yet appended are lost.
 The next reader:
 
 - A reader never releases its subscriber slot, so a SIGTERM leaves the ring exactly as a kill -9 does.
+- It keeps its mapping of the ring as well, until the process exits: the ring's library unmaps only when it releases the slot.
 - The next reader joins the recorded queue and takes over the slot, at the old cursors if the previous reader had attached.
 - It reports nothing before its first update on each lane, then exactly the attempts skipped.
 - Attempts rejected between the previous reader's last read and that first update cannot be known.

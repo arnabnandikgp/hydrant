@@ -1,5 +1,6 @@
 use {
     super::publishable::Assembled,
+    crate::racy::atomic_copy_relaxed,
     agave_event_system::{
         subscriber::{StreamMessage, Typed},
         wincode::{
@@ -9,7 +10,7 @@ use {
             len::SeqLen,
         },
     },
-    std::mem::MaybeUninit,
+    std::{mem::MaybeUninit, ops::Range, slice},
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, SchemaRead, SchemaWrite)]
@@ -51,16 +52,45 @@ unsafe impl<'de, E: Assembled> SchemaRead<'de, DefaultConfig> for Cell<'de, E> {
     type Dst = Self;
 
     fn read(mut reader: impl Reader<'de>, dst: &mut MaybeUninit<Self>) -> ReadResult<()> {
-        let wire = <E::Wire as SchemaRead<'de, DefaultConfig>>::get(reader.by_ref())?;
-        let tail = <CellTail as SchemaRead<'de, DefaultConfig>>::get(reader.by_ref())?.check()?;
-        let header = E::unwire(wire, tail.stamp);
-        let len = <u64 as SeqLen<DefaultConfig>>::read(reader.by_ref())?;
-        if len > E::CHUNK_CAPACITY {
-            return Err(read_size_limit(len).into());
-        }
+        let (header, tail, len) = Self::head(reader.by_ref())?;
         let data = reader.take_borrowed(len)?;
         dst.write(Self { header, tail, data });
         Ok(())
+    }
+}
+
+/// A reader's own copy of one cell, on its stack, so that nothing is decoded out of memory the publisher maps.
+pub(super) struct CellCopy<E: Assembled>(MaybeUninit<E::QueueCell>);
+
+impl<E: Assembled> CellCopy<E> {
+    const HEAD: usize = E::CELL_SIZE - E::CHUNK_CAPACITY;
+
+    pub(super) fn new() -> Self {
+        const {
+            assert!(
+                align_of::<E::QueueCell>() == 1 && size_of::<E::QueueCell>() == E::CELL_SIZE,
+                "a queue cell is an array of bytes"
+            )
+        };
+        Self(MaybeUninit::uninit())
+    }
+
+    /// # Safety
+    ///
+    /// `shared` is readable for `range.end` bytes, which only another process may be writing, and `range.end` is at most `CELL_SIZE`.
+    unsafe fn fetch(&mut self, shared: *const u8, range: Range<usize>) {
+        let own = self.0.as_mut_ptr().cast::<MaybeUninit<u8>>();
+        // SAFETY: the caller keeps the range inside the shared cell and inside this one, which is `CELL_SIZE` bytes of this thread's stack and so overlaps no shared memory
+        unsafe { atomic_copy_relaxed(shared.add(range.start), own.add(range.start), range.len()) };
+    }
+
+    /// # Safety
+    ///
+    /// Every byte of the range was fetched.
+    unsafe fn fetched(&self, range: Range<usize>) -> &[u8] {
+        let own = self.0.as_ptr().cast::<u8>();
+        // SAFETY: the caller fetched the range, so it lies inside the cell and is initialised
+        unsafe { slice::from_raw_parts(own.add(range.start), range.len()) }
     }
 }
 
@@ -69,8 +99,56 @@ impl<'m, E: Assembled> Cell<'m, E> {
         wincode::deserialize(bytes)
     }
 
-    pub(super) fn from_message(message: &'m StreamMessage<'_, Typed<E>>) -> ReadResult<Self> {
-        Self::decode(message.payload())
+    /// The cell decoded borrows `copy`, never the ring.
+    pub(super) fn from_message(
+        message: &StreamMessage<'_, Typed<E>>,
+        copy: &'m mut CellCopy<E>,
+    ) -> ReadResult<Self> {
+        let shared = message.payload();
+        // SAFETY: the message lends `shared.len()` readable bytes of the ring for as long as it lives, and only the publisher, another process, may write them
+        unsafe { Self::copied(shared.as_ptr(), shared.len(), copy) }
+    }
+
+    /// Copies what the cell uses and no more: its head first, then the data the head announces.
+    ///
+    /// # Safety
+    ///
+    /// `shared` is readable for `len` bytes, which only another process may be writing.
+    unsafe fn copied(shared: *const u8, len: usize, copy: &'m mut CellCopy<E>) -> ReadResult<Self> {
+        let len = len.min(E::CELL_SIZE);
+        let head = CellCopy::<E>::HEAD.min(len);
+        // SAFETY: `head <= len`, which the caller made readable and which is at most `CELL_SIZE`
+        unsafe { copy.fetch(shared, 0..head) };
+        // SAFETY: the head was just fetched
+        let mut reader = unsafe { copy.fetched(0..head) };
+        let parsed = Self::head(&mut reader).ok();
+        let data_at = head - reader.len();
+        let placed = parsed.and_then(|(header, tail, data)| {
+            let data_end = data_at.checked_add(data).filter(|end| *end <= len)?;
+            Some((header, tail, data_at..data_end))
+        });
+        let Some((header, tail, data)) = placed else {
+            // SAFETY: `head..len` is inside the range the caller made readable
+            unsafe { copy.fetch(shared, head..len) };
+            // SAFETY: the head and the rest up to `len` were fetched
+            return Self::decode(unsafe { (*copy).fetched(0..len) });
+        };
+        // SAFETY: `data.end <= len`, checked when the data was placed
+        unsafe { copy.fetch(shared, head.min(data.end)..data.end) };
+        // SAFETY: the head was fetched first and the bytes from there to `data.end` just now
+        let data = unsafe { (*copy).fetched(data) };
+        Ok(Self { header, tail, data })
+    }
+
+    fn head<'de>(mut reader: impl Reader<'de>) -> ReadResult<(E::Header, CellTail, usize)> {
+        let wire = <E::Wire as SchemaRead<'de, DefaultConfig>>::get(reader.by_ref())?;
+        let tail = <CellTail as SchemaRead<'de, DefaultConfig>>::get(reader.by_ref())?.check()?;
+        let header = E::unwire(wire, tail.stamp);
+        let len = <u64 as SeqLen<DefaultConfig>>::read(reader.by_ref())?;
+        if len > E::CHUNK_CAPACITY {
+            return Err(read_size_limit(len).into());
+        }
+        Ok((header, tail, len))
     }
 
     pub fn header(&self) -> &E::Header {
@@ -245,6 +323,69 @@ mod tests {
         let mut padded = encode_chunks::<Toy>(&HEADER, b"abc", ORIGIN, STAMP).remove(0);
         padded.resize(Toy::CELL_SIZE, 0xAA);
         assert_eq!(Cell::<Toy>::decode(&padded).unwrap().data(), b"abc");
+    }
+
+    fn copied<'m>(bytes: &[u8], copy: &'m mut CellCopy<Toy>) -> ReadResult<Cell<'m, Toy>> {
+        // SAFETY: the slice is readable for its length and nothing writes it
+        unsafe { Cell::copied(bytes.as_ptr(), bytes.len(), copy) }
+    }
+
+    fn parts<'m>(cell: &Cell<'m, Toy>) -> (ToyHeader, Origin, u64, u32, u32, &'m [u8]) {
+        (
+            *cell.header(),
+            cell.origin(),
+            cell.stamp(),
+            cell.index(),
+            cell.count(),
+            cell.data(),
+        )
+    }
+
+    #[test]
+    fn a_cell_decoded_from_the_reader_s_copy_equals_the_cell_decoded_in_place() {
+        for len in LENGTHS {
+            for mut bytes in encode_chunks::<Toy>(&HEADER, &payload(len), ORIGIN, STAMP) {
+                for padded in [bytes.len(), Toy::CELL_SIZE] {
+                    bytes.resize(padded, 0xAA);
+                    let mut copy = CellCopy::new();
+                    let own = copied(&bytes, &mut copy).unwrap();
+                    let in_place = Cell::<Toy>::decode(&bytes).unwrap();
+
+                    assert_eq!(parts(&own), parts(&in_place), "len {len}");
+                    let outside = !bytes.as_ptr_range().contains(&own.data().as_ptr());
+                    assert!(outside || own.data().is_empty(), "len {len}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_cell_copy_refuses_what_decoding_in_place_refuses() {
+        let whole = encode_chunks::<Toy>(&HEADER, &payload(CAPACITY), ORIGIN, STAMP).remove(0);
+        let refused = [
+            encode(0, 1, &payload(CAPACITY + 1)),
+            encode(3, 3, b"no"),
+            whole[..whole.len() - 1].to_vec(),
+            whole[..CellCopy::<Toy>::HEAD - 1].to_vec(),
+            Vec::new(),
+        ];
+        for bytes in refused {
+            let mut copy = CellCopy::new();
+            assert!(Cell::<Toy>::decode(&bytes).is_err());
+            assert!(copied(&bytes, &mut copy).is_err(), "{} bytes", bytes.len());
+        }
+    }
+
+    #[test]
+    fn a_cell_copy_reads_nothing_past_the_cell_size() {
+        let mut bytes = encode_chunks::<Toy>(&HEADER, b"abc", ORIGIN, STAMP).remove(0);
+        bytes.resize(Toy::CELL_SIZE, 0);
+        let mut copy = CellCopy::<Toy>::new();
+
+        // SAFETY: the claimed length is never read past the cell size, which the vector holds
+        let cell = unsafe { Cell::copied(bytes.as_ptr(), usize::MAX, &mut copy) }.unwrap();
+
+        assert_eq!(cell.data(), b"abc");
     }
 
     #[test]
