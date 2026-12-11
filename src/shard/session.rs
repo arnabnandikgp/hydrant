@@ -20,6 +20,8 @@ pub trait Evict {
 
 pub const ENTRY_QUEUE_BOUND: usize = 8_192;
 const ENTRY_QUEUE_FIRST_CAPACITY: usize = 64;
+/// How many earlier subscriptions a session keeps for records it has yet to replay. Those kept for queued records are not counted: each has a queued record, so the queue bounds them.
+const RETIRED_BOUND: usize = 64;
 
 #[derive(Clone, Copy)]
 pub(super) struct Entry {
@@ -70,12 +72,12 @@ impl EntryQueue {
         self.entries.capacity()
     }
 
-    fn is_empty(&self) -> bool {
-        self.entries.is_empty()
-    }
-
     fn front(&self) -> Option<Entry> {
         self.entries.front().copied()
+    }
+
+    fn back(&self) -> Option<Entry> {
+        self.entries.back().copied()
     }
 
     fn pop(&mut self) {
@@ -117,6 +119,8 @@ pub(super) struct SessionCell<R: Router> {
     retired: VecDeque<Retired<R>>,
     pub waker: Option<Waker>,
     delivered_horizon: Option<u64>,
+    /// Set once the session starts from a position: its subscription may then refuse events the router matches, those below the position, so each queued record is selected again before it is delivered.
+    floored: bool,
     pub ping: Ping,
     evict: Option<Rc<dyn Evict>>,
     polls: u32,
@@ -140,6 +144,7 @@ impl<R: Router> SessionCell<R> {
             retired: VecDeque::new(),
             waker: None,
             delivered_horizon: None,
+            floored: matches!(mode, Mode::Replay { .. }),
             ping,
             evict,
             polls: 0,
@@ -196,21 +201,32 @@ impl<R: Router> SessionCell<R> {
         }
     }
 
+    /// The replaced subscription is kept only for records still owed under it, those from `since`, where it took over, up to `routed_to`.
+    /// One with a queued record is always kept, since the record's mask is its own. One with only records to replay is kept up to `RETIRED_BOUND`: past it those records go to the subscription before it, which selects them again.
     fn replace_for_later_records(&mut self, subscription: R::Subscription, routed_to: u64) {
         let previous = std::mem::replace(&mut self.subscription, Rc::new(subscription));
-        let already_retired = (self.retired.back()).is_some_and(|older| older.below == routed_to);
-        if self.has_earlier_records(routed_to) && !already_retired {
-            self.retired.push_back(Retired {
-                below: routed_to,
-                subscription: previous,
-            });
+        let since = self.retired.back().map_or(0, |older| older.below);
+        let retired = Retired {
+            below: routed_to,
+            subscription: previous,
+        };
+        if self.queue.back().is_some_and(|entry| entry.seq >= since) {
+            return self.retired.push_back(retired);
+        }
+        if !self.replays_between(since, routed_to) {
+            return;
+        }
+        let full = self.retired.len() >= RETIRED_BOUND;
+        match self.retired.back_mut() {
+            Some(older) if full => older.below = routed_to,
+            _ => self.retired.push_back(retired),
         }
     }
 
-    fn has_earlier_records(&self, routed_to: u64) -> bool {
+    fn replays_between(&self, since: u64, routed_to: u64) -> bool {
         match self.mode {
-            Mode::Replay { cursor } => cursor.position() < routed_to,
-            Mode::Live | Mode::Gone(_) => !self.queue.is_empty(),
+            Mode::Replay { cursor } => since.max(cursor.position()) < routed_to,
+            Mode::Live | Mode::Gone(_) => false,
         }
     }
 
@@ -224,12 +240,19 @@ impl<R: Router> SessionCell<R> {
         }
     }
 
+    /// The close a drain or a shutdown left pending, which a replay from a position must still meet. One left by a gap or an overrun is not kept: the replay reads the journal itself and meets them only if it crosses them.
+    fn draining(&self) -> Option<Closing> {
+        self.closing
+            .filter(|closing| closing.close.reason == Reason::Shutdown)
+    }
+
     fn rebuild(&mut self, subscription: R::Subscription, cursor: Cursor, closing: Option<Closing>) {
         self.subscription = Rc::new(subscription);
         self.retired.clear();
         self.queue.clear();
         self.mode = Mode::Replay { cursor };
         self.closing = closing;
+        self.floored = true;
     }
 }
 
@@ -311,7 +334,7 @@ impl<R: Router> SessionHandle<R> {
                 if cell.is_routed() {
                     state.routing.router.remove(self.key, &cell.subscription);
                 }
-                let closing = state.routing.ending();
+                let closing = cell.draining().or(state.routing.ending());
                 cell.rebuild(subscription, cursor, closing);
                 Ok(())
             }
@@ -402,8 +425,12 @@ impl<R: Router> Puller<'_, R> {
                 KindRef::Event(event) => {
                     let horizon = record.horizon();
                     let cell = &mut *self.cell;
-                    sink.record(cell.subscription_for(entry.seq), event, entry.mask);
-                    cell.delivered_horizon = Some(horizon);
+                    let floored = cell.floored;
+                    let subscription = cell.subscription_for(entry.seq);
+                    if !floored || R::select(subscription, event) != 0 {
+                        sink.record(subscription, event, entry.mask);
+                        cell.delivered_horizon = Some(horizon);
+                    }
                     Step::Progress
                 }
                 KindRef::Gap { cause, resume } => self.close(Close::gap(cause, resume)),
@@ -463,5 +490,144 @@ impl<R: Router> Puller<'_, R> {
             }
             Step::Idle => Step::Idle,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use {
+        super::*,
+        crate::{
+            journal::{JournalConfig, Opened, SweepStats, Writer, open},
+            shard::{Match, Opener, Shard},
+        },
+        std::{future::Future, pin::Pin},
+    };
+
+    const REPLACES: usize = 1_000;
+    const FIRST_POSITION: u64 = 1;
+    const REPLAYED_FROM: u64 = 2;
+    const JOURNALED: usize = 3;
+
+    #[derive(Default)]
+    struct Marked(Vec<SessionKey>);
+
+    impl Router for Marked {
+        type Meta = bool;
+        type Subscription = usize;
+
+        fn insert(&mut self, key: SessionKey, _: &usize) {
+            self.0.push(key);
+        }
+
+        fn remove(&mut self, key: SessionKey, _: &usize) {
+            self.0.retain(|held| *held != key);
+        }
+
+        fn route(&mut self, event: EventRef<'_, bool>, matches: &mut Vec<Match>) {
+            if *event.meta {
+                matches.extend(self.0.iter().map(|&key| Match { key, mask: 1 }));
+            }
+        }
+
+        fn select(_: &usize, event: EventRef<'_, bool>) -> u64 {
+            u64::from(*event.meta)
+        }
+    }
+
+    #[derive(Default)]
+    struct Named(Vec<usize>);
+
+    impl Sink<Marked> for Named {
+        fn is_full(&self) -> bool {
+            false
+        }
+
+        fn record(&mut self, name: &usize, _: EventRef<'_, bool>, _: u64) {
+            self.0.push(*name);
+        }
+    }
+
+    struct Rig {
+        writer: Writer<bool>,
+        shard: Shard<Marked>,
+        opener: Opener<Marked>,
+        position: u64,
+    }
+
+    impl Rig {
+        fn new() -> Self {
+            let Opened {
+                writer, mut ports, ..
+            } = open::<bool>(JournalConfig::default()).unwrap();
+            let (shard, opener) = Shard::new(ports.remove(0), Marked::default());
+            Self {
+                writer,
+                shard,
+                opener,
+                position: FIRST_POSITION,
+            }
+        }
+
+        fn route(&mut self, marked: bool) {
+            self.writer.put(&[], marked, self.position);
+            self.position += 1;
+            self.writer.end_sweep(SweepStats::default());
+            let _ = Pin::new(&mut self.shard).poll(&mut Context::from_waker(Waker::noop()));
+        }
+    }
+
+    fn retired(session: &SessionHandle<Marked>) -> usize {
+        session.cell.borrow().retired.len()
+    }
+
+    fn names(session: &mut SessionHandle<Marked>) -> Vec<usize> {
+        let mut named = Named::default();
+        let pulled = session.pull(&mut Context::from_waker(Waker::noop()), &mut named);
+        assert_eq!(pulled, Pulled::Idle);
+        named.0
+    }
+
+    #[test]
+    fn a_stalled_live_session_replaced_many_times_keeps_only_the_subscriptions_its_queued_records_were_matched_under()
+     {
+        let mut rig = Rig::new();
+        let mut session = rig.opener.open(0, None).unwrap();
+        rig.route(true);
+
+        for name in 1..=REPLACES {
+            rig.route(false);
+            session.replace(name, None).unwrap();
+        }
+
+        assert_eq!((session.queued(), retired(&session)), (1, 1));
+        rig.route(true);
+        assert_eq!(names(&mut session), [0, REPLACES]);
+    }
+
+    #[test]
+    fn a_stalled_replaying_session_replaced_many_times_holds_a_bounded_number_of_earlier_subscriptions()
+     {
+        let mut rig = Rig::new();
+        (0..JOURNALED).for_each(|_| rig.route(true));
+        let mut session = rig.opener.open(0, Some(REPLAYED_FROM)).unwrap();
+
+        for name in 1..=REPLACES {
+            rig.route(true);
+            session.replace(name, None).unwrap();
+        }
+
+        assert_eq!(retired(&session), RETIRED_BOUND);
+        rig.route(true);
+        let before_the_first_replace = [0; JOURNALED - 1];
+        let each_under_its_own = 1..RETIRED_BOUND;
+        let merged_into_the_last_kept = [RETIRED_BOUND - 1; REPLACES - RETIRED_BOUND];
+        let expected: Vec<usize> = (before_the_first_replace.into_iter())
+            .chain([0])
+            .chain(each_under_its_own)
+            .chain(merged_into_the_last_kept)
+            .chain([REPLACES])
+            .collect();
+        assert_eq!(names(&mut session), expected);
     }
 }

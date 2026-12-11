@@ -666,7 +666,7 @@ mod tests {
     }
 
     #[test]
-    fn a_replace_during_a_replay_leaves_what_came_before_it_to_the_first_filters_and_keeps_the_first_from()
+    fn a_replace_during_a_replay_leaves_what_came_before_it_to_the_first_filters_and_keeps_the_first_from_once_live_too()
      {
         let chunks = vec![
             framed([replaying_from(REPLAYED_FROM, "first")]),
@@ -685,6 +685,9 @@ mod tests {
         let late = [REPLAYED_FROM - 1, REPLAYED_FROM + 2].map(|at| Event::at(at, SMALL));
         fixture.publish(late.iter().map(Event::entry));
         sent_until_pending(&mut fixture, &mut sent, usize::MAX);
+        let live = [REPLAYED_FROM - 1, REPLAYED_FROM + 3].map(|at| Event::at(at, SMALL));
+        fixture.publish(live.iter().map(Event::entry));
+        sent_until_pending(&mut fixture, &mut sent, usize::MAX);
 
         let events: Vec<_> = plain_messages(sent.into()).iter().map(event_of).collect();
         assert_eq!(
@@ -692,7 +695,8 @@ mod tests {
             [
                 (REPLAYED_FROM, b"first".to_vec()),
                 (REPLAYED_FROM + 1, b"first".to_vec()),
-                (REPLAYED_FROM + 2, b"second".to_vec())
+                (REPLAYED_FROM + 2, b"second".to_vec()),
+                (REPLAYED_FROM + 3, b"second".to_vec())
             ]
         );
     }
