@@ -60,14 +60,6 @@ fn bounded() -> ServeConfig {
     )
 }
 
-#[test]
-fn a_server_asked_for_no_shards_is_refused_at_start() {
-    let refused = start(Quiet, ShutdownSignal::process(), support::config(0, 0)).err();
-
-    let kind = refused.map(|error| error.kind());
-    assert_eq!(kind, Some(std::io::ErrorKind::InvalidInput));
-}
-
 fn serve() -> Server {
     start(Quiet, ShutdownSignal::process(), bounded()).unwrap()
 }

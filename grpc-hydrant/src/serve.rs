@@ -38,13 +38,13 @@ use {
 const FIXED_THREADS: usize = 3;
 const DRAIN: Duration = Duration::from_secs(5);
 const PING_INTERVAL: Duration = Duration::from_secs(10);
-const NO_SHARDS: &str = "a server needs at least one shard to hand its connections to";
 
 /// A later version may add a setting: start from `new` and change settings with the `with_` methods or by assigning the fields.
 #[non_exhaustive]
 pub struct ServeConfig<P: Protocol> {
     pub listen: Vec<Endpoint>,
-    pub shards: usize,
+    /// At least one: a server without a shard has nowhere to hand its connections.
+    pub shards: NonZeroUsize,
     pub journal: JournalConfig,
     pub wait_for: usize,
     pub drain: Duration,
@@ -65,7 +65,7 @@ impl<P: Protocol> ServeConfig<P> {
     pub fn new(listen: Vec<Endpoint>, journal: JournalConfig) -> Self {
         Self {
             listen,
-            shards: 1,
+            shards: NonZeroUsize::MIN,
             journal,
             wait_for: 0,
             drain: DRAIN,
@@ -87,7 +87,7 @@ impl<P: Protocol> ServeConfig<P> {
         Self { listen, ..self }
     }
 
-    pub fn with_shards(self, shards: usize) -> Self {
+    pub fn with_shards(self, shards: NonZeroUsize) -> Self {
         Self { shards, ..self }
     }
 
@@ -154,13 +154,14 @@ impl<P: Protocol> ServeConfig<P> {
     }
 
     pub fn fit_shards_to_cpus(&mut self) {
-        self.shards = match self.shard_cpus.len() {
+        let shards = match self.shard_cpus.len() {
             0 => {
                 let cpus = thread::available_parallelism().map_or(1, NonZeroUsize::get);
-                cpus.saturating_sub(FIXED_THREADS).max(1)
+                cpus.saturating_sub(FIXED_THREADS)
             }
             pinned => pinned,
         };
+        self.shards = NonZeroUsize::new(shards).unwrap_or(NonZeroUsize::MIN);
     }
 }
 
@@ -191,10 +192,7 @@ pub fn start<P: Protocol>(
     shutdown: ShutdownSignal,
     config: ServeConfig<P>,
 ) -> io::Result<Server> {
-    if config.shards == 0 {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, NO_SHARDS));
-    }
-    let shards = config.shards;
+    let shards = config.shards.get();
     let tls = prepare_tls(&config)?;
     let Opened {
         writer,
