@@ -39,6 +39,8 @@ pub struct LandingReader<M: Plain, L: Liveness> {
     key: Key,
     seed: Seed,
     largest_frame: usize,
+    /// A copying reader's own copy of the frame it last checked: the bytes its sum was taken over, and the only bytes it delivers.
+    own: Vec<u8>,
     seq: u64,
     position: u64,
     cleared: u64,
@@ -51,12 +53,17 @@ pub struct LandingReader<M: Plain, L: Liveness> {
 
 impl<M: Plain, L: Liveness> LandingReader<M, L> {
     pub fn new(shape: Shape, key: Key, liveness: L, payloads: Payloads) -> io::Result<Self> {
+        let own = match payloads {
+            Payloads::Copied => shape.largest_frame(),
+            Payloads::Lent => 0,
+        };
         Ok(Self {
             region: Region::zeroed(shape.capacity())?,
             payloads,
             key,
             seed: Seed::of(key),
             largest_frame: shape.largest_frame(),
+            own: Vec::with_capacity(own),
             seq: 0,
             position: 0,
             cleared: 0,
@@ -113,33 +120,44 @@ impl<M: Plain, L: Liveness> LandingReader<M, L> {
         self.region.store_consumed(through);
     }
 
-    fn landed(&mut self) -> Landed {
+    /// Where the ring holds a frame under both of the seals the reader expects next, and the header between them.
+    fn ahead(&self) -> Option<(usize, Header)> {
         let at = self.offset();
         let seal = self.key.seal(self.seq);
         if self.region.word(at + SEAL_AT) != seal {
-            return Landed::Pending;
+            return None;
         }
         let header = Header::of(self.region.word(at + HEADER_AT));
         if header.body > self.largest_frame || header.bytes() > self.room_to_end() {
-            return Landed::Pending;
+            return None;
         }
-        if self.region.word(at + header.bytes() - WORD) != seal {
-            return Landed::Pending;
-        }
-        self.sealed(at, header)
+        let sealed = self.region.word(at + header.bytes() - WORD) == seal;
+        let unchanged = Header::of(self.region.word(at + HEADER_AT)) == header;
+        (sealed && unchanged).then_some((at, header))
     }
 
-    fn sealed(&mut self, at: usize, seen: Header) -> Landed {
-        let header = Header::of(self.region.word(at + HEADER_AT));
-        if header != seen {
-            return Landed::Pending;
+    fn landed(&mut self) -> Landed {
+        match self.ahead() {
+            Some((at, header)) => self.sealed(at, header),
+            None => Landed::Pending,
         }
+    }
+
+    fn sealed(&mut self, ring_at: usize, header: Header) -> Landed {
         if header.kind == Some(Kind::Skip) {
             return Landed::Skip(header.bytes());
         }
-        if self.sum(at, header.bytes()) != self.region.word(at + header.bytes() - TRAILER) {
-            return self.unsettled();
-        }
+        let at = match self.payloads {
+            Payloads::Copied => match self.own_copy(ring_at, header) {
+                Checked::Whole => 0,
+                Checked::Changed => return Landed::Pending,
+                Checked::Unsettled => return self.unsettled(),
+            },
+            Payloads::Lent => match self.sum_in_place(ring_at, header.bytes()) {
+                true => ring_at,
+                false => return self.unsettled(),
+            },
+        };
         self.unsettled = None;
         let kind = header.kind.filter(|kind| kind.fits::<M>(header.body));
         let frame = |carries| {
@@ -156,20 +174,56 @@ impl<M: Plain, L: Liveness> LandingReader<M, L> {
             Some(Kind::Lapped) => frame(Carries::Lapped),
             Some(Kind::Ended) => frame(Carries::Ended),
             Some(Kind::Jump) => Landed::Jump {
-                advance: self.region.field(at + ADVANCE_AT),
-                next_seq: self.region.field(at + NEXT_SEQ_AT),
+                advance: self.field(at + ADVANCE_AT),
+                next_seq: self.field(at + NEXT_SEQ_AT),
             },
             Some(Kind::Skip) | None => Landed::Malformed,
         }
     }
 
-    fn sum(&self, at: usize, bytes: usize) -> u64 {
+    /// Copies the frame out of the ring once and checks the copy, so what is checked is what is delivered whatever the ring holds afterwards.
+    fn own_copy(&mut self, ring_at: usize, header: Header) -> Checked {
+        let bytes = header.bytes();
+        self.region.copy_into(ring_at, bytes, &mut self.own);
+        let seal = self.key.seal(self.seq);
+        let sealed = self.field(SEAL_AT) == seal && self.field(bytes - WORD) == seal;
+        if !sealed || Header::of(self.field(HEADER_AT)) != header {
+            return Checked::Changed;
+        }
+        match self.seed.sum_of(&self.own) == self.field(bytes - TRAILER) {
+            true => Checked::Whole,
+            false => Checked::Unsettled,
+        }
+    }
+
+    /// Sums the frame where it lies, for a lending reader, whose caller promised the exporter leaves a frame alone from its tail seal until the reader releases it.
+    fn sum_in_place(&self, at: usize, bytes: usize) -> bool {
         let last = at + bytes - LINE;
         let mut sum = self.seed.sum();
         for line in (at..last).step_by(LINE) {
             sum.line(self.region.line(line));
         }
-        sum.close(self.region.line(last))
+        sum.close(self.region.line(last)) == self.region.word(at + bytes - TRAILER)
+    }
+
+    fn field(&self, at: usize) -> u64 {
+        u64::from_le(self.read(at))
+    }
+
+    fn half(&self, at: usize) -> u32 {
+        u32::from_le(self.read(at))
+    }
+
+    /// Reads from the frame last checked: a copying reader's own copy, in which the frame starts at zero, or the ring of a lending one.
+    fn read<T: Plain>(&self, at: usize) -> T {
+        match self.payloads {
+            Payloads::Copied => {
+                let bytes = &self.own[at..][..size_of::<T>()];
+                // SAFETY: `bytes` is `size_of::<T>()` initialised bytes, read unaligned, and `Plain` makes any bytes a valid `T`
+                unsafe { bytes.as_ptr().cast::<T>().read_unaligned() }
+            }
+            Payloads::Lent => self.region.read(at),
+        }
     }
 
     fn unsettled(&mut self) -> Landed {
@@ -205,23 +259,23 @@ impl<M: Plain, L: Liveness> LandingReader<M, L> {
     }
 
     fn lapped(&mut self, at: usize) -> Next<'_, M> {
-        let next_seq = self.region.field(at + NEXT_SEQ_AT);
+        let next_seq = self.field(at + NEXT_SEQ_AT);
         if next_seq < self.seq {
             return self.end(Finish::Gone);
         }
         self.seq = next_seq;
         Next::Lapped {
-            resume: self.region.field(at + RESUME_AT),
+            resume: self.field(at + RESUME_AT),
         }
     }
 
     fn event(&mut self, frame: Frame) -> Next<'_, M> {
         let at = frame.at;
         let held = self.held.insert(Held {
-            seq: self.region.field(at + SEQ_AT),
-            horizon: self.region.field(at + HORIZON_AT),
-            position: self.region.field(at + POSITION_AT),
-            meta: self.region.read(at + META_AT),
+            seq: self.field(at + SEQ_AT),
+            horizon: self.field(at + HORIZON_AT),
+            position: self.field(at + POSITION_AT),
+            meta: self.read(at + META_AT),
             payload_at: at + META_AT + size_of::<M>(),
             len: frame.body - event_body::<M>(0),
         });
@@ -236,21 +290,21 @@ impl<M: Plain, L: Liveness> LandingReader<M, L> {
 
     fn gap(&mut self, at: usize) -> Next<'_, M> {
         let words = CauseWords {
-            index: self.region.half(at + CAUSE_AT),
-            lane: self.region.half(at + LANE_AT),
-            events: self.region.field(at + EVENTS_AT),
+            index: self.half(at + CAUSE_AT),
+            lane: self.half(at + LANE_AT),
+            events: self.field(at + EVENTS_AT),
         };
         match words.cause() {
             Some(cause) => Next::Gap {
                 cause,
-                resume: self.region.field(at + RESUME_AT),
+                resume: self.field(at + RESUME_AT),
             },
             None => self.end(Finish::Gone),
         }
     }
 
     fn finish(&mut self, at: usize) -> Next<'_, M> {
-        let finish = Finish::of(self.region.half(at + FINISH_AT)).unwrap_or(Finish::Gone);
+        let finish = Finish::of(self.half(at + FINISH_AT)).unwrap_or(Finish::Gone);
         self.end(finish)
     }
 
@@ -288,8 +342,9 @@ impl<M: Plain, L: Liveness> LandingReader<M, L> {
         }
     }
 
+    /// The exporter is gone and left no frame under both seals; one it did leave is for `next` to deliver or to give up on.
     fn departed(&mut self) -> bool {
-        self.liveness.gone() && matches!(self.landed(), Landed::Pending)
+        self.liveness.gone() && self.ahead().is_none()
     }
 
     fn offset(&self) -> usize {
@@ -335,7 +390,10 @@ impl<M: Plain, L: Liveness> Source<M> for LandingReader<M, L> {
     fn copy(&mut self, range: Range<usize>, out: &mut [u8]) -> Copied {
         match self.reach(&range).filter(|_| out.len() == range.len()) {
             Some(at) => {
-                self.region.copy(at, out);
+                match self.payloads {
+                    Payloads::Copied => out.copy_from_slice(&self.own[at..][..range.len()]),
+                    Payloads::Lent => self.region.copy(at, out),
+                }
                 Copied::Whole
             }
             None => Copied::Refused,
@@ -345,7 +403,13 @@ impl<M: Plain, L: Liveness> Source<M> for LandingReader<M, L> {
     fn copy_into(&mut self, range: Range<usize>, out: &mut Vec<u8>) -> Copied {
         match self.reach(&range) {
             Some(at) => {
-                self.region.copy_into(at, range.len(), out);
+                match self.payloads {
+                    Payloads::Copied => {
+                        out.clear();
+                        out.extend_from_slice(&self.own[at..][..range.len()]);
+                    }
+                    Payloads::Lent => self.region.copy_into(at, range.len(), out),
+                }
                 Copied::Whole
             }
             None => Copied::Refused,
@@ -414,6 +478,12 @@ struct Frame {
     at: usize,
     body: usize,
     bytes: usize,
+}
+
+enum Checked {
+    Whole,
+    Changed,
+    Unsettled,
 }
 
 enum Landed {

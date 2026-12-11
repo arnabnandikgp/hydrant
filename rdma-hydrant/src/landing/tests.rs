@@ -979,6 +979,36 @@ fn a_frame_whose_first_and_last_lines_landed_before_a_middle_one_waits_for_it() 
 }
 
 #[test]
+fn a_middle_line_changed_after_the_reader_summed_the_frame_is_not_in_what_it_delivers() {
+    let mut rig = Rig::new(small(), Landing::Whole, 1);
+    rig.push(Item::event(1, SMALL_PAYLOAD));
+    rig.turn();
+    let whole = rig.snapshot(0);
+    let frame = LINE..LINE + frame_bytes(event_body::<u64>(SMALL_PAYLOAD));
+    let Next::Event(event) = rig.reader(0).next() else {
+        panic!("the event that landed whole");
+    };
+    let fields = (event.seq, event.horizon, event.position, *event.meta);
+
+    for changed in frame.clone().step_by(LINE) {
+        let mut ring = whole.clone();
+        ring[changed..][..LINE].fill(u8::MAX);
+        rig.restore(0, &ring);
+        let (mut all, mut part) = (Vec::new(), [0; TINY]);
+        let last = SMALL_PAYLOAD - TINY..SMALL_PAYLOAD;
+
+        assert_eq!(
+            rig.reader(0).copy_into(0..SMALL_PAYLOAD, &mut all),
+            Copied::Whole
+        );
+        assert_eq!(rig.reader(0).copy(last.clone(), &mut part), Copied::Whole);
+        assert_eq!(all, pattern(1, SMALL_PAYLOAD), "line {changed}");
+        assert_eq!(part, pattern(1, SMALL_PAYLOAD)[last], "line {changed}");
+    }
+    assert_eq!(fields, (1, horizon_of(1), position_of(1), 1));
+}
+
+#[test]
 fn a_sealed_frame_whose_sum_never_matches_ends_the_stream_once_it_had_time_to_settle() {
     let mut rig = Rig::new(small(), Landing::Whole, 1);
     rig.push(Item::event(1, SMALL_PAYLOAD));
