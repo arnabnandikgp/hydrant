@@ -13,7 +13,7 @@ What the `solana-hydrant` daemon serves to Yellowstone gRPC clients, and where i
 | Health `Check`, `Watch` | For `""` and `geyser.Geyser`. Other names: `NOT_FOUND`. |
 | anything else | `UNIMPLEMENTED` |
 
-- Health (`grpc.health.v1.Health`) is always serving and never needs `--x-token`. `Watch` sends the status once and stays open.
+- Health (`grpc.health.v1.Health`) is always serving and never needs `--x-token`. `Watch` sends the status once and stays open. A connection holds at most 4 watches, and one more gets `RESOURCE_EXHAUSTED`. A health request is at most 4 KiB and a compressed one gets `UNIMPLEMENTED`.
 - `GetVersion` returns `{"version":{package,version,proto,solana,git,rustc,buildts},"extra":{hostname}}`.
   - `proto`: the linked `yellowstone-grpc-proto` version, as the plugin reports for its build.
   - `solana`: `unknown`.

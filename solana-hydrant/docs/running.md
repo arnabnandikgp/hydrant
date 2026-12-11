@@ -56,7 +56,7 @@ The two bench programs run in `solana-hydrant/`, so a relative capture path star
 | `--journal-bytes N` | 10737418240 (10 GiB) | Journal budget. Sets the replay depth. See [Sizing the journal](#sizing-the-journal). |
 | `--max-filters N` | unlimited | Account filters per request (plugin: `accounts.max`). |
 | `--max-data-slices N` | unlimited | Data slices per request. |
-| `--max-request-kib N` | 4096 | Largest request message. |
+| `--max-request-kib N` | 4096 | Largest request message, for `Subscribe` and the unary methods, also after decompression. |
 | `--match-all allow\|forbid` | `allow` | `forbid` refuses a filter with no `account`, `owner` or `cuckoo_accounts_filter` (plugin: `any: false`). |
 | `--max-account-keys N`, `--max-owner-keys N` | unlimited | Pubkeys per filter (plugin: `account_max`, `owner_max`). |
 | `--reject-accounts k,...`, `--reject-owners k,...` | none | Refuse a filter naming one of these pubkeys. |

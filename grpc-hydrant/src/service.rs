@@ -12,6 +12,7 @@ use {
         streams::Streams,
     },
     bytes::Bytes,
+    health::{Watches, Watching},
     http::{HeaderMap, HeaderValue, Request, Response, header::CONTENT_TYPE},
     http_body::{Body, Frame, SizeHint},
     hydrant::shard::Opener,
@@ -40,9 +41,39 @@ const X_SUBSCRIPTION_ID: &str = "x-subscription-id";
 const GRPC_ENCODING: &str = "grpc-encoding";
 pub(crate) const GRPC_ACCEPT_ENCODING: &str = "grpc-accept-encoding";
 const ACCEPTED_ENCODINGS: &str = "gzip,zstd,identity";
-const PROTOCOL_SENDS: &[CompressionEncoding] =
-    &[CompressionEncoding::Gzip, CompressionEncoding::Zstd];
-const HEALTH_SENDS: &[CompressionEncoding] = &[];
+const HEALTH_REQUEST_BYTES: usize = 4 << 10;
+const TOO_MANY_WATCHES: &str = "too many health watches on this connection";
+
+#[derive(Clone, Copy)]
+struct Coding {
+    compressions: &'static [CompressionEncoding],
+    message_bytes: usize,
+}
+
+impl Coding {
+    const HEALTH: Self = Self {
+        compressions: &[],
+        message_bytes: HEALTH_REQUEST_BYTES,
+    };
+
+    fn protocol(message_bytes: usize) -> Self {
+        Self {
+            compressions: &[CompressionEncoding::Gzip, CompressionEncoding::Zstd],
+            message_bytes,
+        }
+    }
+
+    fn grpc<T, U>(self, codec: ProstCodec<T, U>) -> Grpc<ProstCodec<T, U>>
+    where
+        T: Message + Send + 'static,
+        U: Message + Default + Send + 'static,
+    {
+        let limited = Grpc::new(codec).max_decoding_message_size(self.message_bytes);
+        self.compressions.iter().fold(limited, |grpc, &encoding| {
+            grpc.accept_compressed(encoding).send_compressed(encoding)
+        })
+    }
+}
 
 #[derive(Clone)]
 pub struct ServicePolicy<L> {
@@ -58,6 +89,7 @@ pub struct Service<P: Protocol> {
     policy: ServicePolicy<P::Limits>,
     peer: Option<SocketAddr>,
     streams: Streams,
+    watches: Watches,
 }
 
 impl<P: Protocol> Service<P> {
@@ -67,6 +99,7 @@ impl<P: Protocol> Service<P> {
             policy,
             peer: None,
             streams: Streams::default(),
+            watches: Watches::default(),
         }
     }
 
@@ -81,6 +114,7 @@ impl<P: Protocol> Service<P> {
         Self {
             peer,
             streams,
+            watches: Watches::default(),
             ..self
         }
     }
@@ -187,7 +221,7 @@ impl<P: Protocol> Service<P> {
 
     fn unary(&self, request: Request<Incoming>) -> Answer<P> {
         match P::unary(request.uri().path(), &self.opener) {
-            Some(unary) => Answer::Unary((unary.0)(request)),
+            Some(unary) => Answer::Unary((unary.0)(request, self.policy.message_bytes)),
             None => Answer::ready(Status::unimplemented("").into_http().map(Reply::Unary)),
         }
     }
@@ -230,9 +264,16 @@ impl<P: Protocol> HyperService<Request<Incoming>> for Service<P> {
         match request.uri().path() {
             path if path == P::SUBSCRIBE => Answer::ready(self.subscribe(request)),
             health::CHECK => {
-                Answer::Unary(answered(health::Check(P::SERVICE), request, HEALTH_SENDS))
+                Answer::Unary(answered(health::Check(P::SERVICE), request, Coding::HEALTH))
             }
-            health::WATCH => Answer::watch(request),
+            health::WATCH => match self.watches.admit() {
+                Some(watching) => Answer::watch(request, watching),
+                None => Answer::ready(
+                    Status::resource_exhausted(TOO_MANY_WATCHES)
+                        .into_http()
+                        .map(Reply::Unary),
+                ),
+            },
             _ => self.unary(request),
         }
     }
@@ -245,13 +286,14 @@ impl<P: Protocol> Clone for Service<P> {
             policy: self.policy.clone(),
             peer: self.peer,
             streams: self.streams.clone(),
+            watches: self.watches.clone(),
         }
     }
 }
 
 type Responding = Pin<Box<dyn Future<Output = Response<tonic::body::Body>>>>;
 
-pub struct Unary(Box<dyn FnOnce(Request<Incoming>) -> Responding>);
+pub struct Unary(Box<dyn FnOnce(Request<Incoming>, usize) -> Responding>);
 
 impl Unary {
     pub fn new<R, S>(service: S) -> Self
@@ -260,29 +302,19 @@ impl Unary {
         S: UnaryService<R> + 'static,
         S::Response: Message + Send + 'static,
     {
-        Self(Box::new(move |request| {
-            answered(service, request, PROTOCOL_SENDS)
+        Self(Box::new(move |request, message_bytes| {
+            answered(service, request, Coding::protocol(message_bytes))
         }))
     }
 }
 
-fn answered<R, S>(
-    service: S,
-    request: Request<Incoming>,
-    sends: &'static [CompressionEncoding],
-) -> Responding
+fn answered<R, S>(service: S, request: Request<Incoming>, coding: Coding) -> Responding
 where
     R: Message + Default + Send + 'static,
     S: UnaryService<R> + 'static,
     S::Response: Message + Send + 'static,
 {
-    let codec = ProstCodec::<S::Response, R>::default();
-    let accepting = Grpc::new(codec)
-        .accept_compressed(CompressionEncoding::Gzip)
-        .accept_compressed(CompressionEncoding::Zstd);
-    let mut grpc = sends
-        .iter()
-        .fold(accepting, |grpc, &encoding| grpc.send_compressed(encoding));
+    let mut grpc = coding.grpc(ProstCodec::<S::Response, R>::default());
     Box::pin(async move {
         grpc.unary(service, request.map(tonic::body::Body::new))
             .await
@@ -347,13 +379,14 @@ impl<P: Protocol> Answer<P> {
         Self::Ready(Some(Box::new(response)))
     }
 
-    fn watch(request: Request<Incoming>) -> Self {
+    fn watch(request: Request<Incoming>, watching: Watching) -> Self {
         let codec =
             ProstCodec::<health::HealthCheckResponse, health::HealthCheckRequest>::default();
         Self::Unary(Box::pin(async move {
-            Grpc::new(codec)
+            Coding::HEALTH
+                .grpc(codec)
                 .server_streaming(
-                    health::Watch(P::SERVICE),
+                    health::Watch::new(P::SERVICE, watching),
                     request.map(tonic::body::Body::new),
                 )
                 .await
@@ -374,5 +407,182 @@ impl<P: Protocol> Future for Answer<P> {
                 .poll(cx)
                 .map(|response| Ok(response.map(Reply::Unary))),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use {
+        super::{
+            health::{HealthCheckRequest, HealthCheckResponse, WATCHES},
+            *,
+        },
+        crate::{connection::Keepalive, http2::Served, testing::Echo},
+        hydrant::{
+            journal::{JournalConfig, Opened, Writer, open},
+            shard::Shard,
+        },
+        std::time::{Duration, Instant},
+        tokio::{
+            net::TcpListener,
+            sync::watch,
+            task::{LocalSet, spawn_local},
+            time::{sleep, timeout},
+        },
+        tonic::{Code, client, codegen::http::uri::PathAndQuery, transport::Channel},
+    };
+
+    const PATIENCE: Duration = Duration::from_secs(5);
+    const MESSAGE_BYTES: usize = 4 << 20;
+    const SERVING: i32 = 1;
+
+    struct Rig {
+        local: LocalSet,
+        address: SocketAddr,
+        _shard: Shard<<Echo as Protocol>::Router>,
+        _writer: Writer<()>,
+        _drain: watch::Sender<()>,
+    }
+
+    fn policy() -> ServicePolicy<()> {
+        ServicePolicy {
+            subscribers: Subscribers::default(),
+            limits: (),
+            message_bytes: MESSAGE_BYTES,
+            token: None,
+            quotas: Quotas::default(),
+        }
+    }
+
+    async fn rig(policy: ServicePolicy<()>) -> Rig {
+        let Opened {
+            writer, mut ports, ..
+        } = open::<()>(JournalConfig::default()).unwrap();
+        let (shard, opener) = Shard::new(ports.remove(0), Default::default());
+        let service = Service::<Echo>::new(opener, policy);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let drain = watch::channel(()).0;
+        let drained = drain.subscribe();
+        let local = LocalSet::new();
+        local.spawn_local(async move {
+            while let Ok((stream, peer)) = listener.accept().await {
+                let streams = Streams::default();
+                let service = service.clone().serving(Some(peer), streams.clone());
+                let keepalive = Keepalive::default();
+                spawn_local(Served::new(
+                    stream,
+                    service,
+                    streams,
+                    keepalive,
+                    drained.clone(),
+                ));
+            }
+        });
+        Rig {
+            local,
+            address,
+            _shard: shard,
+            _writer: writer,
+            _drain: drain,
+        }
+    }
+
+    async fn connected(address: SocketAddr) -> client::Grpc<Channel> {
+        let channel = Channel::from_shared(format!("http://{address}"))
+            .unwrap()
+            .connect()
+            .await
+            .unwrap();
+        client::Grpc::new(channel)
+    }
+
+    fn asking(service: &str) -> tonic::Request<HealthCheckRequest> {
+        tonic::Request::new(HealthCheckRequest {
+            service: service.into(),
+        })
+    }
+
+    fn codec() -> ProstCodec<HealthCheckRequest, HealthCheckResponse> {
+        ProstCodec::default()
+    }
+
+    async fn check(
+        client: &mut client::Grpc<Channel>,
+        service: &str,
+    ) -> Result<HealthCheckResponse, Status> {
+        client.ready().await.unwrap();
+        let path = PathAndQuery::from_static(health::CHECK);
+        let answer = timeout(PATIENCE, client.unary(asking(service), path, codec()));
+        answer
+            .await
+            .expect("the check was not answered")
+            .map(tonic::Response::into_inner)
+    }
+
+    async fn watch(
+        client: &mut client::Grpc<Channel>,
+    ) -> Result<Streaming<HealthCheckResponse>, Status> {
+        client.ready().await.unwrap();
+        let path = PathAndQuery::from_static(health::WATCH);
+        let opening = timeout(PATIENCE, client.server_streaming(asking(""), path, codec()));
+        let mut watching = opening
+            .await
+            .expect("the watch was not answered")?
+            .into_inner();
+        let first = timeout(PATIENCE, watching.message()).await.unwrap()?;
+        assert_eq!(first.map(|announced| announced.status), Some(SERVING));
+        Ok(watching)
+    }
+
+    #[tokio::test]
+    async fn a_health_check_is_refused_when_compressed_or_longer_than_four_kib() {
+        let rig = rig(policy()).await;
+        let address = rig.address;
+
+        let (plain, long, compressed) = rig
+            .local
+            .run_until(async move {
+                let mut client = connected(address).await;
+                let plain = check(&mut client, "").await;
+                let long = check(&mut client, &"s".repeat(HEALTH_REQUEST_BYTES)).await;
+                let mut compressing = client.send_compressed(CompressionEncoding::Gzip);
+                (plain, long, check(&mut compressing, "").await)
+            })
+            .await;
+
+        assert_eq!(plain.unwrap().status, SERVING);
+        assert_eq!(long.unwrap_err().code(), Code::OutOfRange);
+        assert_eq!(compressed.unwrap_err().code(), Code::Unimplemented);
+    }
+
+    #[tokio::test]
+    async fn a_connection_is_refused_a_health_watch_above_its_bound_until_one_of_its_watches_closes()
+     {
+        let rig = rig(policy()).await;
+        let address = rig.address;
+
+        rig.local
+            .run_until(async move {
+                let mut client = connected(address).await;
+                let mut held = Vec::new();
+                for _ in 0..WATCHES {
+                    held.push(watch(&mut client).await.unwrap());
+                }
+
+                let refused = watch(&mut client).await.unwrap_err();
+                assert_eq!(refused.code(), Code::ResourceExhausted);
+                assert_eq!(refused.message(), TOO_MANY_WATCHES);
+                assert!(watch(&mut connected(address).await).await.is_ok());
+                assert_eq!(check(&mut client, "").await.unwrap().status, SERVING);
+
+                held.pop();
+                let started = Instant::now();
+                while watch(&mut client).await.is_err() {
+                    assert!(started.elapsed() < PATIENCE, "the watch was not released");
+                    sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await;
     }
 }
