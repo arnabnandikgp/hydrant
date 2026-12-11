@@ -288,6 +288,18 @@ impl<M: Tagged> Rig<M> {
         self.fanout.leave(reader.expect("an adopted reader"));
     }
 
+    pub(super) fn part(&mut self) {
+        self.fanout.part();
+    }
+
+    pub(super) fn fenced(&self) -> bool {
+        self.fanout.has_fences()
+    }
+
+    pub(super) fn vacant(&self) -> bool {
+        self.fanout.vacant()
+    }
+
     pub(super) fn hold_releases(&self) {
         self.wiring.borrow_mut().releasing = false;
     }

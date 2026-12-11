@@ -51,10 +51,10 @@ impl Tally {
 }
 
 pub struct Fanout<M: Plain, S: Source<M>, W: Wire> {
+    readers: Vec<Slot<W::Peer>>,
     source: S,
     wire: Counted<W>,
     stream: Stream<W::Slab>,
-    readers: Vec<Slot<W::Peer>>,
     attached: usize,
     largest_frame: usize,
     batch: usize,
@@ -110,6 +110,28 @@ impl<M: Plain, S: Source<M>, W: Wire> Fanout<M, S, W> {
 
     pub fn readers(&self) -> usize {
         self.attached
+    }
+
+    /// True while a reader that left may still have the wire reading the staging.
+    pub fn has_fences(&self) -> bool {
+        self.readers.iter().any(|slot| slot.fence.is_some())
+    }
+
+    /// True once no reader is served and the wire released every one that left: only then may the fan-out be dropped while a peer handed to `Wire::close` is alive.
+    pub fn vacant(&self) -> bool {
+        self.attached == 0 && !self.has_fences()
+    }
+
+    /// Closes every reader still served, without counting it dropped.
+    pub fn part(&mut self) {
+        for slot in 0..self.readers.len() {
+            self.drop_slot(slot);
+        }
+    }
+
+    /// Hears what the wire completed and released, and moves nothing.
+    pub fn reap(&mut self) -> io::Result<()> {
+        self.collect()
     }
 
     #[cfg(test)]

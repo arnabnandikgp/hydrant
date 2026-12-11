@@ -1,4 +1,5 @@
 mod rig;
+mod traced;
 
 use {
     super::{
@@ -380,6 +381,50 @@ fn a_closed_reader_keeps_the_staging_its_writes_read_until_the_wire_releases_it(
     assert!(held, "the source waits until the closed reader is released");
     assert_eq!(survivor, events(0..FLOOD, |_| TINY));
     assert_eq!(rig.served(), 1);
+}
+
+#[test]
+fn a_fan_out_whose_only_reader_left_is_not_vacant_until_the_wire_releases_it() {
+    let mut rig: Rig = Rig::new(small(), Landing::Whole, 1);
+    rig.hold_releases();
+
+    rig.leave(0);
+    rig.turn();
+    let held = (rig.served(), rig.fenced(), rig.vacant());
+    rig.release_closed();
+    rig.turn();
+
+    assert_eq!(held, (0, true, false));
+    assert_eq!((rig.fenced(), rig.vacant()), (false, true));
+}
+
+#[test]
+fn parting_closes_every_reader_uncounted_and_leaves_the_fan_out_vacant_once_all_are_released() {
+    let mut rig: Rig = Rig::new(small(), Landing::Whole, DIES_AT.len());
+    rig.hold_releases();
+
+    rig.part();
+    rig.turn();
+    let held = (rig.served(), rig.fenced(), rig.vacant());
+    rig.release_closed();
+    rig.turn();
+
+    assert!((0..DIES_AT.len()).all(|lane| rig.closed(lane)));
+    assert_eq!(held, (0, true, false));
+    assert_eq!((rig.vacant(), rig.tally().dropped), (true, 0));
+}
+
+#[test]
+fn a_dropped_fan_out_drops_its_readers_before_the_wire_and_the_wire_before_the_staging() {
+    let log = traced::Log::default();
+    let mut fanout = traced::fanout(&log, small());
+    for _ in 0..DUE_TOGETHER {
+        fanout.adopt(traced::Noted::new("reader", &log)).unwrap();
+    }
+
+    drop(fanout);
+
+    assert_eq!(*log.borrow(), ["reader", "reader", "wire", "staging"]);
 }
 
 #[test]
