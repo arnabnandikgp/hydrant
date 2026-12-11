@@ -1103,6 +1103,7 @@ fn limited(subscriptions: usize, enforcement: Enforcement) -> ServeConfig {
         quotas: QuotaConfig {
             subscriptions,
             enforcement,
+            trust_subscription_id: true,
             ..QuotaConfig::default()
         },
         ..config(1, 0)
@@ -1164,6 +1165,26 @@ async fn without_the_header_the_peer_address_is_the_subscriber() {
 
     assert_eq!(refused.code(), Code::ResourceExhausted);
     assert!(named.is_ok());
+    drop(feed);
+    finish(server).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_untrusted_subscription_id_is_ignored_and_the_peer_address_is_the_subscriber() {
+    let (server, feed) = steered(ServeConfig {
+        quotas: QuotaConfig {
+            subscriptions: 1,
+            enforcement: Enforcement::Refuse,
+            ..QuotaConfig::default()
+        },
+        ..config(1, 0)
+    });
+    let mut client = connect(&server).await;
+    let _held = subscribe_as(&mut client, Some("alpha")).await.unwrap();
+
+    let refused = subscribe_as(&mut client, Some("beta")).await.unwrap_err();
+
+    assert_eq!(refused.code(), Code::ResourceExhausted);
     drop(feed);
     finish(server).await;
 }

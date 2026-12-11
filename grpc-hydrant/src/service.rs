@@ -121,8 +121,11 @@ impl<P: Protocol> Service<P> {
     }
 
     fn subscriber(&self, headers: &HeaderMap) -> Option<String> {
-        headers
-            .get(X_SUBSCRIPTION_ID)
+        let named = match self.policy.quotas.trusts_subscription_id() {
+            true => headers.get(X_SUBSCRIPTION_ID),
+            false => None,
+        };
+        named
             .and_then(|id| id.to_str().ok())
             .map(str::to_owned)
             .or_else(|| self.peer.map(|address| address.ip().to_string()))

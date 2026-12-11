@@ -19,6 +19,7 @@ pub struct QuotaConfig {
     pub subscriptions: usize,
     pub enforcement: Enforcement,
     pub connections_per_ip: usize,
+    pub trust_subscription_id: bool,
 }
 
 impl Default for QuotaConfig {
@@ -27,6 +28,7 @@ impl Default for QuotaConfig {
             subscriptions: DEFAULT_SUBSCRIPTIONS,
             enforcement: Enforcement::default(),
             connections_per_ip: usize::MAX,
+            trust_subscription_id: false,
         }
     }
 }
@@ -118,6 +120,7 @@ pub(crate) struct Quotas {
     subscriptions: Quota<String>,
     enforcement: Enforcement,
     connections: Quota<IpAddr>,
+    trust_subscription_id: bool,
 }
 
 impl Default for Quotas {
@@ -132,7 +135,12 @@ impl Quotas {
             subscriptions: Quota::new(config.subscriptions),
             enforcement: config.enforcement,
             connections: Quota::new(config.connections_per_ip),
+            trust_subscription_id: config.trust_subscription_id,
         }
+    }
+
+    pub(crate) fn trusts_subscription_id(&self) -> bool {
+        self.trust_subscription_id
     }
 
     pub(crate) fn subscription(&self, subscriber: String) -> Result<Permit<String>, Exceeded> {

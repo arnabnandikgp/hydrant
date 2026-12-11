@@ -119,6 +119,9 @@ struct GrpcOptions {
     /// most open streams on one connection, default 128
     #[arg(long, value_name = "n")]
     max_streams: Option<NonZeroU32>,
+    /// key subscribers by the x-subscription-id header instead of the peer IP
+    #[arg(long)]
+    trust_subscription_id: bool,
     /// require this x-token from gRPC clients
     #[arg(long, value_name = "token")]
     x_token: Option<AsciiMetadataValue>,
@@ -131,7 +134,7 @@ struct GrpcOptions {
 }
 
 impl GrpcOptions {
-    fn given(&self) -> [(&'static str, bool); 15] {
+    fn given(&self) -> [(&'static str, bool); 16] {
         [
             ("--pin-shards", self.pin_shards.is_some()),
             ("--max-filters", self.max_filters.is_some()),
@@ -145,6 +148,7 @@ impl GrpcOptions {
             ("--subscription-limit", self.subscription_limit.is_some()),
             ("--max-ip-connections", self.max_ip_connections.is_some()),
             ("--max-streams", self.max_streams.is_some()),
+            ("--trust-subscription-id", self.trust_subscription_id),
             ("--x-token", self.x_token.is_some()),
             ("--tls-cert", self.tls_cert.is_some()),
             ("--tls-key", self.tls_key.is_some()),
@@ -182,6 +186,7 @@ impl GrpcOptions {
             self.subscription_limit.map(Enforcement::from),
         );
         set(&mut quotas.connections_per_ip, self.max_ip_connections);
+        quotas.trust_subscription_id = self.trust_subscription_id;
         set(
             &mut config.keepalive.max_streams,
             self.max_streams.map(NonZeroU32::get),
@@ -456,11 +461,19 @@ mod tests {
             "enforce",
             "--max-ip-connections",
             "9",
+            "--trust-subscription-id",
         ]);
 
         assert_eq!(launch.config.quotas.subscriptions, 7);
         assert_eq!(launch.config.quotas.enforcement, Enforcement::Refuse);
         assert_eq!(launch.config.quotas.connections_per_ip, 9);
+        assert!(launch.config.quotas.trust_subscription_id);
+        assert!(
+            !parsed(&["--events-dir", "e"])
+                .config
+                .quotas
+                .trust_subscription_id
+        );
         assert!(
             Args::try_parse_from(argv(&["--events-dir", "e", "--max-subscriptions", "0"])).is_err()
         );
@@ -567,9 +580,15 @@ mod tests {
             ("--x-token", "secret"),
         ];
         let untested = ["--tls-cert", "--tls-key"];
+        let switches = ["--trust-subscription-id"];
+        for flag in switches {
+            let refused = refusal_text(&["--events-dir", "e", "--share-dir", "/s", flag]);
+
+            assert!(refused.contains(flag) && refused.contains("gRPC"), "{flag}");
+        }
         let grpc_only = <GrpcOptions as clap::Args>::augment_args(clap::Command::new(BIN));
         assert_eq!(
-            options.len() + untested.len(),
+            options.len() + switches.len() + untested.len(),
             grpc_only.get_arguments().count()
         );
         for (flag, value) in options {
