@@ -1,7 +1,7 @@
 use {
     crate::journal::{
         AttachError, Copied, Ended, Follower, JournalConfig, Next, Opened, Parked, Plain, Share,
-        SweepStats, Writer, bell::tag, open,
+        SweepStats, Why, Writer, bell::tag, follower::geometry::LARGE_AT_AT, open,
     },
     std::{
         env, fs,
@@ -9,7 +9,7 @@ use {
         io::{BufRead, BufReader, Write},
         os::{
             fd::{AsRawFd, FromRawFd, OwnedFd},
-            unix::fs::{FileExt, symlink},
+            unix::fs::{FileExt, MetadataExt, symlink},
         },
         path::{Path, PathBuf},
         process::{self, Child, ChildStdout, Command, Stdio},
@@ -42,6 +42,7 @@ const CHILD_TEST: &str = "journal::follower::tests::linux::child_main";
 const BELL: &str = "bell";
 const HOSTILE_PUBLISHES: u64 = 20_000;
 const UNSEALED_BYTES: u64 = 1 << 20;
+const PAGE: usize = 4096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Tick(u64);
@@ -395,8 +396,12 @@ fn a_client_storing_the_newest_tag_in_a_loop_cannot_stop_the_pump_from_publishin
     let _ = fs::remove_dir_all(&dir);
 }
 
+fn refused(result: std::io::Result<File>) -> Option<i32> {
+    result.err().and_then(|error| error.raw_os_error())
+}
+
 #[test]
-fn a_client_cannot_write_the_control_mapping_nor_resize_the_journal_it_reads() {
+fn a_client_cannot_write_the_control_mapping_nor_reopen_the_journal_for_writing() {
     let dir = scratch();
     let Opened {
         ports: _ports,
@@ -414,24 +419,198 @@ fn a_client_cannot_write_the_control_mapping_nor_resize_the_journal_it_reads() {
         std::io::Error::last_os_error().raw_os_error(),
         Some(libc::EACCES)
     );
-    let writable = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(dir.join("journal"))
-        .unwrap();
-    assert!(writable.set_len(0).is_err());
+    let journal = dir.join("journal");
+    let both = OpenOptions::new().read(true).write(true).open(&journal);
+    assert_eq!(refused(both), Some(libc::EACCES));
+    let write_only = OpenOptions::new().write(true).open(&journal);
+    assert_eq!(refused(write_only), Some(libc::EACCES));
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_read_only_descriptor_of_the_journal_can_be_neither_mapped_for_writing_nor_resized() {
+    let dir = scratch();
+    let Opened {
+        ports: _ports,
+        observer: _observer,
+        writer: _writer,
+    } = shared(&dir);
+    let journal = File::open(dir.join("journal")).unwrap();
+
+    // SAFETY: a shared mapping of an open descriptor is asked for, and failing is the point of the call
+    let mapped = unsafe {
+        libc::mmap(
+            std::ptr::null_mut(),
+            PAGE,
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_SHARED,
+            journal.as_raw_fd(),
+            0,
+        )
+    };
+
+    assert_eq!(mapped, libc::MAP_FAILED);
+    assert_eq!(
+        std::io::Error::last_os_error().raw_os_error(),
+        Some(libc::EACCES)
+    );
+    assert!(journal.write_all_at(&[1], 0).is_err());
+    assert!(journal.set_len(0).is_err());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+fn seals_of(file: &File) -> libc::c_int {
+    // SAFETY: the descriptor is open, and the call only reads its seals
+    unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GET_SEALS) }
+}
+
+#[test]
+fn the_journal_is_read_only_and_the_bell_writable_for_their_owner_alone_and_no_seal_can_be_added() {
+    const SIZE_AND_SEALS: libc::c_int = libc::F_SEAL_SHRINK | libc::F_SEAL_GROW | libc::F_SEAL_SEAL;
+    let dir = scratch();
+    let Opened {
+        ports: _ports,
+        observer: _observer,
+        writer: _writer,
+    } = shared(&dir);
+
+    for (name, mode) in [("journal", 0o400), (BELL, 0o600)] {
+        let file = File::open(dir.join(name)).unwrap();
+        assert_eq!(file.metadata().unwrap().mode() & 0o7777, mode, "{name}");
+        assert_eq!(seals_of(&file), SIZE_AND_SEALS, "{name}");
+        // SAFETY: the descriptor is open, and failing is the point of the call
+        let added = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_ADD_SEALS, libc::F_SEAL_WRITE) };
+        assert_eq!(added, -1, "{name}");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_writer_still_appends_and_a_follower_still_parks_after_the_files_lost_their_write_access() {
+    let dir = scratch();
+    let Opened {
+        mut writer,
+        ports: _ports,
+        observer: _observer,
+    } = shared(&dir);
+    let mut follower = attach(&dir);
+
+    publish(&mut writer, 0);
+    let parker = thread::spawn(move || {
+        assert_eq!(read_all(&mut follower, 1), [0]);
+        let parked = follower.park();
+        (follower, parked)
+    });
+    wait_for_tag(&dir);
+    publish(&mut writer, 1);
+
+    let (mut follower, parked) = parker.join().unwrap();
+    assert_eq!(parked, Parked::Woken);
+    assert_eq!(read_all(&mut follower, 1), [1]);
+    drop(writer);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+fn word_at(file: &File, at: usize) -> u64 {
+    let mut word = [0; 8];
+    file.read_exact_at(&mut word, at as u64).unwrap();
+    u64::from_le_bytes(word)
+}
+
+#[test]
+fn a_follower_maps_the_journal_only_up_to_its_large_area_and_reads_a_large_update_past_it() {
+    const MARK: u8 = 0xA7;
+    const LARGE: usize = 100_000;
+    let dir = scratch();
+    let Opened {
+        mut writer,
+        ports: _ports,
+        observer: _observer,
+    } = shared(&dir);
+    let journal = File::open(dir.join("journal")).unwrap();
+    let large_at = word_at(&journal, LARGE_AT_AT);
+    let mut follower = attach(&dir);
+
+    assert_eq!(follower.transport.mapped_bytes() as u64, large_at);
+    assert!(large_at < journal.metadata().unwrap().len());
+
+    writer.put(&[MARK; LARGE], Tick(1), 1);
+    writer.end_sweep(SweepStats::default());
+    let Next::Event(event) = follower.next() else {
+        panic!("a large event")
+    };
+    let len = event.len;
+    let mut payload = vec![0; len];
+    assert_eq!(follower.copy(0..len, &mut payload), Copied::Whole);
+    assert_eq!(payload, [MARK; LARGE]);
+    drop(writer);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+fn memfd(name: &std::ffi::CStr, len: u64) -> File {
+    // SAFETY: the name is a NUL-terminated string and the flags are valid
+    let fd = unsafe { libc::memfd_create(name.as_ptr(), libc::MFD_ALLOW_SEALING) };
+    // SAFETY: `fd` was just returned by `memfd_create` and nothing else owns it
+    let file = File::from(unsafe { OwnedFd::from_raw_fd(fd) });
+    file.set_len(len).unwrap();
+    file
+}
+
+fn beside_the_journal_of(served: &Path, bell: &str) -> PathBuf {
+    let dir = scratch();
+    fs::create_dir_all(&dir).unwrap();
+    symlink(
+        fs::read_link(served.join("journal")).unwrap(),
+        dir.join("journal"),
+    )
+    .unwrap();
+    symlink(bell, dir.join(BELL)).unwrap();
+    dir
+}
+
+#[test]
+fn a_bell_that_could_shrink_under_its_mapping_is_a_mismatch() {
+    let served = scratch();
+    let Opened {
+        ports: _ports,
+        observer: _observer,
+        writer: _writer,
+    } = shared(&served);
+    let unsealed = memfd(c"unsealed-bell", PAGE as u64);
+    let target = format!("/proc/{}/fd/{}", process::id(), unsealed.as_raw_fd());
+    let dir = beside_the_journal_of(&served, &target);
+
+    assert!(matches!(
+        Follower::<Tick>::attach(&dir, SCHEMA),
+        Err(AttachError::Mismatch(Why::Unsealed))
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&served);
+}
+
+#[test]
+fn a_bell_of_another_process_is_never_paired_with_the_journal() {
+    let served = scratch();
+    let Opened {
+        ports: _ports,
+        observer: _observer,
+        writer: _writer,
+    } = shared(&served);
+    let dir = beside_the_journal_of(&served, "/proc/1/fd/0");
+
+    assert!(matches!(
+        Follower::<Tick>::attach(&dir, SCHEMA),
+        Err(AttachError::NotServing)
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&served);
 }
 
 #[test]
 fn a_journal_that_could_shrink_under_its_mapping_is_a_mismatch() {
     let dir = scratch();
     fs::create_dir_all(&dir).unwrap();
-    // SAFETY: the name is a NUL-terminated string and the flags are valid
-    let fd = unsafe { libc::memfd_create(c"unsealed".as_ptr(), libc::MFD_ALLOW_SEALING) };
-    // SAFETY: `fd` was just returned by `memfd_create` and nothing else owns it
-    let unsealed = File::from(unsafe { OwnedFd::from_raw_fd(fd) });
-    unsealed.set_len(UNSEALED_BYTES).unwrap();
+    let unsealed = memfd(c"unsealed", UNSEALED_BYTES);
     let target = format!("/proc/{}/fd/{}", process::id(), unsealed.as_raw_fd());
     symlink(target, dir.join("journal")).unwrap();
 

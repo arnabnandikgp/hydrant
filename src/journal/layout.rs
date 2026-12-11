@@ -6,7 +6,7 @@ use {
         header::{Control, Header},
         large::{Area, Returns, Seats},
         record_bytes,
-        region::{Array, Backing, Plan, Region, SegmentHead},
+        region::{Array, Backing, Followers, Plan, Region, SegmentHead},
         segment::Segment,
     },
     std::{
@@ -71,7 +71,7 @@ impl Layout {
             plan.table_len.is_power_of_two(),
             "the table is indexed by mask"
         );
-        let region = Arc::new(Region::new(site.backing, plan.file_len)?);
+        let region = Arc::new(Region::new(site.backing, plan.file_len, Followers::Read)?);
         region.advise_hugepages(plan.segments_at);
         let heads = region.heads(&plan);
         let header = Header::new(&plan, shift, record_bytes, site.schema);
