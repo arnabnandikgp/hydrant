@@ -74,6 +74,7 @@ const STAGED: [usize; 5] = [0, 1, 200, 4096, 20_000];
 const PIECES: [usize; 6] = [1, 63, 64, 500, 4096, 10_001];
 const CHOKED_LANE: usize = 0;
 const FILLING: u64 = 5;
+const LAPPING: u64 = 8;
 const SLOW_LINES: usize = 1024;
 const A_MOMENT: Duration = Duration::from_nanos(1);
 
@@ -941,6 +942,44 @@ fn a_reader_that_claims_a_frame_without_a_tail_consumed_is_cut_when_the_frame_is
 
     assert!(rig.closed(0));
     assert_eq!(rig.tally().dropped, 1);
+}
+
+#[test]
+fn a_reader_that_claims_a_frame_without_a_tail_consumed_is_cut_when_a_lap_takes_the_frame_back() {
+    let whole = CHUNKS * CHUNK;
+    let frame = frame_bytes(event_body::<u64>(whole));
+    let shape = Shape::new(4 * frame.next_power_of_two(), frame).unwrap();
+    for claims in [false, true] {
+        let mut rig: Rig = Rig::new(shape, Landing::Whole, 1);
+        for meta in 0..=FILLING {
+            rig.push(Item::event(meta, whole));
+        }
+        while rig.pulls() <= FILLING as usize {
+            rig.turn();
+        }
+        let sent = written_to(&rig, 0);
+        assert!(sent > FILLING * frame as u64 + LINE as u64);
+        assert!(sent < (FILLING + 1) * frame as u64);
+
+        if claims {
+            rig.scribble_consumed(0, sent);
+        }
+        rig.turn();
+        rig.choke(0);
+        for meta in 0..LAPPING {
+            rig.push(Item::event(FILLING + 1 + meta, whole));
+        }
+        while rig.queued() > 0 {
+            rig.turn();
+        }
+
+        let tally = rig.tally();
+        assert_eq!(rig.closed(0), claims);
+        assert_eq!(
+            (tally.lapped, tally.dropped),
+            (u64::from(!claims), u64::from(claims))
+        );
+    }
 }
 
 #[test]
