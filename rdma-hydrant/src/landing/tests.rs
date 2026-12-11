@@ -1,4 +1,5 @@
 mod rig;
+mod traced;
 
 use {
     super::{
@@ -60,6 +61,7 @@ const NEVER_CONSUMES: usize = 3;
 const QUIET_READERS: [usize; 2] = [1, 1000];
 const DUE_TOGETHER: usize = 2;
 const LONE_BURST: u64 = 2;
+const LONGEST_WRITE: usize = 5 * LINE;
 const CHOKED_LANE: usize = 0;
 
 fn small() -> Shape {
@@ -133,6 +135,30 @@ fn a_reader_first_receives_a_jump_and_then_a_burst_in_one_write() {
     assert_eq!((posts[0].at, posts[1].at), (0, LINE as u64));
     assert_eq!(rig.data_lens(0), [frames]);
     assert_eq!(rig.drain(0), events(0..BURST, |meta| meta as usize * 100));
+}
+
+#[test]
+fn a_burst_longer_than_one_write_may_carry_goes_out_in_whole_lines_of_at_most_that() {
+    let mut rig = Rig::new(Shape::offered::<u64>(LARGEST), Landing::Whole, 0);
+    rig.carry_at_most(LONGEST_WRITE + WORD);
+    for _ in 0..DUE_TOGETHER {
+        rig.join();
+    }
+    for meta in 0..BURST {
+        rig.push(Item::event(meta, meta as usize * 100));
+    }
+
+    let got = rig.settle(&[0, 1]);
+
+    let frames: usize = (0..BURST)
+        .map(|meta| frame_bytes(event_body::<u64>(meta as usize * 100)))
+        .sum();
+    let mut lens = vec![LONGEST_WRITE; frames / LONGEST_WRITE];
+    lens.push(frames % LONGEST_WRITE);
+    for (lane, got) in got.iter().enumerate() {
+        assert_eq!(rig.data_lens(lane), lens);
+        assert_eq!(*got, events(0..BURST, |meta| meta as usize * 100));
+    }
 }
 
 #[test]
@@ -380,6 +406,50 @@ fn a_closed_reader_keeps_the_staging_its_writes_read_until_the_wire_releases_it(
     assert!(held, "the source waits until the closed reader is released");
     assert_eq!(survivor, events(0..FLOOD, |_| TINY));
     assert_eq!(rig.served(), 1);
+}
+
+#[test]
+fn a_fan_out_whose_only_reader_left_is_not_vacant_until_the_wire_releases_it() {
+    let mut rig: Rig = Rig::new(small(), Landing::Whole, 1);
+    rig.hold_releases();
+
+    rig.leave(0);
+    rig.turn();
+    let held = (rig.served(), rig.fenced(), rig.vacant());
+    rig.release_closed();
+    rig.turn();
+
+    assert_eq!(held, (0, true, false));
+    assert_eq!((rig.fenced(), rig.vacant()), (false, true));
+}
+
+#[test]
+fn parting_closes_every_reader_uncounted_and_leaves_the_fan_out_vacant_once_all_are_released() {
+    let mut rig: Rig = Rig::new(small(), Landing::Whole, DIES_AT.len());
+    rig.hold_releases();
+
+    rig.part();
+    rig.turn();
+    let held = (rig.served(), rig.fenced(), rig.vacant());
+    rig.release_closed();
+    rig.turn();
+
+    assert!((0..DIES_AT.len()).all(|lane| rig.closed(lane)));
+    assert_eq!(held, (0, true, false));
+    assert_eq!((rig.vacant(), rig.tally().dropped), (true, 0));
+}
+
+#[test]
+fn a_dropped_fan_out_drops_its_readers_before_the_wire_and_the_wire_before_the_staging() {
+    let log = traced::Log::default();
+    let mut fanout = traced::fanout(&log, small());
+    for _ in 0..DUE_TOGETHER {
+        fanout.adopt(traced::Noted::new("reader", &log)).unwrap();
+    }
+
+    drop(fanout);
+
+    assert_eq!(*log.borrow(), ["reader", "reader", "wire", "staging"]);
 }
 
 #[test]

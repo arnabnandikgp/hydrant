@@ -1,6 +1,6 @@
 use {
     super::{
-        door::{Arrival, Begin, Newcomer, Ticket},
+        door::{Arrival, Begin, Newcomer, Seat, Sharing, Ticket},
         push::{Lane, Push},
         reaper::Closing,
     },
@@ -12,8 +12,9 @@ use {
     std::{
         collections::HashMap,
         fmt::Display,
-        io,
+        io, mem,
         sync::mpsc::{Receiver, Sender, TryRecvError},
+        thread,
         time::{Duration, Instant},
     },
 };
@@ -21,6 +22,7 @@ use {
 const SPIN_BEFORE_PARK: Duration = Duration::from_micros(12);
 const REST: Duration = Duration::from_millis(20);
 const STOP_GRACE: Duration = Duration::from_secs(1);
+const PARTING_NAP: Duration = Duration::from_micros(100);
 
 type Forwarding<M> = Fanout<M, Follower<M>, Push>;
 
@@ -35,22 +37,33 @@ struct Own<M: Plain> {
     reader: Reader,
     fanout: Forwarding<M>,
     turned: Turned,
+    _seat: Option<Seat>,
 }
 
 struct Shared<M: Plain> {
     fanout: Forwarding<M>,
     shape: Shape,
     turned: Turned,
+    over: bool,
+}
+
+struct Waiting<M: Plain> {
+    ticket: Ticket,
+    lane: Lane,
+    shape: Shape,
+    follower: Option<Follower<M>>,
 }
 
 pub(super) struct Serving<M: Plain> {
     arrivals: Receiver<Arrival<M>>,
     gone: Sender<Ticket>,
     closing: Sender<Closing>,
+    sharing: Sharing,
     key: Key,
     stop: Stop,
     counters: Counters,
     shared: Option<Shared<M>>,
+    waiting: Vec<Waiting<M>>,
     seats: HashMap<Ticket, Reader>,
     own: Vec<Own<M>>,
     retired: Tally,
@@ -62,6 +75,7 @@ impl<M: Plain> Serving<M> {
         arrivals: Receiver<Arrival<M>>,
         gone: Sender<Ticket>,
         closing: Sender<Closing>,
+        sharing: Sharing,
         key: Key,
         stop: Stop,
         counters: Counters,
@@ -70,10 +84,12 @@ impl<M: Plain> Serving<M> {
             arrivals,
             gone,
             closing,
+            sharing,
             key,
             stop,
             counters,
             shared: None,
+            waiting: Vec::new(),
             seats: HashMap::new(),
             own: Vec::new(),
             retired: Tally::default(),
@@ -82,6 +98,12 @@ impl<M: Plain> Serving<M> {
     }
 
     pub(super) fn run(mut self, pace: Pace) -> io::Result<()> {
+        let served = self.serve(pace);
+        self.part();
+        served
+    }
+
+    fn serve(&mut self, pace: Pace) -> io::Result<()> {
         let mut pacer = Pacer::new(pace);
         while self.welcome() == Door::Open {
             let turned = self.turn()?;
@@ -135,11 +157,14 @@ impl<M: Plain> Serving<M> {
         begin: Begin<M>,
     ) -> io::Result<()> {
         match begin {
-            Begin::Head(follower) => {
-                let reader = self.shared(follower, shape)?.adopt(lane)?;
-                self.seats.insert(ticket, reader);
-            }
-            Begin::Slot(follower) => {
+            Begin::Head(_) if self.sharing() => self.share(ticket, lane, shape, None)?,
+            Begin::Head(follower) => self.wait(Waiting {
+                ticket,
+                lane,
+                shape,
+                follower,
+            }),
+            Begin::Slot(follower, seat) => {
                 let mut fanout = self.fanout(follower, shape)?;
                 let reader = fanout.adopt(lane)?;
                 self.own.push(Own {
@@ -147,10 +172,68 @@ impl<M: Plain> Serving<M> {
                     reader,
                     fanout,
                     turned: Turned::Moved,
+                    _seat: seat,
                 });
             }
         }
         Ok(())
+    }
+
+    fn sharing(&self) -> bool {
+        self.shared.as_ref().is_some_and(|shared| !shared.over)
+    }
+
+    fn share(
+        &mut self,
+        ticket: Ticket,
+        lane: Lane,
+        shape: Shape,
+        follower: Option<Follower<M>>,
+    ) -> io::Result<()> {
+        let reader = self.shared(follower, shape)?.adopt(lane)?;
+        self.seats.insert(ticket, reader);
+        Ok(())
+    }
+
+    fn wait(&mut self, waiting: Waiting<M>) {
+        if let Some(shared) = self.shared.as_mut() {
+            shared.fanout.shut();
+        }
+        self.waiting.push(waiting);
+    }
+
+    fn reseat(&mut self) {
+        if self.waiting.is_empty() {
+            return;
+        }
+        if let Some(shared) = self.shared.as_mut() {
+            if shared.turned == Turned::Ended {
+                shared.fanout.part();
+            }
+            if !shared.fanout.vacant() {
+                return;
+            }
+        }
+        if let Some(over) = self.shared.take() {
+            self.retired = self.retired.plus(over.fanout.tally());
+            self.seats.clear();
+        }
+        let mut waiting = mem::take(&mut self.waiting);
+        waiting.sort_by_key(|waiting| waiting.follower.is_none());
+        for waiting in waiting {
+            let Waiting {
+                ticket,
+                lane,
+                shape,
+                follower,
+            } = waiting;
+            if let Err(error) = self.share(ticket, lane, shape, follower) {
+                self.turn_away(ticket, error);
+            }
+        }
+        if self.shared.is_none() {
+            self.sharing.want();
+        }
     }
 
     fn shared(
@@ -164,6 +247,7 @@ impl<M: Plain> Serving<M> {
                 fanout: self.fanout(follower, shape)?,
                 shape,
                 turned: Turned::Moved,
+                over: false,
             });
         }
         match self.shared.as_mut() {
@@ -185,6 +269,7 @@ impl<M: Plain> Serving<M> {
     }
 
     fn leave(&mut self, ticket: Ticket) {
+        self.waiting.retain(|waiting| waiting.ticket != ticket);
         if let Some(reader) = self.seats.remove(&ticket) {
             if let Some(shared) = self.shared.as_mut() {
                 shared.fanout.leave(reader);
@@ -201,26 +286,35 @@ impl<M: Plain> Serving<M> {
         if let Some(shared) = self.shared.as_mut() {
             shared.turned = shared.fanout.turn()?;
             turned = turned.or(moved(shared.turned));
+            if shared.fanout.finished() && !shared.over {
+                shared.over = true;
+                self.sharing.want();
+            }
         }
         for own in &mut self.own {
-            own.turned = own.fanout.turn()?;
+            own.turned = match own.fanout.readers() {
+                0 => own.fanout.reap().map(|()| Turned::Idle)?,
+                _ => own.fanout.turn()?,
+            };
             turned = turned.or(moved(own.turned));
         }
-        self.retire_empty();
+        self.retire_vacant();
+        self.reseat();
         Ok(turned)
     }
 
-    fn retire_empty(&mut self) {
-        let (kept, empty): (Vec<_>, Vec<_>) =
-            self.own.drain(..).partition(|own| own.fanout.readers() > 0);
+    fn retire_vacant(&mut self) {
+        let (vacant, kept): (Vec<_>, Vec<_>) =
+            self.own.drain(..).partition(|own| own.fanout.vacant());
         self.own = kept;
-        for own in empty {
+        for own in vacant {
             self.retired = self.retired.plus(own.fanout.tally());
         }
     }
 
     fn rest(&mut self) {
         match self.shared.as_mut() {
+            _ if !self.waiting.is_empty() => thread::sleep(PARTING_NAP),
             Some(shared) if shared.turned != Turned::Ended => {
                 shared.fanout.park();
             }
@@ -255,7 +349,10 @@ impl<M: Plain> Serving<M> {
         }
     }
 
-    fn shut(mut self) -> io::Result<()> {
+    fn shut(&mut self) -> io::Result<()> {
+        for waiting in mem::take(&mut self.waiting) {
+            self.turn_away(waiting.ticket, "the exporter stopped");
+        }
         if let Some(shared) = self.shared.as_mut() {
             shared.fanout.shut();
         }
@@ -274,6 +371,23 @@ impl<M: Plain> Serving<M> {
         let shared = self.shared.iter().map(|shared| shared.turned);
         let own = self.own.iter().map(|own| own.turned);
         shared.chain(own).all(|turned| turned == Turned::Ended)
+    }
+
+    fn part(&mut self) {
+        for fanout in self.fanouts() {
+            fanout.part();
+        }
+        while self.fanouts().any(|fanout| fanout.has_fences()) {
+            for fanout in self.fanouts() {
+                let _ = fanout.reap();
+            }
+            thread::sleep(PARTING_NAP);
+        }
+    }
+
+    fn fanouts(&mut self) -> impl Iterator<Item = &mut Forwarding<M>> {
+        let shared = self.shared.iter_mut().map(|shared| &mut shared.fanout);
+        shared.chain(self.own.iter_mut().map(|own| &mut own.fanout))
     }
 }
 

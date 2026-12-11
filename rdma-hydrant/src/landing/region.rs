@@ -2,7 +2,6 @@ use {
     super::frame::{CONTROL_BYTES, WORD},
     hydrant::journal::Plain,
     std::{
-        alloc::{self, Layout},
         io,
         ptr::{self, NonNull},
         sync::atomic::{
@@ -19,7 +18,8 @@ const _: () = assert!(CONTROL_BYTES <= RING_AT);
 
 pub(super) struct Region {
     at: NonNull<u8>,
-    layout: Layout,
+    mapping: NonNull<u8>,
+    mapped: usize,
     capacity: usize,
 }
 
@@ -30,15 +30,47 @@ impl Region {
     pub(super) fn zeroed(capacity: usize) -> io::Result<Self> {
         let invalid = || io::Error::from(io::ErrorKind::InvalidInput);
         let len = RING_AT.checked_add(capacity).ok_or_else(invalid)?;
-        let layout = Layout::from_size_align(len, LARGEST_PAGE).map_err(|_| invalid())?;
-        // SAFETY: the layout has a non-zero size, the control line
-        let at = NonNull::new(unsafe { alloc::alloc_zeroed(layout) })
-            .ok_or_else(|| io::Error::from(io::ErrorKind::OutOfMemory))?;
-        Ok(Self {
-            at,
-            layout,
+        let mapped = len.checked_add(LARGEST_PAGE).ok_or_else(invalid)?;
+        // SAFETY: a fresh private anonymous mapping that aliases nothing
+        let mapping = unsafe {
+            libc::mmap(
+                ptr::null_mut(),
+                mapped,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+                -1,
+                0,
+            )
+        };
+        if mapping == libc::MAP_FAILED {
+            return Err(io::Error::last_os_error());
+        }
+        let mapping = NonNull::new(mapping.cast::<u8>()).ok_or_else(io::Error::last_os_error)?;
+        let lead = mapping.addr().get().next_multiple_of(LARGEST_PAGE) - mapping.addr().get();
+        let region = Self {
+            // SAFETY: `lead` is under one largest page, and the mapping holds one more than the control line and the ring need
+            at: unsafe { mapping.add(lead) },
+            mapping,
+            mapped,
             capacity,
-        })
+        };
+        region.keep_from_children()?;
+        Ok(region)
+    }
+
+    #[cfg(all(target_os = "linux", not(miri)))]
+    fn keep_from_children(&self) -> io::Result<()> {
+        let mapping = self.mapping.as_ptr().cast();
+        // SAFETY: the range is the whole mapping this region owns
+        match unsafe { libc::madvise(mapping, self.mapped, libc::MADV_DONTFORK) } {
+            0 => Ok(()),
+            _ => Err(io::Error::last_os_error()),
+        }
+    }
+
+    #[cfg(any(not(target_os = "linux"), miri))]
+    fn keep_from_children(&self) -> io::Result<()> {
+        Ok(())
     }
 
     pub(super) fn control_at(&self) -> NonNull<u8> {
@@ -119,8 +151,8 @@ impl Region {
 
 impl Drop for Region {
     fn drop(&mut self) {
-        // SAFETY: the pointer came from `alloc_zeroed` with this layout
-        unsafe { alloc::dealloc(self.at.as_ptr(), self.layout) };
+        // SAFETY: `mapping` and `mapped` describe the mapping made in `zeroed`; a region still registered on it keeps its pages pinned until it is deregistered
+        unsafe { libc::munmap(self.mapping.as_ptr().cast(), self.mapped) };
     }
 }
 
@@ -138,5 +170,15 @@ mod tests {
 
         assert!(control.is_multiple_of(LARGEST_PAGE) && ring.is_multiple_of(LARGEST_PAGE));
         assert!(ring >= control + CONTROL_BYTES);
+    }
+
+    #[test]
+    fn a_fresh_region_reads_zero_through_its_last_word_and_takes_a_store_there() {
+        let region = Region::zeroed(CAPACITY).unwrap();
+        let last = CAPACITY - WORD;
+
+        assert_eq!((region.word(0), region.word(last)), (0, 0));
+        region.atomic(last).store(u64::MAX, Relaxed);
+        assert_eq!(region.word(last), u64::MAX);
     }
 }

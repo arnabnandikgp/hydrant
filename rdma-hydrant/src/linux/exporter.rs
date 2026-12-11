@@ -1,5 +1,9 @@
 use {
-    super::{door::Door, reaper::Reaper, serving::Serving},
+    super::{
+        door::{Door, Inside, Sharing},
+        reaper::Reaper,
+        serving::Serving,
+    },
     crate::{Counters, Pace, Secret, Stop, landing::Key},
     hydrant::journal::Plain,
     std::{
@@ -83,25 +87,43 @@ impl<M: Plain> Exporter<M> {
         let (gone, heard) = mpsc::channel();
         let (closing, closings) = mpsc::channel();
         let reaper = Reaper::new(closings, gone.clone());
+        let sharing = Sharing::new();
         let door = Door::<M>::new(
             self.listener,
             self.share,
             key,
             self.secret,
             self.stop.clone(),
-            arrive,
-            heard,
+            Inside {
+                arrivals: arrive,
+                gone: heard,
+                shared: sharing.clone(),
+            },
         );
         let door = thread::Builder::new()
             .name(DOOR_THREAD.to_owned())
             .spawn(move || door.run())?;
         let reaper = thread::Builder::new()
             .name(REAPER_THREAD.to_owned())
-            .spawn(move || reaper.run())?;
-        let served = Serving::new(arrivals, gone, closing, key, self.stop, self.counters).run(pace);
-        let reaped = reaper
-            .join()
-            .map_err(|_| io::Error::other("the reaper thread panicked"));
+            .spawn(move || reaper.run());
+        let serving = Serving::new(
+            arrivals,
+            gone,
+            closing,
+            sharing,
+            key,
+            self.stop,
+            self.counters,
+        );
+        let served = match reaper.is_ok() {
+            true => serving.run(pace),
+            false => Ok(()),
+        };
+        let reaped = reaper.and_then(|reaper| {
+            reaper
+                .join()
+                .map_err(|_| io::Error::other("the reaper thread panicked"))
+        });
         let opened = door
             .join()
             .unwrap_or_else(|_| Err(io::Error::other("the door thread panicked")));

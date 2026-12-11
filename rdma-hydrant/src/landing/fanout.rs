@@ -51,10 +51,10 @@ impl Tally {
 }
 
 pub struct Fanout<M: Plain, S: Source<M>, W: Wire> {
+    readers: Vec<Slot<W::Peer>>,
     source: S,
     wire: Counted<W>,
     stream: Stream<W::Slab>,
-    readers: Vec<Slot<W::Peer>>,
     attached: usize,
     largest_frame: usize,
     batch: usize,
@@ -95,6 +95,7 @@ impl<M: Plain, S: Source<M>, W: Wire> Fanout<M, S, W> {
             generation: self.readers[slot].generation,
         };
         self.wire.admit(reader, &peer, self.stream.slab())?;
+        self.stream.bound_writes(self.wire.longest_write(&peer));
         self.readers[slot].cursor = Some(Cursor::new(reader, peer, self.stream.entry()));
         self.attached += 1;
         self.visits.grow(self.readers.len());
@@ -112,6 +113,28 @@ impl<M: Plain, S: Source<M>, W: Wire> Fanout<M, S, W> {
         self.attached
     }
 
+    /// True while a reader that left may still have the wire reading the staging.
+    pub fn has_fences(&self) -> bool {
+        self.readers.iter().any(|slot| slot.fence.is_some())
+    }
+
+    /// True once no reader is served and the wire released every one that left: only then may the fan-out be dropped while a peer handed to `Wire::close` is alive.
+    pub fn vacant(&self) -> bool {
+        self.attached == 0 && !self.has_fences()
+    }
+
+    /// Closes every reader still served, without counting it dropped.
+    pub fn part(&mut self) {
+        for slot in 0..self.readers.len() {
+            self.drop_slot(slot);
+        }
+    }
+
+    /// Hears what the wire completed and released, and moves nothing.
+    pub fn reap(&mut self) -> io::Result<()> {
+        self.collect()
+    }
+
     #[cfg(test)]
     pub(super) fn due(&self) -> usize {
         self.visits.due()
@@ -126,6 +149,11 @@ impl<M: Plain, S: Source<M>, W: Wire> Fanout<M, S, W> {
 
     pub fn shut(&mut self) {
         self.flow = self.flow.shut();
+    }
+
+    /// True once the source ended: nothing is staged after its end, which a reader adopted from now on receives first.
+    pub fn finished(&self) -> bool {
+        matches!(self.flow, Flow::Ended | Flow::Shut)
     }
 
     pub fn turn(&mut self) -> io::Result<Turned> {
@@ -408,7 +436,7 @@ impl<M: Plain, S: Source<M>, W: Wire> Fanout<M, S, W> {
     }
 
     fn ended(&self) -> bool {
-        matches!(self.flow, Flow::Ended | Flow::Shut)
+        self.finished()
             && self.cursors().all(|cursor| cursor.settled(&self.stream))
             && self.readers.iter().all(|slot| slot.fence.is_none())
     }
@@ -600,6 +628,10 @@ impl<W: Wire> Wire for Counted<W> {
 
     fn poll(&mut self) -> io::Result<Option<Completion>> {
         self.wire.poll()
+    }
+
+    fn longest_write(&self, peer: &W::Peer) -> usize {
+        self.wire.longest_write(peer)
     }
 
     fn grace(&self, peer: &W::Peer) -> Duration {

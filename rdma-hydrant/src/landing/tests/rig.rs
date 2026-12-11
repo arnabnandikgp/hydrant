@@ -288,12 +288,28 @@ impl<M: Tagged> Rig<M> {
         self.fanout.leave(reader.expect("an adopted reader"));
     }
 
+    pub(super) fn part(&mut self) {
+        self.fanout.part();
+    }
+
+    pub(super) fn fenced(&self) -> bool {
+        self.fanout.has_fences()
+    }
+
+    pub(super) fn vacant(&self) -> bool {
+        self.fanout.vacant()
+    }
+
     pub(super) fn hold_releases(&self) {
         self.wiring.borrow_mut().releasing = false;
     }
 
     pub(super) fn release_closed(&self) {
         self.wiring.borrow_mut().releasing = true;
+    }
+
+    pub(super) fn carry_at_most(&self, bytes: usize) {
+        self.wiring.borrow_mut().longest_write = bytes;
     }
 
     pub(super) fn set_grace(&self, lane: usize, grace: Duration) {
@@ -725,6 +741,7 @@ struct Wiring {
     held: bool,
     closed: VecDeque<Reader>,
     releasing: bool,
+    longest_write: usize,
 }
 
 impl Wiring {
@@ -737,6 +754,7 @@ impl Wiring {
             held: false,
             closed: VecDeque::new(),
             releasing: true,
+            longest_write: usize::MAX,
         }
     }
 
@@ -909,6 +927,10 @@ impl Wire for TestWire {
 
     fn poll(&mut self) -> io::Result<Option<Completion>> {
         Ok(self.0.borrow_mut().poll())
+    }
+
+    fn longest_write(&self, _lane: &usize) -> usize {
+        self.0.borrow().longest_write
     }
 
     fn grace(&self, lane: &usize) -> Duration {

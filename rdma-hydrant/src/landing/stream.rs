@@ -75,6 +75,7 @@ pub(super) struct Stream<B> {
     entry: Mark,
     horizon: u64,
     warmed: u64,
+    longest_write: u64,
 }
 
 impl<B: DerefMut<Target = [u8]>> Stream<B> {
@@ -95,7 +96,14 @@ impl<B: DerefMut<Target = [u8]>> Stream<B> {
             },
             horizon: 0,
             warmed: 0,
+            longest_write: u64::MAX,
         }
+    }
+
+    /// No run handed out from now on is longer than the whole lines that fit in `longest`.
+    pub(super) fn bound_writes(&mut self, longest: usize) {
+        let lines = (longest - longest % LINE).max(LINE);
+        self.longest_write = self.longest_write.min(lines as u64);
     }
 
     pub(super) fn key(&self) -> Key {
@@ -298,6 +306,7 @@ impl<B: DerefMut<Target = [u8]>> Stream<B> {
 
     fn run_end(&self, from: usize, start: u64, room: Room) -> u64 {
         let (mut end, mut to_end, mut free) = (start, room.to_end, room.free);
+        let limit = start.saturating_add(self.longest_write);
         for frame in self.frames.range(from..) {
             let rest = frame.end() - end.max(frame.at);
             let placed = frame.at < end || frame.bytes <= to_end;
@@ -307,7 +316,7 @@ impl<B: DerefMut<Target = [u8]>> Stream<B> {
             }
             to_end -= rest;
             free -= rest;
-            end = frame.end().min(self.ready);
+            end = frame.end().min(self.ready).min(limit);
             if end < frame.end() {
                 break;
             }

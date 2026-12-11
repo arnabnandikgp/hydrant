@@ -81,7 +81,7 @@ The serving thread follows the journal once. It copies each event once into one 
 
 The reader keeps its consumed count at the start of the ring's memory. The exporter reads it with an RDMA read only when its own count says the ring may be full, so a reader that keeps up costs it nothing. A reader that falls a whole ring behind is lapped: it is skipped while it catches up, then told it was lapped and the journal position of the first event it receives next, and from there it follows the stream again. A reader that wants every event can `seek` back to where it was. The exporter never waits for a slow reader. It waits only for the NIC to finish a write it already posted before it reuses the staging that write reads. A reader that stops acknowledging is dropped after one acknowledgement timeout, and the others carry on.
 
-All queue pairs share one completion queue that grows in blocks as readers arrive, and the consumed counts land in one array that also grows in blocks. Nothing else is kept per reader, and there is no cap on how many readers one exporter serves.
+All queue pairs share one completion queue that grows in blocks as readers arrive, and the consumed counts land in one array that also grows in blocks. Nothing else is kept per reader, and readers that start at the head are not capped. At most 32 readers that started from a slot are served at once, and one more is refused. At most 256 handshakes run at once, and a caller past that waits.
 
 The TCP connection stays open for liveness: the reader treats its close as the exporter's end, and the exporter drops a reader whose connection closed. A stopped exporter sends every reader the end before it returns.
 
@@ -122,6 +122,7 @@ A light load (940 events a second, 2.2 KB on average, in bursts of about five):
 - Without a secret, anyone who can connect to the exporter's address can read the whole stream. See [Security](#security).
 - The reader trusts the exporter it connects to: the exporter writes straight into the reader's memory, so a faulty exporter can corrupt what the reader is reading.
 - The default reader copies each payload out of its ring. `connect_trusting` lends it instead and is `unsafe` because it relies on the exporter.
+- A child process does not inherit the reader's ring or the exporter's staging. A `fork` in the host process cannot move the pages the NIC uses, and a child that touches them faults.
 
 ## Security
 

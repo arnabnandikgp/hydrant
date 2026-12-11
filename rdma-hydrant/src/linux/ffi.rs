@@ -42,7 +42,7 @@ const OPS_BEFORE_POLL_CQ: usize = 11;
 const OPS_BEFORE_POST_SEND: usize = 13;
 const OPS_AFTER_POST_SEND: usize = 6;
 const ONE_SCATTER: c_int = 1;
-const PORT_ATTR_ROOM: usize = 13;
+const PORT_ATTR_ROOM: usize = 10;
 
 pub(super) type PollCq = unsafe extern "C" fn(*mut IbvCq, c_int, *mut IbvWc) -> c_int;
 pub(super) type PostSend =
@@ -182,6 +182,9 @@ pub(super) struct IbvPortAttr {
     _state: u32,
     _max_mtu: u32,
     pub(super) active_mtu: u32,
+    _gid_tbl_len: c_int,
+    _port_cap_flags: u32,
+    pub(super) max_msg_sz: u32,
     _room: [u32; PORT_ATTR_ROOM],
 }
 
@@ -299,6 +302,7 @@ const _: () = {
     assert!(offset_of!(IbvWc, wr_id) == 0);
     assert!(offset_of!(IbvWc, status) == 8);
     assert!(offset_of!(IbvPortAttr, active_mtu) == 8);
+    assert!(offset_of!(IbvPortAttr, max_msg_sz) == 20);
     assert!(size_of::<IbvPortAttr>() >= 56);
     assert!(size_of::<IbvQpCap>() == 20);
     assert!(offset_of!(IbvQpCap, max_send_wr) == 0);
