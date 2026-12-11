@@ -5,7 +5,9 @@ use {
         Copied, Ended, Follower, Incomplete, JournalConfig, Next, Opened, Plain, Schema, Source,
         SweepStats, open,
     },
-    rdma_hydrant::{ConnectError, Counters, Exporter, Pace, Remote, Secret, Snapshot, Stop},
+    rdma_hydrant::{
+        ConnectError, Counters, Exporter, Pace, Remote, Secret, SeekError, Snapshot, Stop,
+    },
     std::{
         env, fs, io,
         io::{BufRead, BufReader, Read, Write},
@@ -81,7 +83,9 @@ const STOPPED: &str = "stopped";
 const STEADY: &str = "steady";
 const GUARDED: &str = "guarded";
 const REPLACED: &str = "replaced";
+const SEATED: &str = "seated";
 const HUGE: &str = "huge";
+const SEATS: usize = 2;
 const HUGE_BUDGET: usize = 256 << 20;
 const HUGE_LARGEST_UPDATE: usize = 16 << 20;
 const HUGE_EVENTS: u64 = 4;
@@ -475,6 +479,53 @@ fn a_reader_arriving_after_the_journal_ended_is_served_the_journal_that_replaced
     assert_eq!(ended, Finished::Gone);
     assert_eq!(late[0].ids, (0..FLEET_EVENTS).collect::<Vec<_>>());
     assert!(late[0].intact);
+    exporter.stop().unwrap();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[ignore = "needs an RDMA device"]
+fn a_slot_reader_past_the_seats_is_told_busy_reads_on_and_gets_in_once_a_seat_is_free() {
+    let dir = scratch(SEATED);
+    let mut daemon = Spawned::daemon(&dir, FLEET);
+    let _same_box = Follower::<Id>::attach_when_serving(&dir, SCHEMA).unwrap();
+    let exporter = Exporter::<Id>::binding(&dir)
+        .slot_readers(SEATS)
+        .bind(WILDCARD)
+        .unwrap();
+    let mut exporter = Serving::over(exporter, Pace::Parking);
+    let remotes = exporter.connect(SEATS + 1);
+
+    daemon.go();
+    let mut seated = follow_on_threads(tracked(remotes), FLEET_EVENTS - 1, fleet_payload);
+    let mut past = seated.pop().unwrap().remote;
+    for reader in &mut seated {
+        reader.remote.seek_to(SLOT).unwrap();
+    }
+    let refused = past.seek_to(SLOT);
+    let through_the_trait = past.seek(SLOT);
+    let reads_on = matches!(past.next(), Next::Idle);
+    drop(seated.pop());
+    let started = Instant::now();
+    let mut retried = past.seek_to(SLOT);
+    while matches!(retried, Err(SeekError::Busy)) && started.elapsed() < PATIENCE {
+        thread::sleep(SETTLE);
+        retried = past.seek_to(SLOT);
+    }
+    let mut past = Tracked::new(past);
+    round_robin(slice::from_mut(&mut past), FLEET_EVENTS - 1, fleet_payload);
+
+    assert!(matches!(refused, Err(SeekError::Busy)), "{refused:?}");
+    assert_eq!(
+        through_the_trait,
+        Err(Incomplete {
+            complete_from: None
+        })
+    );
+    assert!(reads_on);
+    assert!(retried.is_ok(), "{retried:?}");
+    assert!(past.intact && past.ids.contains(&SLOT));
+    assert_eq!(past.ids.last(), Some(&(FLEET_EVENTS - 1)));
     exporter.stop().unwrap();
     let _ = fs::remove_dir_all(&dir);
 }

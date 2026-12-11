@@ -1,6 +1,6 @@
 use {
     super::{
-        door::{Door, Inside, Sharing},
+        door::{Door, Inside, Limits, MOST_GREETINGS, MOST_SLOT_READERS, Sharing},
         reaper::Reaper,
         serving::Serving,
     },
@@ -22,6 +22,7 @@ const REAPER_THREAD: &str = "rdma-hydrant-reaper";
 pub struct Binding<M: Plain> {
     share: PathBuf,
     secret: Option<Secret>,
+    limits: Limits,
     meta: PhantomData<fn() -> M>,
 }
 
@@ -33,6 +34,24 @@ impl<M: Plain> Binding<M> {
         }
     }
 
+    /// How many readers that started from a slot are served at once, 32 unless set; one more is refused as busy. Each pins a staging buffer the size of its ring.
+    pub fn slot_readers(self, most: usize) -> Self {
+        let limits = Limits {
+            slot_readers: most,
+            ..self.limits
+        };
+        Self { limits, ..self }
+    }
+
+    /// How many handshakes run at once, 256 unless set and never fewer than one; a caller past that waits to be accepted.
+    pub fn handshakes(self, most: usize) -> Self {
+        let limits = Limits {
+            greetings: most.max(1),
+            ..self.limits
+        };
+        Self { limits, ..self }
+    }
+
     pub fn bind(self, addr: impl ToSocketAddrs) -> io::Result<Exporter<M>> {
         let listener = TcpListener::bind(addr)?;
         listener.set_nonblocking(true)?;
@@ -40,6 +59,7 @@ impl<M: Plain> Binding<M> {
             listener,
             share: self.share,
             secret: self.secret,
+            limits: self.limits,
             stop: Stop::default(),
             counters: Counters::default(),
             meta: PhantomData,
@@ -51,6 +71,7 @@ pub struct Exporter<M: Plain> {
     listener: TcpListener,
     share: PathBuf,
     secret: Option<Secret>,
+    limits: Limits,
     stop: Stop,
     counters: Counters,
     meta: PhantomData<fn() -> M>,
@@ -61,6 +82,10 @@ impl<M: Plain> Exporter<M> {
         Binding {
             share: dir.to_path_buf(),
             secret: None,
+            limits: Limits {
+                greetings: MOST_GREETINGS,
+                slot_readers: MOST_SLOT_READERS,
+            },
             meta: PhantomData,
         }
     }
@@ -94,6 +119,7 @@ impl<M: Plain> Exporter<M> {
             key,
             self.secret,
             self.stop.clone(),
+            self.limits,
             Inside {
                 arrivals: arrive,
                 gone: heard,

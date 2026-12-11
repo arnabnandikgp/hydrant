@@ -16,7 +16,7 @@ pub use linux::{Binding, Dialing, Exporter, Remote};
 pub use stub::{Binding, Dialing, Exporter, Remote};
 pub use {
     control::{Counters, Snapshot, Stop},
-    error::ConnectError,
+    error::{ConnectError, SeekError},
     pace::Pace,
     secret::Secret,
 };

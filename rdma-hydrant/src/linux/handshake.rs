@@ -14,7 +14,7 @@ use {
 pub(super) const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(5);
 
 const MAGIC: [u8; 8] = *b"HYDRRDMA";
-const VERSION: u32 = 9;
+const VERSION: u32 = 10;
 const HALF: usize = size_of::<u32>();
 const WORD: usize = size_of::<u64>();
 const GID: usize = size_of::<Ipv6Addr>();
@@ -36,6 +36,7 @@ const INCOMPLETE: u32 = 3;
 const FAILED: u32 = 4;
 const UNAUTHENTICATED: u32 = 5;
 const CHALLENGED: u32 = 6;
+const BUSY: u32 = 7;
 const PLAIN: u32 = 0;
 const PROVEN: u32 = 1;
 const NO_NONCE: Nonce = [0; NONCE];
@@ -81,6 +82,7 @@ pub(super) enum Refusal {
     Mismatch(Why),
     Incomplete(Incomplete),
     Unauthenticated,
+    Busy,
     Failed,
 }
 
@@ -266,6 +268,7 @@ impl Refusal {
                 (INCOMPLETE, incomplete.complete_from.unwrap_or(NO_FLOOR))
             }
             Self::Unauthenticated => (UNAUTHENTICATED, NO_DETAIL),
+            Self::Busy => (BUSY, NO_DETAIL),
             Self::Failed => (FAILED, NO_DETAIL),
         }
     }
@@ -282,6 +285,7 @@ impl Refusal {
                 complete_from: Some(detail).filter(|floor| *floor != NO_FLOOR),
             })),
             UNAUTHENTICATED => Ok(Self::Unauthenticated),
+            BUSY => Ok(Self::Busy),
             FAILED => Ok(Self::Failed),
             _ => Err(malformed("an unknown verdict")),
         }
@@ -310,6 +314,7 @@ impl From<Refusal> for ConnectError {
             Refusal::NotServing => Self::NotServing,
             Refusal::Mismatch(why) => Self::Mismatch(why),
             Refusal::Unauthenticated => Self::Unauthenticated,
+            Refusal::Busy => Self::Busy,
             Refusal::Incomplete(_) | Refusal::Failed => {
                 Self::Io(io::Error::other("the exporter could not attach"))
             }
@@ -712,6 +717,7 @@ mod tests {
                 complete_from: None,
             }),
             Refusal::Unauthenticated,
+            Refusal::Busy,
             Refusal::Failed,
         ];
         for refusal in refusals {
@@ -768,6 +774,7 @@ mod tests {
                 complete_from: incomplete.complete_from,
             }),
             Refusal::Unauthenticated => Refusal::Unauthenticated,
+            Refusal::Busy => Refusal::Busy,
             Refusal::Failed => Refusal::Failed,
         }
     }
