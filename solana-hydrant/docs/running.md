@@ -207,7 +207,7 @@ The default keeps at least 150 slots (the geyser plugin's replay depth) for any 
 
 ## Metrics
 
-`GET /metrics`, Prometheus text, totals. HTTP/1.1, one exchange per connection, 5 s to send the request. The listener closes when shutdown is signalled (a capture that ends without a signal leaves the port open until exit), so a stopping server's last values are in the [final report](#final-report).
+`GET /metrics`, Prometheus text, totals. HTTP/1.1, one exchange per connection, 5 s for the whole exchange. Each exchange has its own thread, so a slow client delays no other scrape. At most 8 run at once, and a connection beyond them is closed unanswered. The listener closes when shutdown is signalled (a capture that ends without a signal leaves the port open until exit), so a stopping server's last values are in the [final report](#final-report).
 
 | series | type | meaning |
 |---|---|---|

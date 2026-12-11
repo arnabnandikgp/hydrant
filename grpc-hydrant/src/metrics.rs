@@ -11,6 +11,7 @@ use {
         fmt::{self, Display, Write as _},
         io::{self, Read, Write},
         net::{SocketAddr, TcpListener, TcpStream},
+        sync::Arc,
         thread,
         time::{Duration, Instant},
     },
@@ -24,6 +25,7 @@ pub use {
 const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(5);
 const POLL_PERIOD: Duration = Duration::from_millis(100);
 const HEAD_LIMIT: usize = 4096;
+const EXCHANGES: usize = 8;
 const HEAD_END: &[u8] = b"\r\n\r\n";
 const SCRAPE_PATH: &str = "/metrics";
 const CONTENT_TYPE: &str = "text/plain; version=0.0.4; charset=utf-8";
@@ -322,18 +324,13 @@ struct Head {
 }
 
 impl Head {
-    fn read(stream: &mut TcpStream, shutdown: &ShutdownSignal) -> io::Result<Self> {
-        let deadline = Instant::now() + EXCHANGE_TIMEOUT;
+    fn read(stream: &mut TcpStream, patience: &Patience) -> io::Result<Self> {
         let mut head = Self {
             bytes: [0; HEAD_LIMIT],
             len: 0,
         };
         while !head.complete() && head.len < HEAD_LIMIT {
-            let patience = deadline
-                .checked_duration_since(Instant::now())
-                .filter(|left| !left.is_zero() && !shutdown.requested())
-                .ok_or(io::ErrorKind::TimedOut)?;
-            stream.set_read_timeout(Some(patience.min(POLL_PERIOD)))?;
+            stream.set_read_timeout(Some(patience.left()?))?;
             match stream.read(&mut head.bytes[head.len..]) {
                 Ok(0) => break,
                 Ok(read) => head.len += read,
@@ -353,6 +350,34 @@ impl Head {
             .windows(HEAD_END.len())
             .any(|window| window == HEAD_END)
     }
+}
+
+struct Patience {
+    deadline: Instant,
+    shutdown: ShutdownSignal,
+}
+
+impl Patience {
+    fn left(&self) -> io::Result<Duration> {
+        self.deadline
+            .checked_duration_since(Instant::now())
+            .filter(|left| !left.is_zero() && !self.shutdown.requested())
+            .map(|left| left.min(POLL_PERIOD))
+            .ok_or_else(|| io::ErrorKind::TimedOut.into())
+    }
+}
+
+fn send(stream: &mut TcpStream, mut rest: &[u8], patience: &Patience) -> io::Result<()> {
+    while !rest.is_empty() {
+        stream.set_write_timeout(Some(patience.left()?))?;
+        match stream.write(rest) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(sent) => rest = rest.get(sent..).unwrap_or_default(),
+            Err(error) if is_timeout(&error) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
 }
 
 fn is_timeout(error: &io::Error) -> bool {
@@ -395,20 +420,40 @@ impl<M: Send + Sync + 'static> Scrapes<M> {
     }
 
     fn answer_until_stopped(self) {
+        let slots = Arc::new(());
         while !self.shutdown.requested() {
             match self.listener.accept() {
-                Ok((stream, _)) => drop(self.exchange(stream)),
+                Ok((stream, _)) => self.hand_off(stream, &slots),
                 Err(_) => thread::sleep(POLL_PERIOD),
             }
         }
     }
 
-    fn exchange(&self, mut stream: TcpStream) -> io::Result<()> {
-        stream.set_nonblocking(false)?;
-        let head = Head::read(&mut stream, &self.shutdown)?;
-        stream.set_write_timeout(Some(EXCHANGE_TIMEOUT))?;
-        stream.write_all(Verdict::of(head.filled()).respond(&self.stats).as_bytes())
+    // each exchange has its own thread and one deadline, so a client that sends or reads slowly delays no other scrape; a connection beyond the slots is closed unanswered
+    fn hand_off(&self, stream: TcpStream, slots: &Arc<()>) {
+        if Arc::strong_count(slots) > EXCHANGES {
+            return;
+        }
+        let slot = Arc::clone(slots);
+        let stats = self.stats.clone();
+        let patience = Patience {
+            deadline: Instant::now() + EXCHANGE_TIMEOUT,
+            shutdown: self.shutdown.clone(),
+        };
+        let _ = thread::Builder::new()
+            .name("hydrant-scrape".into())
+            .spawn(move || {
+                let _ = exchange(stream, &stats, &patience);
+                drop(slot);
+            });
     }
+}
+
+fn exchange<M>(mut stream: TcpStream, stats: &Stats<M>, patience: &Patience) -> io::Result<()> {
+    stream.set_nonblocking(false)?;
+    let head = Head::read(&mut stream, patience)?;
+    let response = Verdict::of(head.filled()).respond(stats);
+    send(&mut stream, response.as_bytes(), patience)
 }
 
 #[cfg(test)]
@@ -493,6 +538,12 @@ mod tests {
         let mut response = String::new();
         stream.read_to_string(&mut response).unwrap();
         response
+    }
+
+    fn exchange_with_open(address: std::net::SocketAddr, request: &str) -> TcpStream {
+        let mut stream = TcpStream::connect(address).unwrap();
+        stream.write_all(request.as_bytes()).unwrap();
+        stream
     }
 
     fn value_after(text: &str, key: &str) -> u64 {
@@ -657,6 +708,39 @@ mod tests {
         assert!(version.starts_with("hydrant_version{package=\"hydrant\",version=\""));
         assert!(version.ends_with("\"} 1"));
         assert!(version.contains(",git=\"") && version.contains(",buildts=\""));
+    }
+
+    #[test]
+    fn a_client_that_sends_nothing_does_not_delay_the_next_scrape() {
+        let rig = rig();
+        let _silent = TcpStream::connect(rig.address).unwrap();
+        let _partial = exchange_with_open(rig.address, "GET /metrics HTTP/1.1\r\n");
+        let asked = Instant::now();
+
+        let response = exchange_with(rig.address, "GET /metrics HTTP/1.1\r\n\r\n");
+
+        assert!(response.starts_with("HTTP/1.1 200 OK\r\n"));
+        assert!(
+            asked.elapsed() < EXCHANGE_TIMEOUT / 2,
+            "{:?}",
+            asked.elapsed()
+        );
+    }
+
+    #[test]
+    fn a_connection_beyond_the_exchanges_in_flight_is_closed_unanswered() {
+        let rig = rig();
+        let silent: Vec<TcpStream> = (0..EXCHANGES)
+            .map(|_| TcpStream::connect(rig.address).unwrap())
+            .collect();
+
+        let refused = exchange_with(rig.address, "");
+        drop(silent);
+        thread::sleep(POLL_PERIOD * 3);
+        let answered = exchange_with(rig.address, "GET /metrics HTTP/1.1\r\n\r\n");
+
+        assert!(refused.is_empty(), "{refused}");
+        assert!(answered.starts_with("HTTP/1.1 200 OK\r\n"));
     }
 
     #[test]
