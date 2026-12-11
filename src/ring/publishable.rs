@@ -60,7 +60,8 @@ pub trait Assembled: Publishable {
     /// Called once per complete update, with all its data in the frame, before it is held for ordering.
     /// `clock` is refreshed every 64 cells and when the ring is idle, so read the time from it and not from the system.
     fn seal(header: &Self::Header, frame: &mut FrameMut<'_>, clock: &SweepClock) -> Self::Meta;
-    /// Whether `earlier` must be delivered before `later`: an update is withheld while an update that precedes it is still assembling on any lane or held on another lane with a tied stamp.
+    /// Whether `earlier` must be delivered before `later`: an update is withheld while an update that precedes it is still assembling on any lane, held on another lane with a tied stamp, or first in line on another lane with a later stamp.
+    /// It must never answer true both ways round for two updates, and an update that precedes another on its own lane must have been published first.
     /// A true answer for unrelated updates delays `later` until `earlier` has been delivered or torn.
     fn precedes(earlier: &Self::Header, later: &Self::Header) -> bool;
 

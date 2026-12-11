@@ -410,18 +410,20 @@ mod tests {
         super::{
             super::{
                 port::Port,
+                test_address,
                 verbs::{Admits, Domain},
             },
             *,
         },
-        std::net::{IpAddr, Ipv4Addr},
+        std::time::Instant,
     };
 
-    const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
     const ONLY_DEVICE: usize = 0;
     const CAPACITY: usize = 1 << 20;
     const TICKET: Ticket = 7;
     const LINES: usize = 4;
+    const LARGEST_TRIED: usize = 32 << 20;
+    const PATIENCE: Duration = Duration::from_secs(30);
     const NOWHERE: Landing = Landing {
         control_at: 0,
         control_rkey: 0,
@@ -429,21 +431,49 @@ mod tests {
         ring_rkey: 0,
     };
 
-    #[test]
-    #[ignore = "needs an RDMA device"]
-    fn the_room_of_a_closed_reader_is_withheld_until_its_block_is_polled_empty() {
-        let port = Port::carrying(LOOPBACK).unwrap();
+    struct Looped {
+        block: Arc<Block>,
+        pair: QueuePair,
+        timeout: AckTimeout,
+    }
+
+    fn looped(admits: Admits) -> Looped {
+        let port = Port::carrying(test_address()).unwrap();
         let domain = Domain::open(&port.device).unwrap();
         let block = Block::open(&domain, ONLY_DEVICE).unwrap();
-        let whole = block.room();
         let pair = QueuePair::create(&block, domain.link(port.number).unwrap())
             .unwrap()
             .unwrap();
-        let taken = pair.entries();
         let timeout = AckTimeout::after(Duration::ZERO);
         let itself = pair.endpoint(&port);
-        pair.connect(&port, &itself, Admits::Nothing, timeout)
-            .unwrap();
+        pair.connect(&port, &itself, admits, timeout).unwrap();
+        Looped {
+            block,
+            pair,
+            timeout,
+        }
+    }
+
+    fn completion(push: &mut Push) -> Completion {
+        let started = Instant::now();
+        while started.elapsed() < PATIENCE {
+            if let Some(completion) = push.poll().unwrap() {
+                return completion;
+            }
+        }
+        panic!("a completion");
+    }
+
+    #[test]
+    #[ignore = "needs an RDMA device"]
+    fn the_room_of_a_closed_reader_is_withheld_until_its_block_is_polled_empty() {
+        let Looped {
+            block,
+            pair,
+            timeout,
+        } = looped(Admits::Nothing);
+        let whole = block.room() + pair.entries();
+        let taken = pair.entries();
         let (closing, closings) = mpsc::channel();
         let mut push = Push::new(CAPACITY, closing);
         let slab = push.slab(CAPACITY).unwrap();
@@ -467,5 +497,38 @@ mod tests {
         }
         assert!(released);
         assert_eq!(block.room(), whole);
+    }
+
+    #[test]
+    #[ignore = "needs an RDMA device"]
+    fn a_write_as_long_as_the_port_says_a_message_may_be_lands_whole() {
+        let Looped {
+            block,
+            pair,
+            timeout,
+        } = looped(Admits::WritesAndReads);
+        let longest = pair.longest_write().min(LARGEST_TRIED);
+        eprintln!("the port carries {} bytes a write", pair.longest_write());
+        let ring = Mapped::map(longest).unwrap();
+        let landed = ring.register(block.domain(), Access::Ring).unwrap();
+        let landing = Landing {
+            ring_at: ring.address(0),
+            ring_rkey: landed.rkey(),
+            ..NOWHERE
+        };
+        let (closing, _closings) = mpsc::channel();
+        let mut push = Push::new(longest, closing);
+        let mut slab = push.slab(longest).unwrap();
+        slab.fill(LINES as u8);
+        let reader = Reader::from_bits(0);
+        let lane = Lane::new(pair, landing, TICKET, timeout);
+        push.admit(reader, &lane, &slab).unwrap();
+
+        let posted = push.write(reader, &lane, 0, &slab, 0..longest).unwrap();
+        let completed = completion(&mut push);
+
+        assert_eq!(posted, Posted::Sent);
+        assert_eq!(completed, Completion::Written { reader, writes: 1 });
+        assert!(ring.iter().all(|byte| *byte == LINES as u8));
     }
 }

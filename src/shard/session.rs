@@ -198,11 +198,19 @@ impl<R: Router> SessionCell<R> {
 
     fn replace_for_later_records(&mut self, subscription: R::Subscription, routed_to: u64) {
         let previous = std::mem::replace(&mut self.subscription, Rc::new(subscription));
-        if !self.queue.is_empty() {
+        let already_retired = (self.retired.back()).is_some_and(|older| older.below == routed_to);
+        if self.has_earlier_records(routed_to) && !already_retired {
             self.retired.push_back(Retired {
                 below: routed_to,
                 subscription: previous,
             });
+        }
+    }
+
+    fn has_earlier_records(&self, routed_to: u64) -> bool {
+        match self.mode {
+            Mode::Replay { cursor } => cursor.position() < routed_to,
+            Mode::Live | Mode::Gone(_) => !self.queue.is_empty(),
         }
     }
 
@@ -430,10 +438,12 @@ impl<R: Router> Puller<'_, R> {
         let step = match state.port.read_below(&mut cursor, state.cursor) {
             Read::Record(record) => match record.kind() {
                 KindRef::Event(event) => {
-                    let mask = R::select(&cell.subscription, event);
+                    let horizon = record.horizon();
+                    let subscription = cell.subscription_for(record.seq());
+                    let mask = R::select(subscription, event);
                     if mask != 0 {
-                        sink.record(&cell.subscription, event, mask);
-                        cell.delivered_horizon = Some(record.horizon());
+                        sink.record(subscription, event, mask);
+                        cell.delivered_horizon = Some(horizon);
                     }
                     Step::Progress
                 }

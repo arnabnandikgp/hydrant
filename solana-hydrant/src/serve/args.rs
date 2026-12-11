@@ -95,6 +95,9 @@ struct GrpcOptions {
     /// largest request in KiB
     #[arg(long, value_name = "n")]
     max_request_kib: Option<usize>,
+    /// most bytes of one cuckoo filter
+    #[arg(long, value_name = "n")]
+    max_cuckoo_bytes: Option<usize>,
     /// most account keys in one request
     #[arg(long, value_name = "n")]
     max_account_keys: Option<usize>,
@@ -134,12 +137,13 @@ struct GrpcOptions {
 }
 
 impl GrpcOptions {
-    fn given(&self) -> [(&'static str, bool); 16] {
+    fn given(&self) -> [(&'static str, bool); 17] {
         [
             ("--pin-shards", self.pin_shards.is_some()),
             ("--max-filters", self.max_filters.is_some()),
             ("--max-data-slices", self.max_data_slices.is_some()),
             ("--max-request-kib", self.max_request_kib.is_some()),
+            ("--max-cuckoo-bytes", self.max_cuckoo_bytes.is_some()),
             ("--max-account-keys", self.max_account_keys.is_some()),
             ("--max-owner-keys", self.max_owner_keys.is_some()),
             ("--match-all", self.match_all.is_some()),
@@ -167,8 +171,9 @@ impl GrpcOptions {
         set(&mut limits.data_slices, self.max_data_slices);
         set(
             &mut limits.message_bytes,
-            self.max_request_kib.map(|kib| kib << KIB_BITS),
+            (self.max_request_kib).map(|kib| kib.saturating_mul(1 << KIB_BITS)),
         );
+        set(&mut limits.cuckoo_bytes, self.max_cuckoo_bytes);
         set(&mut limits.account_keys, self.max_account_keys);
         set(&mut limits.owner_keys, self.max_owner_keys);
         set(&mut limits.match_all, self.match_all);
@@ -387,6 +392,30 @@ mod tests {
     }
 
     #[test]
+    fn the_request_limits_default_to_finite_sizes_and_a_request_size_past_the_address_space_saturates()
+     {
+        let default = parsed(&["--events-dir", "e"]);
+        let huge = usize::MAX.to_string();
+        let sized = parsed(&[
+            "--events-dir",
+            "e",
+            "--max-filters",
+            "1000",
+            "--max-cuckoo-bytes",
+            "4096",
+            "--max-request-kib",
+            &huge,
+        ]);
+
+        assert_eq!(default.config.limits.filters, 128);
+        assert_eq!(default.config.limits.cuckoo_bytes, 1 << 20);
+        assert_eq!(default.config.limits.message_bytes, 4 << 20);
+        assert_eq!(sized.config.limits.filters, 1_000);
+        assert_eq!(sized.config.limits.cuckoo_bytes, 4_096);
+        assert_eq!(sized.config.limits.message_bytes, usize::MAX);
+    }
+
+    #[test]
     fn the_shards_follow_the_pinned_cpus_and_never_fall_below_one() {
         let pinned = parsed(&["--events-dir", "e", "--pin-shards", "4,5,6"]);
 
@@ -569,6 +598,7 @@ mod tests {
             ("--max-filters", "1"),
             ("--max-data-slices", "1"),
             ("--max-request-kib", "1"),
+            ("--max-cuckoo-bytes", "1"),
             ("--match-all", "allow"),
             ("--max-account-keys", "1"),
             ("--max-owner-keys", "1"),

@@ -52,7 +52,7 @@ About 940 updates a second, 2.2 KB on average, none above 16 KiB, in bursts of a
 
 - In every row with more than two clients, every client attached and received the stream: none refused, none silent, no gaps, no reader lapped.
 - The RDMA exporter pins 66 MB with 2 readers and 75 MB with 1,000 on this load, and 131 MB on the mainnet-shaped load.
-- A gRPC client that connects after the others is slower than one that connects first: the second measuring client's p50 was 38 µs at 16 clients, 324 µs at 256 and 1,894 µs at 1,000.
+- A gRPC client that connects after the others is slower than one that connects first: the second measuring client's p50 was 38 µs at 16 clients, 324 µs at 256 and 1,894 µs at 1,000. In these runs the daemon offered every update to its clients in the order they connected. It now starts each update one client later, so no client is always first or last. The tables have not been measured again since.
 
 ## What causes each figure
 
@@ -84,5 +84,5 @@ An older validator build read 314 to 340 ns for hydrant gRPC, alternating with t
 
 ## Limits found while measuring
 
-- One process can hold at most 49 shared-ring readers: each maps the whole journal file, 2.58 TiB of address space on this machine, and a process has 128 TiB. The 1,000-reader rows used 23 processes.
+- In these runs one process could hold at most 49 shared-ring readers: each mapped the whole journal file, 2.58 TiB of address space on this machine, and a process has 128 TiB. The 1,000-reader rows used 23 processes. A reader now maps the journal only up to its large area and reads large updates with `pread`, so the limit no longer applies. How many readers one process holds has not been measured again.
 - A remote RDMA reader does not sleep: it holds one core.

@@ -14,6 +14,8 @@ use {
 };
 
 const CLOCK_RESAMPLE_CELLS: u64 = 64;
+/// The most complete updates held for ordering at once: a ring of 64 lanes of 8,192 cells holds half as many unread, so the bound is reached only when held updates cannot be released.
+const HELD_BOUND: usize = 1 << 20;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Delivery<O> {
@@ -77,6 +79,8 @@ pub struct Lanes<E: Assembled> {
     frontier: Frontier,
     fronts: Vec<Reading>,
     waiting: Option<Waiting>,
+    held: usize,
+    held_bound: usize,
     outbox: VecDeque<Delivery<Sealed<E::Meta>>>,
     sampler: fn() -> SweepClock,
     clock: SweepClock,
@@ -101,6 +105,8 @@ impl<E: Assembled> Lanes<E> {
             frontier: Frontier::new(lanes),
             fronts: Vec::new(),
             waiting: None,
+            held: 0,
+            held_bound: HELD_BOUND,
             outbox: VecDeque::new(),
             sampler,
             clock: sampler(),
@@ -144,6 +150,9 @@ impl<E: Assembled> Lanes<E> {
             }
         }
         self.release();
+        if self.held > self.held_bound {
+            self.shed(writer);
+        }
     }
 
     pub(super) fn settle(&mut self, ring: &impl Drained) {
@@ -288,6 +297,7 @@ impl<E: Assembled> Lanes<E> {
             loss,
             reading,
         });
+        self.held += 1;
         self.fronts.extend(first.then_some(reading));
     }
 
@@ -310,37 +320,91 @@ impl<E: Assembled> Lanes<E> {
 
     fn release(&mut self) {
         while let Some(lane) = self.releasable() {
-            let state = &mut self.lanes[lane];
-            let Some(Held { output, loss, .. }) = state.held.pop_front() else {
-                return;
-            };
-            let next = state.held.front().map(|held| held.reading);
-            self.fronts.retain(|front| front.lane() != lane);
-            self.fronts.extend(next);
-            self.outbox.extend(loss.map(Delivery::from));
-            self.outbox.push_back(Delivery::Update { lane, output });
+            self.hand_out(lane);
         }
+    }
+
+    fn hand_out(&mut self, lane: usize) {
+        let state = &mut self.lanes[lane];
+        let Some(Held { output, loss, .. }) = state.held.pop_front() else {
+            return;
+        };
+        let next = state.held.front().map(|held| held.reading);
+        self.held -= 1;
+        self.fronts.retain(|front| front.lane() != lane);
+        self.fronts.extend(next);
+        self.outbox.extend(loss.map(Delivery::from));
+        self.outbox.push_back(Delivery::Update { lane, output });
+    }
+
+    // at the bound the oldest held update leaves whatever withholds it: an update still assembling that precedes it is torn, so the loss is reported and the order kept
+    fn shed(&mut self, writer: &mut Writer<E::Meta>) {
+        let Some(oldest) = self.fronts.iter().copied().min() else {
+            return;
+        };
+        let oldest = self.inverted_before(oldest).unwrap_or(oldest);
+        let Some(header) = self.lanes[oldest.lane()]
+            .held
+            .front()
+            .map(|held| held.header)
+        else {
+            return;
+        };
+        for lane in 0..self.lanes.len() {
+            let assembly = &mut self.lanes[lane].assembly;
+            let precedes = |earlier: &E::Header| E::precedes(earlier, &header);
+            if assembly.in_flight().is_some_and(precedes) {
+                assembly.shed(writer);
+                self.report_tear(lane);
+            }
+        }
+        self.waiting = None;
+        self.hand_out(oldest.lane());
+        self.release();
     }
 
     fn releasable(&mut self) -> Option<usize> {
         let resumed = self.waiting.take();
         let mut candidate = self.fronts.iter().copied().min()?;
         loop {
-            let from = resumed
-                .filter(|waiting| waiting.reading == candidate)
-                .map_or(0, |waiting| waiting.lane);
-            if let Some(lane) = self.frontier.blocker(candidate, from) {
-                self.waiting = Some(Waiting {
-                    reading: candidate,
-                    lane,
-                });
+            if self.is_blocked(candidate, resumed) {
                 return None;
             }
             if !self.has_predecessor(candidate) {
-                return Some(candidate.lane());
+                return self.oldest_before(candidate, resumed);
             }
             candidate = self.tied_after(candidate)?;
         }
+    }
+
+    fn is_blocked(&mut self, candidate: Reading, resumed: Option<Waiting>) -> bool {
+        let from = resumed
+            .filter(|waiting| waiting.reading == candidate)
+            .map_or(0, |waiting| waiting.lane);
+        let blocker = self.frontier.blocker(candidate, from);
+        self.waiting = blocker.map(|lane| Waiting {
+            reading: candidate,
+            lane,
+        });
+        blocker.is_some()
+    }
+
+    // a head of another lane that precedes the candidate under a later stamp goes first, once the frontier clears it too; if that head is itself withheld by an update that is not a head, the candidate goes in stamp order, so nothing waits on an update that cannot be reached
+    fn oldest_before(&mut self, candidate: Reading, resumed: Option<Waiting>) -> Option<usize> {
+        let mut oldest = candidate;
+        for _ in 0..self.fronts.len() {
+            let Some(older) = self.inverted_before(oldest) else {
+                return Some(oldest.lane());
+            };
+            if self.is_blocked(older, resumed) {
+                return None;
+            }
+            if self.has_predecessor(older) {
+                break;
+            }
+            oldest = older;
+        }
+        Some(candidate.lane())
     }
 
     fn tied_after(&self, passed: Reading) -> Option<Reading> {
@@ -348,6 +412,22 @@ impl<E: Assembled> Lanes<E> {
             .iter()
             .copied()
             .filter(|front| front.is_tied_with(&passed) && *front > passed)
+            .min()
+    }
+
+    fn inverted_before(&self, later: Reading) -> Option<Reading> {
+        if self.fronts.len() < 2 {
+            return None;
+        }
+        let first = self.lanes[later.lane()].held.front()?;
+        self.fronts
+            .iter()
+            .copied()
+            .filter(|front| front.lane() != later.lane() && !front.is_tied_with(&later))
+            .filter(|front| {
+                let head = self.lanes[front.lane()].held.front();
+                head.is_some_and(|earlier| E::precedes(&earlier.header, &first.header))
+            })
             .min()
     }
 

@@ -116,7 +116,13 @@ impl<M: Plain, S: Source<M>, W: Wire> Fanout<M, S, W> {
 
     /// True while a reader that left may still have the wire reading the staging.
     pub fn has_fences(&self) -> bool {
-        self.readers.iter().any(|slot| slot.fence.is_some())
+        self.fences() > 0
+    }
+
+    /// How many readers that left the wire has not released yet.
+    pub fn fences(&self) -> usize {
+        let fenced = self.readers.iter().filter(|slot| slot.fence.is_some());
+        fenced.count()
     }
 
     /// True once no reader is served and the wire released every one that left: only then may the fan-out be dropped while a peer handed to `Wire::close` is alive.

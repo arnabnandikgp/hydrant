@@ -39,8 +39,14 @@ const TICK: Duration = Duration::from_millis(20);
 const PAUSE_AFTER_FAILED_ACCEPT: Duration = Duration::from_millis(100);
 const PROBED_BYTE: usize = 1;
 const NO_EVENTS: i16 = 0;
-const MOST_GREETINGS: usize = 256;
-const MOST_SLOT_READERS: usize = 32;
+pub(super) const MOST_GREETINGS: usize = 256;
+pub(super) const MOST_SLOT_READERS: usize = 32;
+
+#[derive(Clone, Copy)]
+pub(super) struct Limits {
+    pub(super) greetings: usize,
+    pub(super) slot_readers: usize,
+}
 
 pub(super) enum Begin<M: Plain> {
     Head(Option<Follower<M>>),
@@ -72,17 +78,23 @@ pub(super) struct Seat {
     _held: Arc<()>,
 }
 
-struct Seats(Arc<()>);
+struct Seats {
+    held: Arc<()>,
+    most: usize,
+}
 
 impl Seats {
-    fn new() -> Self {
-        Self(Arc::new(()))
+    fn new(most: usize) -> Self {
+        Self {
+            held: Arc::new(()),
+            most,
+        }
     }
 
     fn take(&self) -> Option<Seat> {
-        let taken = Arc::strong_count(&self.0) - 1;
-        (taken < MOST_SLOT_READERS).then(|| Seat {
-            _held: Arc::clone(&self.0),
+        let taken = Arc::strong_count(&self.held) - 1;
+        (taken < self.most).then(|| Seat {
+            _held: Arc::clone(&self.held),
         })
     }
 }
@@ -104,6 +116,7 @@ pub(super) struct Inside<M: Plain> {
     pub(super) arrivals: Sender<Arrival<M>>,
     pub(super) gone: Receiver<Ticket>,
     pub(super) shared: Sharing,
+    pub(super) ended: Stop,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -116,6 +129,8 @@ pub(super) struct Door<M: Plain> {
     listener: TcpListener,
     admission: Admission<M>,
     stop: Stop,
+    ended: Stop,
+    most_greetings: usize,
     arrivals: Sender<Arrival<M>>,
     gone: Receiver<Ticket>,
     greetings: Vec<Greeting<M>>,
@@ -130,12 +145,14 @@ impl<M: Plain> Door<M> {
         key: Key,
         secret: Option<Secret>,
         stop: Stop,
+        limits: Limits,
         inside: Inside<M>,
     ) -> Self {
         let Inside {
             arrivals,
             gone,
             shared,
+            ended,
         } = inside;
         Self {
             listener,
@@ -145,10 +162,12 @@ impl<M: Plain> Door<M> {
                 secret,
                 devices: Vec::new(),
                 shared,
-                seats: Seats::new(),
+                seats: Seats::new(limits.slot_readers),
                 meta: PhantomData,
             },
             stop,
+            ended,
+            most_greetings: limits.greetings,
             arrivals,
             gone,
             greetings: Vec::new(),
@@ -158,7 +177,7 @@ impl<M: Plain> Door<M> {
     }
 
     pub(super) fn run(mut self) -> io::Result<()> {
-        while self.hear_gone() == Serving::Running {
+        while self.hear_gone() == Serving::Running && !self.ended.stopped() {
             let listening = self.listening();
             let mut watched = self.watch_list(listening);
             wait(&mut watched, self.timeout())?;
@@ -198,7 +217,7 @@ impl<M: Plain> Door<M> {
     }
 
     fn listening(&self) -> usize {
-        usize::from(!self.stop.stopped() && self.greetings.len() < MOST_GREETINGS)
+        usize::from(!self.stop.stopped() && self.greetings.len() < self.most_greetings)
     }
 
     fn watch_list(&self, listening: usize) -> Vec<libc::pollfd> {
@@ -301,7 +320,7 @@ impl<M: Plain> Door<M> {
     }
 
     fn accept(&mut self) {
-        while self.greetings.len() < MOST_GREETINGS {
+        while self.greetings.len() < self.most_greetings {
             match self.listener.accept() {
                 Ok((stream, addr)) => match Greeting::new(stream, addr) {
                     Ok(greeting) => self.greetings.push(greeting),
@@ -649,7 +668,7 @@ impl<M: Plain> Admission<M> {
     fn admit(&mut self, hello: &Hello, stream: &TcpStream) -> Result<Admitted<M>, Refusal> {
         let seat = match hello.start {
             Start::Head => None,
-            Start::Slot(_) => Some(self.seats.take().ok_or(Refusal::Failed)?),
+            Start::Slot(_) => Some(self.seats.take().ok_or(Refusal::Busy)?),
         };
         let mut follower = Follower::<M>::attach(&self.share, hello.schema)?;
         if let Start::Slot(slot) = hello.start {
@@ -790,10 +809,14 @@ fn report(addr: SocketAddr, why: impl Display) {
 mod tests {
     use {
         super::{
-            super::proof::{self, TAG},
+            super::{
+                proof::{self, TAG},
+                test_address,
+            },
             *,
         },
-        std::{net::Ipv6Addr, process, sync::mpsc},
+        hydrant::journal::{Incomplete, JournalConfig, Opened, SweepStats, open},
+        std::{fs, net::Ipv6Addr, process, sync::mpsc},
     };
 
     const SECRET_BYTE: u8 = 0x5a;
@@ -801,6 +824,9 @@ mod tests {
     const MTU: u32 = 3;
     const SCHEMA: u64 = 42;
     const LOOPBACK: &str = "127.0.0.1:0";
+    const LARGEST_UPDATE: usize = 64 << 10;
+    const HELD_SLOT: u64 = 3;
+    const UNHELD_SLOT: u64 = 0;
 
     struct Peer {
         stream: TcpStream,
@@ -852,7 +878,7 @@ mod tests {
             secret: Some(secret(SECRET_BYTE)),
             devices: Vec::new(),
             shared: Sharing::new(),
-            seats: Seats::new(),
+            seats: Seats::new(MOST_SLOT_READERS),
             meta: PhantomData,
         }
     }
@@ -926,6 +952,11 @@ mod tests {
             arrivals,
             gone,
             shared: Sharing::new(),
+            ended: Stop::default(),
+        };
+        let limits = Limits {
+            greetings: MOST_GREETINGS,
+            slot_readers: MOST_SLOT_READERS,
         };
         let share = guarded().share;
         let door = Door::new(
@@ -934,6 +965,7 @@ mod tests {
             Key::random(),
             None,
             Stop::default(),
+            limits,
             inside,
         );
         (door, addr)
@@ -973,7 +1005,7 @@ mod tests {
 
     #[test]
     fn no_more_than_the_most_readers_hold_a_seat_and_one_given_back_is_taken_again() {
-        let seats = Seats::new();
+        let seats = Seats::new(MOST_SLOT_READERS);
         let mut held: Vec<_> = (0..MOST_SLOT_READERS).map(|_| seats.take()).collect();
 
         let refused = seats.take().is_none();
@@ -982,6 +1014,54 @@ mod tests {
 
         assert!(held.iter().all(Option::is_some));
         assert!(refused && retaken);
+    }
+
+    #[test]
+    #[ignore = "needs an RDMA device"]
+    fn a_seat_is_given_back_by_a_handshake_that_dies_and_by_an_admission_that_fails() {
+        let dir = std::env::temp_dir().join(format!("rdma-hydrant-seats-{}", process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let config = JournalConfig::sized_for(LARGEST_UPDATE, 1);
+        let Opened { mut writer, .. } =
+            open::<u64>(config.shared_at(&dir, SCHEMA).unwrap()).unwrap();
+        for slot in 1..=HELD_SLOT {
+            writer.put(&slot.to_le_bytes(), slot, slot);
+            writer.end_sweep(SweepStats::default());
+        }
+        let listener = TcpListener::bind((test_address(), 0)).unwrap();
+        let _caller = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (stream, _) = listener.accept().unwrap();
+        let from = |slot| Hello {
+            schema: SCHEMA,
+            endpoint: Endpoint {
+                qpn: 1,
+                psn: 2,
+                gid: Port::carrying(test_address()).unwrap().gid,
+                mtu: MTU,
+            },
+            start: Start::Slot(slot),
+            nonce: None,
+        };
+        let mut admission = Admission::<u64> {
+            share: dir.clone(),
+            seats: Seats::new(1),
+            ..guarded()
+        };
+
+        let unheld = admission.admit(&from(UNHELD_SLOT), &stream).err();
+        let seated = admission.admit(&from(HELD_SLOT), &stream);
+        let past = admission.admit(&from(HELD_SLOT), &stream).err();
+        let was_seated = seated.is_ok();
+        drop(seated);
+        let again = admission.admit(&from(HELD_SLOT), &stream).is_ok();
+
+        assert!(matches!(
+            unheld,
+            Some(Refusal::Incomplete(Incomplete { .. }))
+        ));
+        assert!(was_seated && again);
+        assert_eq!(past, Some(Refusal::Busy));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
