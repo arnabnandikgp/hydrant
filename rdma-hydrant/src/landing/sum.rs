@@ -5,7 +5,7 @@ use {
         Key,
         frame::{LINE, WORD},
     },
-    std::array,
+    std::{array, hint::black_box},
 };
 
 pub(super) const WORDS: usize = LINE / WORD;
@@ -73,6 +73,18 @@ impl Sum {
             self.lanes[lane] = folded(pair[0] ^ self.masks[lane], pair[1] ^ self.lanes[lane]);
         }
         self.lines += 1;
+    }
+
+    /// Sums whole lines held in plain memory, in order, as `line` does one at a time.
+    ///
+    /// Each lane is handed back through `black_box`. Without it the compiler sees four sums stored side by side and keeps them in vector registers through the loop, so every multiply waits for its lane to cross to a general register and back: the loop then takes four times as long for the same sum.
+    pub(super) fn lines(&mut self, lines: &[[u8; LINE]]) {
+        let mut sum = *self;
+        lines.iter().for_each(|line| sum.line(words(line)));
+        *self = Self {
+            lanes: sum.lanes.map(black_box),
+            ..sum
+        };
     }
 
     /// Closes the sum over the frame's last line, whose word for the sum itself counts as zero.
@@ -147,6 +159,27 @@ mod tests {
             let (last, earlier) = all.split_last().unwrap();
             let mut sum = seed.sum();
             earlier.iter().for_each(|line| sum.line(words(line)));
+
+            assert_eq!(sum.close(words(last)), seed.sum_of(&frame), "{lines}");
+        }
+    }
+
+    #[test]
+    fn lines_fed_in_runs_of_any_length_sum_to_what_they_sum_to_whole() {
+        let seed = seed(KEY);
+        let drawn = (1..=DRAWN_LENGTHS).map(|draw| 1 + mixed(draw) as usize % LONGEST_DRAWN);
+        for lines in LINES.into_iter().chain(drawn) {
+            let frame = frame(lines);
+            let (all, _) = frame.as_chunks::<LINE>();
+            let (last, mut earlier) = all.split_last().unwrap();
+            let mut sum = seed.sum();
+            let mut draw = lines as u64;
+            while !earlier.is_empty() {
+                draw = mixed(draw);
+                let (run, rest) = earlier.split_at(draw as usize % (earlier.len() + 1));
+                sum.lines(run);
+                earlier = rest;
+            }
 
             assert_eq!(sum.close(words(last)), seed.sum_of(&frame), "{lines}");
         }
