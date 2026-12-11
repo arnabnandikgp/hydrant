@@ -409,15 +409,41 @@ impl Drop for Block {
 }
 
 pub(super) struct QueuePair {
-    qp: NonNull<IbvQp>,
+    handle: Handle,
     psn: u32,
     mtu: u32,
-    entries: u32,
-    block: Arc<Block>,
+    room: Room,
 }
 
+struct Handle(NonNull<IbvQp>);
+
 // SAFETY: a queue pair is a handle libibverbs lets any thread use; its owner posts and polls from one thread at a time
-unsafe impl Send for QueuePair {}
+unsafe impl Send for Handle {}
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        // SAFETY: the queue pair is destroyed once, by its owner; that stops the NIC from touching the memory its requests named
+        unsafe { ffi::ibv_destroy_qp(self.0.as_ptr()) };
+    }
+}
+
+/// The entries a queue pair took in its block, given back when dropped.
+pub(super) struct Room {
+    block: Arc<Block>,
+    entries: u32,
+}
+
+impl Room {
+    pub(super) fn block(&self) -> &Arc<Block> {
+        &self.block
+    }
+}
+
+impl Drop for Room {
+    fn drop(&mut self) {
+        self.block.give(self.entries);
+    }
+}
 
 impl QueuePair {
     pub(super) fn create(block: &Arc<Block>, mtu: u32) -> io::Result<Option<Self>> {
@@ -439,45 +465,52 @@ impl QueuePair {
         };
         // SAFETY: the protection domain and the completion queue are alive, and the attributes are fully initialised
         let qp = unsafe { ffi::ibv_create_qp(block.domain.pd.as_ptr(), &mut attributes) };
-        let qp = NonNull::new(qp).ok_or_else(io::Error::last_os_error)?;
+        let handle = Handle(NonNull::new(qp).ok_or_else(io::Error::last_os_error)?);
         let cap = &attributes.cap;
         let entries = cap.max_send_wr + cap.max_recv_wr;
         if cap.max_inline_data < INLINE_BYTES {
-            Self::destroy(qp);
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "the NIC cannot send a line inline",
             ));
         }
         if !block.take(entries) {
-            Self::destroy(qp);
             return Ok(None);
         }
         Ok(Some(Self {
-            qp,
+            handle,
             psn: Self::starting_psn(),
             mtu,
-            entries,
-            block: Arc::clone(block),
+            room: Room {
+                block: Arc::clone(block),
+                entries,
+            },
         }))
     }
 
     pub(super) fn device(&self) -> usize {
-        self.block.device
+        self.room.block.device
     }
 
     pub(super) fn block(&self) -> &Arc<Block> {
-        &self.block
+        &self.room.block
     }
 
     pub(super) fn entries(&self) -> u32 {
-        self.entries
+        self.room.entries
+    }
+
+    /// Destroys the queue pair and hands back its room in the block, which may still hold completions of what the pair posted until a poll finds the block empty.
+    pub(super) fn retire(self) -> Room {
+        let Self { handle, room, .. } = self;
+        drop(handle);
+        room
     }
 
     pub(super) fn endpoint(&self, port: &Port) -> Endpoint {
         Endpoint {
             // SAFETY: the queue pair is alive for the life of `self`
-            qpn: unsafe { self.qp.as_ref() }.qp_num,
+            qpn: unsafe { self.handle.0.as_ref() }.qp_num,
             psn: self.psn,
             gid: port.gid,
             mtu: self.mtu,
@@ -606,21 +639,16 @@ impl QueuePair {
         random_word() as u32 & PSN_MASK
     }
 
-    fn destroy(qp: NonNull<IbvQp>) {
-        // SAFETY: the queue pair is destroyed once, by its creator or its owner; that stops the NIC from touching the memory its requests named
-        unsafe { ffi::ibv_destroy_qp(qp.as_ptr()) };
-    }
-
     fn modify(&self, mut attributes: ffi::IbvQpAttr, mask: c_int) -> io::Result<()> {
         // SAFETY: the queue pair is alive and the attributes are fully initialised
-        match unsafe { ffi::ibv_modify_qp(self.qp.as_ptr(), &mut attributes, mask) } {
+        match unsafe { ffi::ibv_modify_qp(self.handle.0.as_ptr(), &mut attributes, mask) } {
             0 => Ok(()),
             error => Err(io::Error::from_raw_os_error(error)),
         }
     }
 
     fn post_one(&self, request: &mut ffi::IbvSendWr) -> io::Result<Posted> {
-        let qp = self.qp.as_ptr();
+        let qp = self.handle.0.as_ptr();
         // SAFETY: the queue pair is alive, and its context's operations table is filled in by the provider
         let post = unsafe { (*(*qp).context).ops.post_send }
             .ok_or_else(|| io::Error::from(io::ErrorKind::Unsupported))?;
@@ -631,13 +659,6 @@ impl QueuePair {
             libc::ENOMEM => Ok(Posted::Full),
             error => Err(io::Error::from_raw_os_error(error)),
         }
-    }
-}
-
-impl Drop for QueuePair {
-    fn drop(&mut self) {
-        Self::destroy(self.qp);
-        self.block.give(self.entries);
     }
 }
 

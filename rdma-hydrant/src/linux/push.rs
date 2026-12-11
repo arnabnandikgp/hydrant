@@ -4,7 +4,7 @@ use {
         ffi::{IbvWc, WC_SUCCESS},
         handshake::Landing,
         reaper::{Closing, Reapable, Released},
-        verbs::{Access, AckTimeout, Block, Mapped, Op, QueuePair, Region, Transfer},
+        verbs::{Access, AckTimeout, Block, Mapped, Op, QueuePair, Region, Room, Transfer},
     },
     crate::landing::{Completion, LINE, Posted, READER_BITS, Reader, Wire},
     std::{
@@ -77,7 +77,7 @@ impl Lane {
 }
 
 impl Reapable for Lane {
-    type Freed = ();
+    type Freed = Room;
 
     fn fail(&self) -> io::Result<()> {
         self.pair.fail()
@@ -87,8 +87,8 @@ impl Reapable for Lane {
         self.ticket
     }
 
-    fn destroy(self) {
-        drop(self.pair);
+    fn destroy(self) -> Room {
+        self.pair.retire()
     }
 }
 
@@ -102,13 +102,14 @@ pub(super) struct Push {
     keys: Vec<Option<Keys>>,
     blocks: Vec<Arc<Block>>,
     outstanding: Vec<u32>,
+    withheld: Vec<Vec<Room>>,
     debts: Vec<Debt>,
     words: Vec<Mapped>,
     reaped: Reaped,
     rotation: usize,
     closing: Sender<Closing>,
-    release: Sender<Released<()>>,
-    released: Receiver<Released<()>>,
+    release: Sender<Released<Room>>,
+    released: Receiver<Released<Room>>,
 }
 
 impl Push {
@@ -119,6 +120,7 @@ impl Push {
             keys: Vec::new(),
             blocks: Vec::new(),
             outstanding: Vec::new(),
+            withheld: Vec::new(),
             debts: Vec::new(),
             words: Vec::new(),
             reaped: Reaped::default(),
@@ -179,6 +181,7 @@ impl Push {
             None => {
                 self.blocks.push(Arc::clone(block));
                 self.outstanding.push(0);
+                self.withheld.push(Vec::new());
                 self.blocks.len() - 1
             }
         }
@@ -214,14 +217,14 @@ impl Push {
         }
     }
 
-    fn forgive(&mut self, reader: Reader) {
-        let Some(debt) = self.debts.get_mut(reader.slot()) else {
-            return;
-        };
-        if debt.reader == Some(reader) {
+    fn forgive(&mut self, reader: Reader, room: Room) {
+        let owed = self.debts.get_mut(reader.slot());
+        if let Some(debt) = owed.filter(|debt| debt.reader == Some(reader)) {
             self.outstanding[debt.block] -= debt.posts;
             *debt = Debt::default();
         }
+        let block = self.enlist(room.block());
+        self.withheld[block].push(room);
     }
 
     fn word_at(&self, slot: usize) -> (usize, usize) {
@@ -240,7 +243,14 @@ impl Push {
         for _ in 0..self.blocks.len() {
             let at = self.rotation % self.blocks.len();
             self.rotation = self.rotation.wrapping_add(1);
-            if self.outstanding[at] > 0 && self.reaped.fill_from(&self.blocks[at])? {
+            if self.outstanding[at] == 0 && self.withheld[at].is_empty() {
+                continue;
+            }
+            let reaped = self.reaped.fill_from(&self.blocks[at])?;
+            if reaped < REAPED_AT_ONCE {
+                self.withheld[at].clear();
+            }
+            if reaped > 0 {
                 return Ok(true);
             }
         }
@@ -334,8 +344,8 @@ impl Wire for Push {
     }
 
     fn poll(&mut self) -> io::Result<Option<Completion>> {
-        if let Ok(Released { reader, freed: () }) = self.released.try_recv() {
-            self.forgive(reader);
+        if let Ok(Released { reader, freed }) = self.released.try_recv() {
+            self.forgive(reader, freed);
             return Ok(Some(Completion::Released { reader }));
         }
         loop {
@@ -377,15 +387,81 @@ struct Reaped {
 }
 
 impl Reaped {
-    fn fill_from(&mut self, block: &Block) -> io::Result<bool> {
+    fn fill_from(&mut self, block: &Block) -> io::Result<usize> {
         self.len = block.poll(&mut self.entries)?;
         self.next = 0;
-        Ok(self.len > 0)
+        Ok(self.len)
     }
 
     fn next(&mut self) -> Option<IbvWc> {
         let entry = self.entries[..self.len].get(self.next).copied();
         self.next += 1;
         entry
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use {
+        super::{
+            super::{
+                port::Port,
+                verbs::{Admits, Domain},
+            },
+            *,
+        },
+        std::net::{IpAddr, Ipv4Addr},
+    };
+
+    const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    const ONLY_DEVICE: usize = 0;
+    const CAPACITY: usize = 1 << 20;
+    const TICKET: Ticket = 7;
+    const LINES: usize = 4;
+    const NOWHERE: Landing = Landing {
+        control_at: 0,
+        control_rkey: 0,
+        ring_at: 0,
+        ring_rkey: 0,
+    };
+
+    #[test]
+    #[ignore = "needs an RDMA device"]
+    fn the_room_of_a_closed_reader_is_withheld_until_its_block_is_polled_empty() {
+        let port = Port::carrying(LOOPBACK).unwrap();
+        let domain = Domain::open(&port.device).unwrap();
+        let block = Block::open(&domain, ONLY_DEVICE).unwrap();
+        let whole = block.room();
+        let pair = QueuePair::create(&block, domain.mtu(port.number).unwrap())
+            .unwrap()
+            .unwrap();
+        let taken = pair.entries();
+        let timeout = AckTimeout::after(Duration::ZERO);
+        let itself = pair.endpoint(&port);
+        pair.connect(&port, &itself, Admits::Nothing, timeout)
+            .unwrap();
+        let (closing, closings) = mpsc::channel();
+        let mut push = Push::new(CAPACITY, closing);
+        let slab = push.slab(CAPACITY).unwrap();
+        let reader = Reader::from_bits(0);
+        let lane = Lane::new(pair, NOWHERE, TICKET, timeout);
+        push.admit(reader, &lane, &slab).unwrap();
+        for _ in 0..LINES {
+            let posted = push.line(reader, &lane, 0, [0; LINE]).unwrap();
+            assert_eq!(posted, Posted::Sent);
+        }
+
+        push.close(reader, lane);
+        drop(closings.recv().unwrap());
+
+        let mut released = false;
+        while let Some(completion) = push.poll().unwrap() {
+            if completion == (Completion::Released { reader }) {
+                assert_eq!(block.room(), whole - taken);
+                released = true;
+            }
+        }
+        assert!(released);
+        assert_eq!(block.room(), whole);
     }
 }
