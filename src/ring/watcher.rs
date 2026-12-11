@@ -84,6 +84,11 @@ impl StreamWatcher {
         }
     }
 
+    /// Reads the stream directory now, and leaves what the watcher last observed as it was.
+    pub(super) fn publishes(&self, queue: &OsStr) -> bool {
+        scan(&self.stream_directory).is_some_and(|published| published.name == queue)
+    }
+
     pub fn observe(&mut self, now: Instant) -> Watch {
         if now >= self.next_rescan {
             self.rescan(now);

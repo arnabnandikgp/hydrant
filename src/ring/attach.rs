@@ -111,6 +111,7 @@ impl Attacher {
         if watcher.watch().state == SourceState::Absent {
             return Err(ConnectError::NotPublished);
         }
+        let dirs = dirs.resolved();
         let lock = ReaderLock::acquire(dirs.state(), stream)?;
         Ok(Self {
             events_dir: dirs.events().to_path_buf(),
@@ -141,7 +142,17 @@ impl Attacher {
                 .queue_name()
                 .ok_or(ConnectError::NotPublished)?
                 .to_owned();
-            let (subscriber, joined) = connect::<E>(&self.events_dir, &mut self.lock, &queue)?;
+            let published = Published {
+                events_dir: &self.events_dir,
+                watcher: &self.watcher,
+                queue: &queue,
+            };
+            let Some((subscriber, joined)) = connect::<E>(published, &mut self.lock)? else {
+                match attempt == ATTACH_ATTEMPTS {
+                    true => return Err(ConnectError::NotPublished),
+                    false => continue,
+                }
+            };
             #[cfg(test)]
             crash_point::stop_after_connect();
             let after = self.watcher.refresh();
@@ -169,19 +180,43 @@ impl Inheritance {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Published<'a> {
+    events_dir: &'a Path,
+    watcher: &'a StreamWatcher,
+    queue: &'a OsStr,
+}
+
+impl Published<'_> {
+    /// `None` means the stream directory no longer holds the queue: the stream was re-created, and what was opened may be its successor.
+    /// A stream directory is never changed after it is made and a queue identifier is drawn at random, so a directory that held the queue before the open and holds it after is the one that was opened.
+    fn open<E: Assembled>(self) -> Result<Option<AvailableStream>, ConnectError> {
+        let stream = published::<E>(self.events_dir)?;
+        Ok(self.watcher.publishes(self.queue).then_some(stream))
+    }
+}
+
+type Connected<E> = Option<(Subscriber<Typed<E>>, Joined)>;
+
 fn connect<E: Assembled>(
-    events_dir: &Path,
+    published: Published<'_>,
     lock: &mut ReaderLock,
-    queue: &OsStr,
-) -> Result<(Subscriber<Typed<E>>, Joined), ConnectError> {
+) -> Result<Connected<E>, ConnectError> {
     const { assert!(SUBSCRIBER_SLOTS == 1 && ONLY_SUBSCRIBER_SLOT < SUBSCRIBER_SLOTS) };
-    let inheritance = lock.begin_attach(queue).map_err(ConnectError::Lock)?;
-    match join::<E>(published::<E>(events_dir)?) {
+    let inheritance = lock
+        .begin_attach(published.queue)
+        .map_err(ConnectError::Lock)?;
+    let Some(stream) = published.open::<E>()? else {
+        return Ok(None);
+    };
+    match join::<E>(stream) {
         Err(ConnectError::SubscriberSlotsExhausted) if inheritance.holds_the_only_slot() => {
-            let subscriber = recover::<E>(published::<E>(events_dir)?)?;
-            Ok((subscriber, inheritance.recovered()))
+            let Some(stream) = published.open::<E>()? else {
+                return Ok(None);
+            };
+            Ok(Some((recover::<E>(stream)?, inheritance.recovered())))
         }
-        joined => joined.map(|subscriber| (subscriber, Joined::Fresh)),
+        joined => joined.map(|subscriber| Some((subscriber, Joined::Fresh))),
     }
 }
 
@@ -193,7 +228,7 @@ pub(super) fn published<E: Assembled>(events_dir: &Path) -> Result<AvailableStre
 }
 
 fn recover<E: Assembled>(stream: AvailableStream) -> Result<Subscriber<Typed<E>>, ConnectError> {
-    // SAFETY: the held reader lock proves every earlier reader has exited or forgotten its subscriber without releasing it, and hydrant is the stream's only kind of subscriber, so the only slot, which a join found taken, belongs to no live handle
+    // SAFETY: the stream was opened as the queue the reader lock recorded, checked after the open, so the slot is the one the lock speaks for; the held lock proves every earlier reader has exited or forgotten its subscriber without releasing it, and hydrant is the stream's only kind of subscriber, so the only slot, which a join found taken, belongs to no live handle
     Ok(unsafe { stream.try_recover_typed::<E>(ONLY_SUBSCRIBER_SLOT) }?)
 }
 
@@ -235,6 +270,68 @@ mod tests {
 
     fn unattached(queues: &Queues, state: SourceState, queue: &str) -> bool {
         queues.is_unattached(watch(state), Some(OsStr::new(queue)))
+    }
+
+    #[cfg(target_os = "linux")]
+    mod linux {
+        use {
+            super::*,
+            crate::ring::{
+                Publishable,
+                toy::{ScratchDir, Toy, toy_stream, without_forks},
+            },
+        };
+
+        const REPLACED: &str = "queue-1";
+
+        fn watcher_of(scratch: &ScratchDir) -> (StreamWatcher, OsString) {
+            let watcher = StreamWatcher::new(&scratch.path, Toy::STREAM.as_str());
+            let queue = watcher.queue_name().expect("a published queue").to_owned();
+            (watcher, queue)
+        }
+
+        #[test]
+        fn a_stream_is_opened_only_as_the_queue_its_directory_still_holds() {
+            let scratch = ScratchDir::new("attach-published");
+            let _stream = toy_stream(&scratch.path);
+            let (watcher, queue) = watcher_of(&scratch);
+            let published = Published {
+                events_dir: &scratch.path,
+                watcher: &watcher,
+                queue: &queue,
+            };
+
+            assert!(published.open::<Toy>().unwrap().is_some());
+            let replaced = Published {
+                queue: OsStr::new(REPLACED),
+                ..published
+            };
+            assert!(replaced.open::<Toy>().unwrap().is_none());
+        }
+
+        #[test]
+        fn an_attach_to_a_queue_that_was_replaced_takes_no_slot_of_its_successor() {
+            let scratch = ScratchDir::new("attach-replaced");
+            let _stream = toy_stream(&scratch.path);
+            let (watcher, queue) = watcher_of(&scratch);
+            let dirs = RingDirs::from(&scratch.path);
+            without_forks(|| {
+                let mut lock = ReaderLock::acquire(dirs.state(), Toy::STREAM.as_str()).unwrap();
+                let published = Published {
+                    events_dir: &scratch.path,
+                    watcher: &watcher,
+                    queue: &queue,
+                };
+                let replaced = Published {
+                    queue: OsStr::new(REPLACED),
+                    ..published
+                };
+
+                assert!(connect::<Toy>(replaced, &mut lock).unwrap().is_none());
+                let joined = connect::<Toy>(published, &mut lock).unwrap();
+                assert!(matches!(joined, Some((_, Joined::Fresh))));
+            });
+        }
     }
 
     #[test]
