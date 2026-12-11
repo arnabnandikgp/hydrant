@@ -61,7 +61,7 @@ const NEVER_CONSUMES: usize = 3;
 const QUIET_READERS: [usize; 2] = [1, 1000];
 const DUE_TOGETHER: usize = 2;
 const LONE_BURST: u64 = 2;
-const LONGEST_WRITE: usize = 5 * LINE;
+const LONGEST_WRITE: usize = 7 * LINE;
 const CHOKED_LANE: usize = 0;
 
 fn small() -> Shape {
@@ -153,12 +153,45 @@ fn a_burst_longer_than_one_write_may_carry_goes_out_in_whole_lines_of_at_most_th
     let frames: usize = (0..BURST)
         .map(|meta| frame_bytes(event_body::<u64>(meta as usize * 100)))
         .sum();
+    let ragged = frames % LONGEST_WRITE;
+    assert!(
+        ragged > 0,
+        "the burst ends in a write shorter than the most"
+    );
     let mut lens = vec![LONGEST_WRITE; frames / LONGEST_WRITE];
-    lens.push(frames % LONGEST_WRITE);
+    lens.push(ragged);
     for (lane, got) in got.iter().enumerate() {
         assert_eq!(rig.data_lens(lane), lens);
         assert_eq!(*got, events(0..BURST, |meta| meta as usize * 100));
     }
+}
+
+#[test]
+fn an_event_of_several_chunks_goes_out_in_order_in_whole_lines_of_at_most_one_write() {
+    let mut rig = Rig::new(Shape::offered::<u64>(LARGEST), Landing::Whole, 0);
+    rig.carry_at_most(LONGEST_WRITE + WORD);
+    rig.join();
+    let len = CHUNKS * CHUNK;
+    rig.push(Item::event(1, len));
+
+    let got = rig.settle(&[0]);
+
+    let data: Vec<_> = rig
+        .posts(0)
+        .into_iter()
+        .filter(|post| post.sent == Sent::Data)
+        .collect();
+    let frame = frame_bytes(event_body::<u64>(len));
+    assert!(
+        data.iter()
+            .all(|post| post.len <= LONGEST_WRITE && post.len.is_multiple_of(LINE))
+    );
+    assert!(
+        data.windows(2)
+            .all(|pair| pair[1].at == pair[0].at + pair[0].len as u64)
+    );
+    assert_eq!(data.iter().map(|post| post.len).sum::<usize>(), frame);
+    assert_eq!(got, [vec![Got::event(1, len)]]);
 }
 
 #[test]
