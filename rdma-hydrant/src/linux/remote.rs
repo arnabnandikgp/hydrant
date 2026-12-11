@@ -20,12 +20,16 @@ use {
         net::{SocketAddr, TcpStream, ToSocketAddrs},
         ops::Range,
         os::fd::AsRawFd,
-        time::Instant,
+        thread,
+        time::{Duration, Instant},
     },
 };
 
 const PEEKED_BYTE: usize = 1;
 const ONLY_DEVICE: usize = 0;
+/// How long a seek waits for the exporter to let go of the connection this reader replaced before. The exporter needs a few milliseconds for it, so this is ample; past it the seat counts as not free.
+pub(super) const SETTLE_WITHIN: Duration = Duration::from_millis(500);
+const SETTLE_PAUSE: Duration = Duration::from_millis(2);
 
 pub struct Dialing<M: Schema, A> {
     addr: A,
@@ -75,7 +79,7 @@ impl<M: Schema, A: ToSocketAddrs> Dialing<M, A> {
 pub struct Remote<M: Schema> {
     addr: SocketAddr,
     secret: Option<Secret>,
-    seat: Option<Token>,
+    pub(super) seat: Option<Token>,
     _pair: QueuePair,
     _control: Region,
     _ring: Region,
@@ -106,21 +110,18 @@ impl<M: Schema> Remote<M> {
         unsafe { Self::dialing(addr).trusting() }.connect()
     }
 
-    /// Moves to `slot` as `seek` does, and says why when it could not: `SeekError::Busy` is worth another try, since a seat frees when a reader that started from a slot leaves.
+    /// Moves to `slot` as `seek` does, and says why when it could not: `SeekError::Busy` is worth another try, since a seat frees when a reader that started from a slot leaves. A reader that started from a slot keeps its seat, and waits up to half a second here when the exporter has not yet let go of the connection its last seek replaced.
     pub fn seek_to(&mut self, slot: u64) -> Result<(), SeekError> {
-        *self = Self::start(
-            self.addr,
-            Moving {
-                start: Start::Slot(slot),
-                replacing: self.seat,
-            },
-            self.reader.payloads(),
-            self.secret.clone(),
-        )?;
+        let moving = Moving {
+            start: Start::Slot(slot),
+            replacing: self.seat,
+        };
+        let payloads = self.reader.payloads();
+        *self = settled(|| Self::start(self.addr, moving, payloads, self.secret.clone()))?;
         Ok(())
     }
 
-    fn start(
+    pub(super) fn start(
         addr: impl ToSocketAddrs,
         moving: Moving,
         payloads: Payloads,
@@ -211,9 +212,23 @@ fn joined<M: Schema>(reader: &mut LandingReader<M, Peer>) -> io::Result<()> {
 }
 
 /// Where a connection starts, and the seat it stays on when it replaces one that started from a slot.
-struct Moving {
-    start: Start,
-    replacing: Option<Token>,
+#[derive(Clone, Copy)]
+pub(super) struct Moving {
+    pub(super) start: Start,
+    pub(super) replacing: Option<Token>,
+}
+
+/// Starts a connection, again after a short sleep for as long as the exporter says the reader's seat is settling and the wait for that is not over.
+pub(super) fn settled<T>(mut start: impl FnMut() -> Result<T, Unstarted>) -> Result<T, Unstarted> {
+    let began = Instant::now();
+    loop {
+        match start() {
+            Err(Unstarted::Settling) if began.elapsed() < SETTLE_WITHIN => {
+                thread::sleep(SETTLE_PAUSE);
+            }
+            started => return started,
+        }
+    }
 }
 
 struct Offered {
@@ -266,8 +281,11 @@ fn prove(
     Ok(Some(pact))
 }
 
-enum Unstarted {
+#[derive(Debug)]
+pub(super) enum Unstarted {
     Incomplete(Incomplete),
+    /// The exporter cannot seat this reader's replacement yet, and can a moment later.
+    Settling,
     Failed(ConnectError),
 }
 
@@ -281,6 +299,7 @@ impl From<Refusal> for Unstarted {
     fn from(refusal: Refusal) -> Self {
         match refusal {
             Refusal::Incomplete(incomplete) => Self::Incomplete(incomplete),
+            Refusal::Settling => Self::Settling,
             refusal => Self::Failed(refusal.into()),
         }
     }
@@ -290,7 +309,7 @@ impl From<Unstarted> for SeekError {
     fn from(unstarted: Unstarted) -> Self {
         match unstarted {
             Unstarted::Incomplete(incomplete) => Self::Incomplete(incomplete),
-            Unstarted::Failed(ConnectError::Busy) => Self::Busy,
+            Unstarted::Settling | Unstarted::Failed(ConnectError::Busy) => Self::Busy,
             Unstarted::Failed(error) => Self::Failed(error),
         }
     }
@@ -300,6 +319,7 @@ impl From<Unstarted> for ConnectError {
     fn from(unstarted: Unstarted) -> Self {
         match unstarted {
             Unstarted::Incomplete(incomplete) => Refusal::Incomplete(incomplete).into(),
+            Unstarted::Settling => Self::Busy,
             Unstarted::Failed(error) => error,
         }
     }

@@ -39,6 +39,7 @@ const FAILED: u32 = 4;
 const UNAUTHENTICATED: u32 = 5;
 const CHALLENGED: u32 = 6;
 const BUSY: u32 = 7;
+const SETTLING: u32 = 8;
 const PLAIN: u32 = 0;
 const PROVEN: u32 = 1;
 const NO_NONCE: Nonce = [0; NONCE];
@@ -88,6 +89,8 @@ pub(super) enum Refusal {
     Incomplete(Incomplete),
     Unauthenticated,
     Busy,
+    /// The caller's seat cannot take its replacement yet; the same hello is admitted a moment later.
+    Settling,
     Failed,
 }
 
@@ -281,6 +284,7 @@ impl Refusal {
             }
             Self::Unauthenticated => (UNAUTHENTICATED, NO_DETAIL),
             Self::Busy => (BUSY, NO_DETAIL),
+            Self::Settling => (SETTLING, NO_DETAIL),
             Self::Failed => (FAILED, NO_DETAIL),
         }
     }
@@ -298,6 +302,7 @@ impl Refusal {
             })),
             UNAUTHENTICATED => Ok(Self::Unauthenticated),
             BUSY => Ok(Self::Busy),
+            SETTLING => Ok(Self::Settling),
             FAILED => Ok(Self::Failed),
             _ => Err(malformed("an unknown verdict")),
         }
@@ -326,7 +331,7 @@ impl From<Refusal> for ConnectError {
             Refusal::NotServing => Self::NotServing,
             Refusal::Mismatch(why) => Self::Mismatch(why),
             Refusal::Unauthenticated => Self::Unauthenticated,
-            Refusal::Busy => Self::Busy,
+            Refusal::Busy | Refusal::Settling => Self::Busy,
             Refusal::Incomplete(_) | Refusal::Failed => {
                 Self::Io(io::Error::other("the exporter could not attach"))
             }
@@ -770,6 +775,7 @@ mod tests {
             }),
             Refusal::Unauthenticated,
             Refusal::Busy,
+            Refusal::Settling,
             Refusal::Failed,
         ];
         for refusal in refusals {
@@ -827,6 +833,7 @@ mod tests {
             }),
             Refusal::Unauthenticated => Refusal::Unauthenticated,
             Refusal::Busy => Refusal::Busy,
+            Refusal::Settling => Refusal::Settling,
             Refusal::Failed => Refusal::Failed,
         }
     }

@@ -10,6 +10,8 @@ mod remote;
 mod seats;
 mod serving;
 mod socket;
+#[cfg(test)]
+mod tests;
 mod verbs;
 
 pub use {

@@ -3,7 +3,7 @@ use {
         door::{Arrival, Begin, Newcomer, Sharing, Ticket},
         push::{Lane, Push},
         reaper::Closing,
-        seats::Seat,
+        seats::Pinned,
     },
     crate::{
         Counters, Pace, Snapshot, Stop,
@@ -46,7 +46,7 @@ struct Own<M: Plain> {
     reader: Reader,
     fanout: Forwarding<M>,
     turned: Turned,
-    _seat: Option<Seat>,
+    _seat: Option<Pinned>,
 }
 
 struct Shared<M: Plain> {
@@ -351,6 +351,7 @@ impl<M: Plain> Serving<M> {
             bytes: tally.bytes,
             lapped: tally.lapped,
             dropped: tally.dropped,
+            ..Snapshot::default()
         };
         if snapshot != self.published {
             self.published = snapshot;
