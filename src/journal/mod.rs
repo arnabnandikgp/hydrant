@@ -58,6 +58,7 @@ pub(crate) const PIN_SLOTS: usize = 2;
 pub(crate) const HEAD_BATCH: usize = 16;
 pub(crate) const WAKE_FANOUT: usize = 4;
 pub(crate) const MIN_SEGMENT_BYTES: usize = 16 * INLINE_RESERVATION_MAX;
+pub(crate) const LARGEST_SEGMENT_BYTES: usize = 1 << 31;
 pub(crate) const LARGEST_UPDATES_RESIDENT: usize = 4;
 
 pub const fn record_bytes<M>() -> usize {
