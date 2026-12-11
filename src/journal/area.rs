@@ -47,7 +47,7 @@ impl Octaves {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(miri)))]
 pub(super) fn machine_memory() -> io::Result<u64> {
     let mut info = std::mem::MaybeUninit::<libc::sysinfo>::uninit();
     // SAFETY: `sysinfo` writes one `sysinfo` structure through the pointer it is given
@@ -60,7 +60,7 @@ pub(super) fn machine_memory() -> io::Result<u64> {
     Ok(memory.saturating_mul(u64::from(info.mem_unit)))
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(all(target_os = "linux", not(miri))))]
 pub(super) fn machine_memory() -> io::Result<u64> {
     Err(io::Error::from(io::ErrorKind::Unsupported))
 }
