@@ -149,6 +149,8 @@ A 1.2 client that stops reading is no longer written to past that bound, and is 
 
 **Kernel.** Load `tls` (`modprobe tls`). Linux 5.1+ for TLS 1.3 with AES-GCM. 5.11+ for ChaCha20-Poly1305. At start the server installs each cipher on a loopback connection and offers only the accepted ones for 1.3. If none work or the module is missing, it refuses to start and says why.
 
+A TLS 1.3 application-data record of no bytes (RFC 8446 §5.1) is skipped, never taken for the end of the stream. This is a guard: Linux 6.8 did not hand such a record to the reader in our test, so the fault was not reproduced there.
+
 **Reload.** The pair is re-read on the next TLS accept after either file's modification time changes. A pair that fails to load (half written, mismatched) keeps the old one and prints a line.
 
 ### Drains instead of key renewal
@@ -156,7 +158,7 @@ A 1.2 client that stops reading is no longer written to past that bound, and is 
 The server never renews keys. It drains the connection: queued messages and `UNAVAILABLE` with the resume slot on each stream, then GOAWAY, `close_notify`, FIN. The client loses nothing and resumes with `from_slot` on a new connection. Triggers:
 
 - **AES-GCM record limit.** RFC 8446 §5.5 allows 2^24.5 records per key. A 63 MB/s firehose client passes that in under two hours. The drain starts at three quarters of 2^24. A kernel connection that still reaches 2^24 sends `close_notify` and FIN, waits up to 10 s for the client to close, and is dropped. ChaCha20-Poly1305 has no such limit, so only a client offering AES-GCM alone hits it.
-- **Client TLS 1.3 `KeyUpdate`.** Reading stops at that record. Later client frames are never read, so a stream with more queued than the client's flow-control window ends with a transport error and resumes the same way. rustls, Go and tonic clients never send one on their own at subscription volume.
+- **Client TLS 1.3 `KeyUpdate`.** Reading stops at that record. Later client frames are never read, so a stream with more queued than the client's flow-control window ends with a transport error and resumes the same way. The socket is then watched only for the client's FIN or reset, which ends the connection at once, before the 10 s wait. rustls, Go and tonic clients never send one on their own at subscription volume.
 
 Not supported, unlike the plugin: SNI certificate directory (`cert_dir`), TLS 1.3 key renewal in either direction, post-quantum key exchange (a client offering X25519MLKEM768 and X25519 gets X25519).
 
