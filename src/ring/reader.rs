@@ -1,7 +1,7 @@
 use {
     super::{
         attach::{Attacher, ConnectError},
-        cell::Cell,
+        cell::{Cell, CellCopy},
         dirs::RingDirs,
         lanes::{Delivery, Drained, Lanes},
         publishable::Assembled,
@@ -21,6 +21,9 @@ use {
 pub(crate) const SPIN_BEFORE_PARK: Duration = Duration::from_micros(12);
 pub(crate) const PARK: Duration = RESCAN_PERIOD;
 
+/// A reader keeps its subscriber slot and its mapping of the ring until the process exits: dropping it releases neither.
+///
+/// The slot holds the cursors the next reader takes over, so a reader that stops must leave it exactly as a killed one does. The ring's library unmaps only when it releases the slot, so the mapping stays with it. A process that connects again after a drop therefore adds one mapping of the ring's size each time, of address space and of whatever pages it touched. A reader that follows a re-created stream does drop its handle on the old queue, which nobody will read again.
 pub struct Reader<E: Assembled> {
     subscriber: ManuallyDrop<Subscriber<Typed<E>>>,
     lanes: Lanes<E>,
@@ -228,9 +231,10 @@ fn accept<E: Assembled>(
     message: &StreamMessage<'_, Typed<E>>,
     writer: &mut Writer<E::Meta>,
 ) {
+    let mut copy = CellCopy::new();
     lanes.accept(
         message.lane_metadata().lane(),
-        Cell::from_message(message),
+        Cell::from_message(message, &mut copy),
         writer,
     );
 }

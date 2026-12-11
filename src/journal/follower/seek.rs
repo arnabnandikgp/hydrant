@@ -50,15 +50,14 @@ impl<M: Plain, T: Transport> Follower<M, T> {
         let head = self.word(HEAD_AT) & SEQ_MASK;
         let tail = self.word(TAIL_AT);
         let shift = self.geometry.shift;
-        let last_number = head.checked_sub(1)? >> shift;
-        let tail_number = tail >> shift;
-        if tail_number > last_number {
+        if tail >= head {
             return Some(head);
         }
+        let (tail_number, last_number) = (tail >> shift, (head - 1) >> shift);
         let number = self.last_starting_below(position, tail_number, last_number);
         let slot = self.slot_of(number)?;
-        let count = match number == last_number {
-            true => ((head - 1) & self.geometry.mask()) + 1,
+        let count = match number == head >> shift {
+            true => head & self.geometry.mask(),
             false => self.sealed(slot),
         };
         if count > self.geometry.capacity() || !self.holds(slot, number) {

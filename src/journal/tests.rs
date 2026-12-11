@@ -26,6 +26,50 @@ fn a_budget_above_the_machine_memory_is_refused() {
     assert!(matches!(result, Err(ConfigError::BudgetTooLarge { .. })));
 }
 
+#[test]
+fn more_ports_than_any_budget_has_segments_for_are_refused_without_a_panic() {
+    for ports in [layout::MOST_PORTS + 1, 1 << 20, usize::MAX / 2, usize::MAX] {
+        let result = open::<u64>(JournalConfig {
+            ports,
+            ..JournalConfig::default()
+        });
+
+        assert!(
+            matches!(result, Err(ConfigError::TooManyPorts { maximum }) if maximum == layout::MOST_PORTS),
+            "{ports} ports"
+        );
+    }
+}
+
+#[cfg(not(miri))]
+#[test]
+fn the_most_ports_open_under_a_budget_that_holds_their_segments() {
+    let segment = MIN_SEGMENT_BYTES;
+    let opened = open::<u64>(JournalConfig {
+        budget: (2 * layout::MOST_PORTS + 2) * segment,
+        ports: layout::MOST_PORTS,
+        ..JournalConfig::default()
+    })
+    .unwrap();
+
+    assert_eq!(opened.ports.len(), layout::MOST_PORTS);
+}
+
+#[test]
+fn a_largest_update_whose_resident_copies_overflow_is_refused_without_a_panic() {
+    for largest_update in [usize::MAX, usize::MAX / 2, usize::MAX / 4 + 1] {
+        let result = open::<u64>(JournalConfig {
+            largest_update,
+            ..JournalConfig::default()
+        });
+
+        assert!(
+            matches!(result, Err(ConfigError::BudgetTooSmall { minimum }) if minimum == usize::MAX),
+            "{largest_update}"
+        );
+    }
+}
+
 fn journal(ports: usize) -> Opened<Item> {
     open(JournalConfig {
         budget: MINIMUM_BUDGET,

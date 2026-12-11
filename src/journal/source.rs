@@ -10,7 +10,7 @@ pub trait Source<M: Plain> {
     /// Copies the range of the payload of the event `next` returned last into `out`, which is as long as the range.
     fn copy(&mut self, range: Range<usize>, out: &mut [u8]) -> Copied;
 
-    /// As `copy`, into a vector that takes the length of the range on `Whole`.
+    /// As `copy`, into a vector that takes the length of the range on `Whole`. Any other answer leaves the vector's contents unspecified, so read it only after `Whole`.
     fn copy_into(&mut self, range: Range<usize>, out: &mut Vec<u8>) -> Copied;
 
     /// The range of the payload of the event `next` returned last, untouched until the following `next`, or `None` when the source cannot lend it.

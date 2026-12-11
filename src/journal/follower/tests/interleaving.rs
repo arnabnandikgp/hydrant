@@ -177,7 +177,7 @@ fn a_writer_stepped_after_any_single_operation_never_yields_a_torn_record() {
 }
 
 #[test]
-fn a_whole_copy_into_a_vector_sets_its_length_and_a_lapped_one_leaves_the_length_as_it_was() {
+fn a_whole_copy_into_a_vector_sets_its_length_and_a_lapped_one_leaves_it_empty() {
     let (rig, mut follower) = three_small();
     let Next::Event(event) = follower.next() else {
         panic!("an event");
@@ -186,6 +186,12 @@ fn a_whole_copy_into_a_vector_sets_its_length_and_a_lapped_one_leaves_the_length
     let mut out = vec![9; 3];
     assert_eq!(follower.copy_into(0..len, &mut out), Copied::Whole);
     assert_eq!(out, vec![fill(id); len]);
+    let mut refused = vec![5; 2];
+    assert_eq!(
+        follower.copy_into(0..len + 1, &mut refused),
+        Copied::Refused
+    );
+    assert_eq!(refused, [5; 2]);
 
     let fired = flood_once_after(
         &follower,
@@ -195,7 +201,7 @@ fn a_whole_copy_into_a_vector_sets_its_length_and_a_lapped_one_leaves_the_length
     let mut kept = vec![7; len + 5];
     assert_eq!(follower.copy_into(0..len, &mut kept), Copied::Lapped);
     assert!(fired.get());
-    assert_eq!(kept.len(), len + 5);
+    assert!(kept.is_empty());
     let mut empty = Vec::new();
     assert_eq!(follower.copy_into(0..len, &mut empty), Copied::Lapped);
     assert!(empty.is_empty());

@@ -38,8 +38,8 @@ impl<M: Meta> Writer<M> {
         tracked.open += 1;
         Home::Arena {
             slot: slot as u32,
-            epoch: tracked.epoch,
             start: start as u32,
+            epoch: tracked.epoch,
         }
     }
 

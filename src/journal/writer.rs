@@ -3,8 +3,8 @@ mod place;
 
 use {
     super::{
-        CLOSED, Journal,
-        draft::{Draft, FrameMut, Home, Marks, Room, Sealed},
+        CLOSED, INLINE_RESERVATION_MAX, Journal,
+        draft::{Draft, FrameMut, Home, LARGEST_ROOM, Marks, Room, Sealed},
         header::Control,
         large::{LargeBuf, LargePool},
         record::{Cause, Ended, Kind, Lost, Meta, Payload},
@@ -79,7 +79,7 @@ struct Draining {
 #[derive(Clone, Copy, Default)]
 struct SlotDrafts {
     open: u32,
-    epoch: u32,
+    epoch: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -121,6 +121,7 @@ struct Geometry {
 
 pub struct Writer<M: Meta> {
     journal: Arc<Journal<M>>,
+    id: u64,
     control: Control,
     geometry: Geometry,
     older: VecDeque<LiveSegment>,
@@ -157,6 +158,7 @@ impl<M: Meta> Writer<M> {
         let large = LargePool::new(Arc::clone(&layout.returns), layout.area.clone());
         Self {
             control: journal.control,
+            id: journal.id,
             journal,
             geometry,
             older: VecDeque::new(),
@@ -185,12 +187,17 @@ impl<M: Meta> Writer<M> {
     #[inline]
     pub fn draft(&mut self, room: Room) -> Draft {
         let bound = room.total();
-        let home = if room.is_large() {
+        assert!(
+            bound <= LARGEST_ROOM,
+            "a draft's room is larger than a record can name"
+        );
+        let home = if bound > INLINE_RESERVATION_MAX {
             Home::Large(self.draft_large(bound))
         } else {
             self.reserve(bound)
         };
         Draft {
+            journal: self.id,
             home,
             prefix_room: room.prefix as u32,
             bound: bound as u32,
@@ -209,6 +216,8 @@ impl<M: Meta> Writer<M> {
 
     #[inline]
     pub fn write(&mut self, draft: &mut Draft, bytes: &[u8]) {
+        self.own(draft);
+        draft.marks = Marks::default();
         let start = (draft.prefix_room + draft.filled) as usize;
         let end = start + bytes.len();
         assert!(end <= draft.bound as usize, "a chunk exceeds its draft");
@@ -233,12 +242,14 @@ impl<M: Meta> Writer<M> {
 
     #[inline]
     pub fn frame<'a>(&'a mut self, draft: &'a mut Draft) -> FrameMut<'a> {
+        self.own(draft);
         let Draft {
             home,
             marks,
             prefix_room,
             bound,
             filled,
+            ..
         } = draft;
         *marks = Marks::default();
         let bound = *bound as usize;
@@ -258,6 +269,7 @@ impl<M: Meta> Writer<M> {
 
     pub fn wire<'a>(&'a self, sealed: &'a Sealed<M>) -> &'a [u8] {
         let draft = &sealed.draft;
+        self.own(draft);
         let (start, len) = (draft.wire_start(), draft.wire_len());
         match &draft.home {
             Home::Large(buf) => &buf.bytes()[start..start + len],
@@ -274,6 +286,7 @@ impl<M: Meta> Writer<M> {
     }
 
     pub fn discard(&mut self, draft: Draft) {
+        self.own(&draft);
         let bound = draft.bound as usize;
         match draft.home {
             Home::Large(buf) => self.large.give_back(buf),
@@ -307,6 +320,7 @@ impl<M: Meta> Writer<M> {
             meta,
             position,
         } = sealed;
+        self.own(&draft);
         if let Home::Arena { slot, epoch, start } = draft.home
             && let Some(offset) = self.take_open_draft(slot, epoch, start, &draft)
         {
@@ -331,7 +345,7 @@ impl<M: Meta> Writer<M> {
     fn take_open_draft(
         &mut self,
         slot: u32,
-        epoch: u32,
+        epoch: u64,
         start: u32,
         draft: &Draft,
     ) -> Option<usize> {
@@ -436,8 +450,16 @@ impl<M: Meta> Writer<M> {
         &self.journal.layout.pool[slot as usize]
     }
 
-    fn is_current(&self, slot: u32, epoch: u32) -> bool {
+    fn is_current(&self, slot: u32, epoch: u64) -> bool {
         self.drafts[slot as usize].epoch == epoch
+    }
+
+    #[inline(always)]
+    fn own(&self, draft: &Draft) {
+        assert!(
+            draft.journal == self.id,
+            "a draft belongs to the journal that made it"
+        );
     }
 
     fn finish(&mut self, ended: Ended) {

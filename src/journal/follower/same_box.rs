@@ -20,6 +20,7 @@ mod linux {
                 region::CONTROL_BYTES,
                 share::LINK,
             },
+            racy::atomic_copy_relaxed,
             ring::watcher::pidfd,
         },
         std::{
@@ -88,9 +89,10 @@ mod linux {
         fn copy(&self, at: u64, out: &mut Spare<'_>) {
             let len = out.remaining();
             assert!(self.covers(at, len));
-            // SAFETY: the range lies inside the mapping, the destination holds `len` writable bytes, and the caller validates what a concurrent writer may have torn
+            // SAFETY: the range lies inside the mapping, which stays mapped as long as `self`; its only writer is the daemon, another process; the destination holds `len` writable bytes of the caller's buffer, which is no part of the mapping; the caller validates what a concurrent write may have torn
             unsafe {
-                ptr::copy_nonoverlapping(self.base.as_ptr().add(at as usize), out.next_write(), len)
+                let from = self.base.as_ptr().add(at as usize);
+                atomic_copy_relaxed(from, out.next_write().cast(), len)
             };
             // SAFETY: the copy initialised the `len` bytes that remained
             unsafe { out.advance(len) };

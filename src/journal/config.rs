@@ -64,6 +64,7 @@ pub struct Share {
 pub enum ConfigError {
     BudgetTooSmall { minimum: usize },
     BudgetTooLarge { maximum: u64 },
+    TooManyPorts { maximum: usize },
     SharedWithoutLargestUpdate,
     SharedWithoutOpenDrafts,
     Share(io::Error),
@@ -79,6 +80,10 @@ impl std::fmt::Display for ConfigError {
             Self::BudgetTooLarge { maximum } => write!(
                 out,
                 "journal budget is above the maximum of {maximum} bytes"
+            ),
+            Self::TooManyPorts { maximum } => write!(
+                out,
+                "a journal has at most {maximum} ports, whatever its budget"
             ),
             Self::SharedWithoutLargestUpdate => {
                 write!(

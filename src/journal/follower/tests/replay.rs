@@ -1,7 +1,7 @@
 use {
     super::{BIG, Id, Rig, SEGMENT, SMALL},
     crate::journal::{
-        Cause, Incomplete, Lost, Opened,
+        Cause, Incomplete, Lost, Opened, Room,
         follower::{Follower, memory::Memory},
         open_tiny,
     },
@@ -79,4 +79,59 @@ fn seek_lands_on_the_first_record_whose_horizon_reaches_the_slot_even_when_earli
     follower.seek(7).unwrap();
 
     assert_eq!(follower.cursor, 4);
+}
+
+#[test]
+fn seek_counts_only_the_sealed_records_of_a_segment_sealed_early_when_the_head_ends_it() {
+    let rig = Rig::new();
+    let slots = 1u64 << rig.observer.journal.layout.shift;
+    let last = [rig.put(BIG), rig.put(BIG)][1];
+    let draft = rig.writer.borrow_mut().draft(Room {
+        prefix: 0,
+        data: BIG,
+        suffix: 0,
+    });
+    rig.publish();
+    assert_eq!(rig.observer.head(), slots, "the head opened a segment");
+    let mut port = rig.oracle_port();
+
+    assert_eq!(cursor_of(&rig, last), Ok(last));
+    for position in 2..8 {
+        let expected = port.cursor_from(position).map(|cursor| cursor.position());
+        assert_eq!(cursor_of(&rig, position), expected, "position {position}");
+        assert_eq!(cursor_of(&rig, position), Ok(slots), "position {position}");
+    }
+    rig.writer.borrow_mut().discard(draft);
+}
+
+#[test]
+fn seek_starts_at_the_head_when_every_record_is_evicted_and_the_head_ends_a_segment() {
+    let Opened {
+        mut writer,
+        observer,
+        ports: _ports,
+    } = open_tiny::<Id>(SEGMENT, 3, 1);
+    let slots = 1u64 << observer.journal.layout.shift;
+    for id in 0..slots {
+        writer.put(&[], Id(id), id);
+    }
+    writer.end_sweep(crate::journal::SweepStats::default());
+    let draft = writer.draft(Room {
+        prefix: 0,
+        data: SMALL,
+        suffix: 0,
+    });
+    assert_eq!(observer.tail(), slots, "the full segment was evicted");
+    let mut follower = Follower::<Id, _>::over(Memory::of(&observer), 0).unwrap();
+
+    follower.seek(slots).unwrap();
+
+    assert_eq!(follower.cursor, slots);
+    assert_eq!(
+        follower.seek(0),
+        Err(Incomplete {
+            complete_from: Some(slots)
+        })
+    );
+    writer.discard(draft);
 }

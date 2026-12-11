@@ -53,8 +53,11 @@ impl<'a> Spare<'a> {
         self.bytes[self.filled..].as_mut_ptr().cast()
     }
 
-    /// The first `written` bytes at `next_write` must have been initialised, and `written` must not exceed `remaining`.
-    #[allow(clippy::missing_safety_doc)]
+    /// Counts `written` more bytes as filled.
+    ///
+    /// # Safety
+    ///
+    /// The first `written` bytes at `next_write` were initialised, and `written` is at most `remaining`.
     #[cfg(any(target_os = "linux", test))]
     pub(crate) unsafe fn advance(&mut self, written: usize) {
         self.filled += written.min(self.remaining());

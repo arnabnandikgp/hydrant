@@ -1,7 +1,7 @@
 use {
     super::*,
     crate::journal::record::Record,
-    crate::journal::{Ended, KindRef, Opened, SweepStats, Writer, open_tiny},
+    crate::journal::{Ended, KindRef, Opened, Room, SweepStats, Writer, open_tiny},
     std::{
         thread,
         time::{Duration, Instant},
@@ -246,4 +246,114 @@ fn a_port_that_released_its_pins_does_not_read_a_recycled_segment_through_its_ol
 
     assert!(matches!(port.read(&mut cursor), Read::Lapped { .. }));
     assert!(run_is_cleared(&port));
+}
+
+#[test]
+fn a_lookup_of_a_sequence_that_was_never_written_finds_no_record() {
+    let Opened {
+        mut writer,
+        mut ports,
+        ..
+    } = open_tiny::<Id>(SEGMENT, LIVE + PIN_SLOTS, 1);
+    let mut port = ports.remove(0);
+    let slots = 1u64 << port.journal.layout.shift;
+    put(&mut writer, 0, BIG);
+    writer.end_sweep(SweepStats::default());
+
+    assert!(matches!(port.lookup(0), Lookup::Found(record) if record.seq() == 0));
+    for unwritten in [1, slots / 2, slots - 1, slots, 5 * slots] {
+        assert!(
+            matches!(port.lookup(unwritten), Lookup::Lapped { .. }),
+            "sequence {unwritten}"
+        );
+    }
+}
+
+#[test]
+fn a_lookup_past_the_seal_of_a_segment_that_was_sealed_early_finds_no_record() {
+    let Opened {
+        mut writer,
+        mut ports,
+        ..
+    } = open_tiny::<Id>(SEGMENT, LIVE + PIN_SLOTS, 1);
+    let mut port = ports.remove(0);
+    let slots = 1u64 << port.journal.layout.shift;
+    let per_segment = (SEGMENT / (BIG + size_of::<Record<Id>>())) as u64;
+    for seq in 0..per_segment + 1 {
+        put(&mut writer, seq, BIG);
+    }
+    writer.end_sweep(SweepStats::default());
+
+    assert!(matches!(port.lookup(per_segment - 1), Lookup::Found(_)));
+    assert!(matches!(port.lookup(per_segment), Lookup::Lapped { .. }));
+    assert!(matches!(port.lookup(slots - 1), Lookup::Lapped { .. }));
+    assert!(matches!(port.lookup(slots), Lookup::Found(record) if record.seq() == slots));
+}
+
+fn small_room() -> Room {
+    Room {
+        prefix: 0,
+        data: SMALL,
+        suffix: 0,
+    }
+}
+
+#[test]
+fn a_cursor_asked_for_while_every_record_is_evicted_and_the_head_ends_a_segment_starts_at_the_head()
+{
+    let Opened {
+        mut writer,
+        mut ports,
+        ..
+    } = open_tiny::<Id>(SEGMENT, 1 + PIN_SLOTS, 1);
+    let mut port = ports.remove(0);
+    let slots = 1u64 << port.journal.layout.shift;
+    for seq in 0..slots {
+        put(&mut writer, seq, 0);
+    }
+    writer.end_sweep(SweepStats::default());
+    let draft = writer.draft(small_room());
+    assert_eq!(port.tail(), slots, "the full segment was evicted");
+    assert_eq!(port.head().position(), slots);
+
+    assert_eq!(port.cursor_from(slots).unwrap().position(), slots);
+    assert_eq!(port.cursor_from(slots + 9).unwrap().position(), slots);
+    assert_eq!(
+        port.cursor_from(0),
+        Err(Incomplete {
+            complete_from: Some(slots)
+        })
+    );
+    writer.discard(draft);
+}
+
+#[test]
+fn a_cursor_asked_for_while_the_head_ends_a_segment_that_was_sealed_early_counts_only_its_sealed_records()
+ {
+    let Opened {
+        mut writer,
+        mut ports,
+        ..
+    } = open_tiny::<Id>(SEGMENT, LIVE + PIN_SLOTS, 1);
+    let mut port = ports.remove(0);
+    let slots = 1u64 << port.journal.layout.shift;
+    let per_segment = (SEGMENT / (BIG + size_of::<Record<Id>>())) as u64;
+    for seq in 0..per_segment {
+        put(&mut writer, seq, BIG);
+    }
+    let draft = writer.draft(Room {
+        prefix: 0,
+        data: BIG,
+        suffix: 0,
+    });
+    writer.end_sweep(SweepStats::default());
+    assert_eq!(port.head().position(), slots, "the head opened a segment");
+
+    for position in 1..per_segment {
+        assert_eq!(port.cursor_from(position).unwrap().position(), position);
+    }
+    for position in per_segment..per_segment + 4 {
+        assert_eq!(port.cursor_from(position).unwrap().position(), slots);
+    }
+    writer.discard(draft);
 }
