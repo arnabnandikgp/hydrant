@@ -1,6 +1,9 @@
 use {
     super::*,
-    crate::journal::{KindRef, Opened, Read as JournalRead, SweepStats, open_tiny},
+    crate::journal::{
+        INLINE_RESERVATION_MAX, KindRef, Opened, Read as JournalRead, SweepStats, open_tiny,
+        open_tiny_with_slots,
+    },
     crate::ring::{
         Origin, Publishable, encode_chunks,
         toy::{TOY_SEGMENT, Toy, ToyHeader, ToyMeta, with_writer},
@@ -244,19 +247,118 @@ fn the_clock_is_sampled_once_per_run_of_cells_and_on_idle_not_once_per_cell() {
     assert_eq!(samples(), 3);
 }
 
-fn head_claiming(count: u32) -> Vec<u8> {
+fn chunk_of(nonce: u32, index: u32, count: u32, len: usize) -> Vec<u8> {
     agave_event_system::wincode::serialize(&(
         1u8,
         7u32,
-        fresh_origin().nonce,
+        nonce,
         0u64,
         0u64,
         0u64,
-        0u32,
+        index,
         count,
-        vec![0u8; 4],
+        vec![0u8; len],
     ))
     .unwrap()
+}
+
+fn head_claiming(count: u32) -> Vec<u8> {
+    chunk_of(fresh_origin().nonce, 0, count, CAPACITY)
+}
+
+fn fed_in_lengths(lens: &[usize]) -> Vec<Seen> {
+    let mut lanes = Lanes::<Toy>::default();
+    let nonce = fresh_origin().nonce;
+    let count = lens.len() as u32;
+    let cells = (0..count).zip(lens);
+    cells
+        .flat_map(|(index, len)| feed(&mut lanes, 0, &chunk_of(nonce, index, count, *len)))
+        .collect()
+}
+
+#[test]
+fn an_update_of_several_chunks_that_carry_no_data_tears_once_at_its_head() {
+    assert_eq!(fed_in_lengths(&[0, 0, 0]), [torn(0)]);
+    assert_eq!(fed_in_lengths(&[0, CAPACITY]), [torn(0)]);
+}
+
+#[test]
+fn a_chunk_before_the_last_that_is_not_full_tears_its_update_once() {
+    assert_eq!(fed_in_lengths(&[CAPACITY - 1, CAPACITY, 1]), [torn(0)]);
+    assert_eq!(fed_in_lengths(&[CAPACITY, CAPACITY - 1, 1]), [torn(0)]);
+    assert_eq!(fed_in_lengths(&[CAPACITY, 0, 1, 1]), [torn(0)]);
+}
+
+#[test]
+fn a_last_chunk_without_data_tears_its_update() {
+    assert_eq!(fed_in_lengths(&[CAPACITY, CAPACITY, 0]), [torn(0)]);
+    assert_eq!(fed_in_lengths(&[CAPACITY, 0]), [torn(0)]);
+}
+
+#[test]
+fn a_head_of_several_chunks_that_is_not_full_takes_no_draft() {
+    let mut lanes = Lanes::<Toy>::default();
+    assert_eq!(feed(&mut lanes, 0, &chunk_of(1, 0, 2, 0)), [torn(0)]);
+    assert!(!lanes.has_pending());
+}
+
+#[test]
+fn every_length_a_publisher_splits_is_assembled_whole() {
+    let lens = [
+        0,
+        1,
+        CAPACITY - 1,
+        CAPACITY,
+        CAPACITY + 1,
+        2 * CAPACITY - 1,
+        2 * CAPACITY,
+        5 * CAPACITY + 3,
+    ];
+    for len in lens {
+        let mut lanes = Lanes::<Toy>::default();
+        let data = vec![7; len];
+        let header = ToyHeader { key: 1, version: 7 };
+        let cells = encode_chunks::<Toy>(&header, &data, fresh_origin(), 0);
+        let seen: Vec<Seen> = cells
+            .iter()
+            .flat_map(|cell| feed(&mut lanes, 0, cell))
+            .collect();
+        assert_eq!(seen, [update(0, 7)], "len {len}");
+    }
+}
+
+const SLOTTED_SEGMENT: usize = 1 << 20;
+const SLOTTED_POOL: usize = 6;
+const LARGE_CHUNKS: usize = INLINE_RESERVATION_MAX / CAPACITY + 1;
+const LARGE_SLOTS: usize = 2;
+
+fn large_cells(version: u32) -> Vec<Vec<u8>> {
+    cells_from(1, version, LARGE_CHUNKS, fresh_origin(), u64::from(version))
+}
+
+#[test]
+fn a_large_update_the_journal_has_no_slot_for_is_torn_once_and_the_held_ones_are_delivered() {
+    let largest = LARGE_CHUNKS * CAPACITY;
+    let Opened { mut writer, .. } =
+        open_tiny_with_slots::<ToyMeta>(SLOTTED_SEGMENT, SLOTTED_POOL, largest, LARGE_SLOTS);
+    let mut lanes = Lanes::<Toy>::default();
+    let mut seen = Vec::new();
+
+    for version in 0..LARGE_SLOTS as u32 + 2 {
+        for cell in large_cells(version) {
+            lanes.accept(0, Cell::decode(&cell), &mut writer);
+        }
+    }
+    lanes.idle();
+    for delivery in lanes.drain() {
+        seen.push(match &delivery {
+            Delivery::Update { lane, output } => update(*lane, output.meta().version),
+            Delivery::Gap(cause, _) => Seen::Gap(*cause),
+        });
+        delivery.commit(&mut writer);
+    }
+
+    assert_eq!(seen, [update(0, 0), update(0, 1), torn(0), torn(0)]);
 }
 
 #[test]
@@ -1145,10 +1247,71 @@ fn a_loss_pending_on_an_unfinished_update_is_reported_when_the_reader_closes() {
 }
 
 #[test]
-fn after_a_reconnect_the_first_head_starts_the_lane_again() {
+fn after_a_reconnect_the_first_head_of_a_lane_that_goes_on_reports_what_it_published_in_between() {
     let mut lanes = Lanes::<Toy>::default();
     feed(&mut lanes, 0, &single_at(1, 1, 0));
+    feed(&mut lanes, 1, &single_at(2, 1, 0));
     close_with(&mut lanes, Cause::Reconnected);
+    seen(&mut lanes);
+    assert_eq!(
+        feed(&mut lanes, 0, &single_at(1, 2, 6)),
+        [missed(0, 5), update(0, 2)]
+    );
+    assert_eq!(feed(&mut lanes, 1, &single_at(2, 2, 1)), [update(1, 2)]);
+    assert_eq!(feed(&mut lanes, 0, &single_at(1, 3, 7)), [update(0, 3)]);
+    assert_eq!(
+        feed(&mut lanes, 0, &single_at(1, 4, 9)),
+        [dropped(0, 1), update(0, 4)]
+    );
+}
+
+#[test]
+fn after_a_reconnect_the_first_head_of_a_new_publisher_reports_all_it_published_before() {
+    let mut lanes = Lanes::<Toy>::default();
+    feed(&mut lanes, 0, &single_at(1, 1, 9));
+    close_with(&mut lanes, Cause::Reconnected);
+    seen(&mut lanes);
+    let restarted = |version: u32, seq: u64| {
+        let origin = Origin {
+            nonce: 2,
+            seq,
+            horizon: 0,
+        };
+        cells_from(1, version, 1, origin, 0).remove(0)
+    };
+    assert_eq!(
+        feed(&mut lanes, 0, &restarted(2, 4)),
+        [missed(0, 4), update(0, 2)]
+    );
+    assert_eq!(feed(&mut lanes, 0, &restarted(3, 5)), [update(0, 3)]);
+    assert_eq!(
+        feed(&mut lanes, 3, &single_at(1, 4, 2)),
+        [missed(3, 2), update(3, 4)]
+    );
+}
+
+#[test]
+fn a_reader_that_recovered_its_slot_counts_from_the_heads_it_read_and_is_new_to_the_other_lanes_after_a_reconnect()
+ {
+    let mut lanes = Lanes::<Toy>::joined(2, Joined::Recovered);
+    assert_eq!(feed(&mut lanes, 0, &single_at(1, 1, 40)), [update(0, 1)]);
+    close_with(&mut lanes, Cause::Reconnected);
+    seen(&mut lanes);
+    assert_eq!(
+        feed(&mut lanes, 0, &single_at(1, 2, 43)),
+        [missed(0, 2), update(0, 2)]
+    );
+    assert_eq!(
+        feed(&mut lanes, 1, &single_at(2, 2, 5)),
+        [missed(1, 5), update(1, 2)]
+    );
+}
+
+#[test]
+fn a_close_that_is_not_a_reconnect_does_not_count_the_next_head_as_missed() {
+    let mut lanes = Lanes::<Toy>::default();
+    feed(&mut lanes, 0, &single_at(1, 1, 0));
+    close_with(&mut lanes, Cause::Torn { lane: 0 });
     seen(&mut lanes);
     assert_eq!(feed(&mut lanes, 0, &single_at(1, 2, 6)), [update(0, 2)]);
 }

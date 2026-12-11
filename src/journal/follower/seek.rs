@@ -51,7 +51,8 @@ impl<M: Plain, T: Transport> Follower<M, T> {
         let tail = self.word(TAIL_AT);
         let shift = self.geometry.shift;
         if tail >= head {
-            return Some(head);
+            // the writer stores a head at or above a tail before the tail, so a tail above the head is a head read before an eviction: both are read again
+            return (tail == head).then_some(head);
         }
         let (tail_number, last_number) = (tail >> shift, (head - 1) >> shift);
         let number = self.last_starting_below(position, tail_number, last_number);

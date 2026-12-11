@@ -3,7 +3,7 @@ mod place;
 
 use {
     super::{
-        CLOSED, ConfigError, INLINE_RESERVATION_MAX, Journal,
+        CLOSED, ConfigError, INLINE_RESERVATION_MAX, Journal, SEQ_MASK,
         draft::{Draft, FrameMut, Home, LARGEST_ROOM, Marks, Room, Sealed},
         header::Control,
         large::{LargeBuf, LargePool},
@@ -21,7 +21,7 @@ use {
             Arc,
             atomic::{
                 self,
-                Ordering::{Release, SeqCst},
+                Ordering::{Relaxed, Release, SeqCst},
             },
         },
     },
@@ -109,6 +109,16 @@ struct Placed {
     slot: Slot,
 }
 
+/// How far the next event raises the replay floor, after a loss whose extent only that event bounds.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FloorPending {
+    Settled,
+    /// A loss of unknown extent in the generation being written, or no event yet: what was lost lies at or below the horizon the next event leaves.
+    PastHorizon,
+    /// A generation just started, whose events all lie at or above its resume: what the reconnect lost lies below the position of the first, which the generation holds whole.
+    AtPosition,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum HeadStore {
     Batched,
@@ -140,7 +150,7 @@ pub struct Writer<M: Meta> {
     head_store: HeadStore,
     horizon: u64,
     complete_from: u64,
-    floor_pending: bool,
+    floor_pending: FloorPending,
     stats: PumpStats,
     closed: bool,
     published: Option<Shared>,
@@ -177,7 +187,7 @@ impl<M: Meta> Writer<M> {
             head_store: HeadStore::Batched,
             horizon: 0,
             complete_from: 0,
-            floor_pending: true,
+            floor_pending: FloorPending::PastHorizon,
             stats: PumpStats::default(),
             closed: false,
             published: None,
@@ -186,26 +196,33 @@ impl<M: Meta> Writer<M> {
         }
     }
 
+    /// Panics when a shared journal has no slot free for a room above the inline reservation, which `try_draft` answers with `None`.
     #[inline]
     pub fn draft(&mut self, room: Room) -> Draft {
+        self.try_draft(room).expect("a free slot")
+    }
+
+    /// `None` when the room is above the inline reservation and every slot of its octave in a shared journal's large area lies under a draft still open or a buffer still read.
+    #[inline]
+    pub fn try_draft(&mut self, room: Room) -> Option<Draft> {
         let bound = room.total();
         assert!(
             bound <= LARGEST_ROOM,
             "a draft's room is larger than a record can name"
         );
         let home = if bound > INLINE_RESERVATION_MAX {
-            Home::Large(self.draft_large(bound))
+            Home::Large(self.draft_large(bound)?)
         } else {
             self.reserve(bound)
         };
-        Draft {
+        Some(Draft {
             journal: self.id,
             home,
             prefix_room: room.prefix as u32,
             bound: bound as u32,
             filled: 0,
             marks: Marks::default(),
-        }
+        })
     }
 
     /// Whether a draft of this room can always be taken: a shared journal has no place for an update above the largest it was opened for, and `draft` panics on one.
@@ -221,12 +238,18 @@ impl<M: Meta> Writer<M> {
         }
     }
 
-    fn draft_large(&mut self, bound: usize) -> LargeBuf {
+    // a spare of another class may lie in the last slot of the octave, so spares are released before the room is refused
+    fn draft_large(&mut self, bound: usize) -> Option<LargeBuf> {
         self.large.collect();
         if !self.large.has_spare(bound) {
             self.make_room(LargePool::class_of(bound));
         }
-        self.large.take(bound)
+        while !self.large.has_place(bound) {
+            if !self.large.release_largest() {
+                return None;
+            }
+        }
+        Some(self.large.take(bound))
     }
 
     #[inline]
@@ -378,9 +401,8 @@ impl<M: Meta> Writer<M> {
         self.horizon = self.horizon.max(position);
         self.stats.appended += 1;
         self.stats.bytes += wire_len as u64;
-        if self.floor_pending {
-            self.floor_pending = false;
-            self.raise_complete_from(self.past_horizon());
+        if self.floor_pending != FloorPending::Settled {
+            self.settle_floor(position);
         }
         self.append(Kind::Event(meta), position, body, slot);
     }
@@ -395,7 +417,7 @@ impl<M: Meta> Writer<M> {
                 resume
             }
             (false, Lost::Unknown) => {
-                self.floor_pending = true;
+                self.floor_pending = FloorPending::PastHorizon;
                 self.past_horizon()
             }
         };
@@ -411,13 +433,26 @@ impl<M: Meta> Writer<M> {
     }
 
     // records of the new generation are placed at or above `resume` whatever their positions, so a replay from it starts right after the gap
+    // what the reconnect lost is unknown until the generation's first event, and lies below it: an event at the resume or behind it leaves the replay from the resume complete, one past it raises the floor to itself
+    // a loss of unknown extent still pending is not bounded by the reconnect and stays pending
     fn start_generation(&mut self) -> u64 {
         let resume = self.past_horizon();
         self.raise_complete_from(resume);
-        if self.stats.appended > 0 {
-            self.floor_pending = false;
+        if self.floor_pending == FloorPending::Settled {
+            self.floor_pending = FloorPending::AtPosition;
         }
         resume
+    }
+
+    #[cold]
+    fn settle_floor(&mut self, position: u64) {
+        let floor = match self.floor_pending {
+            FloorPending::Settled => return,
+            FloorPending::PastHorizon => self.past_horizon(),
+            FloorPending::AtPosition => position,
+        };
+        self.floor_pending = FloorPending::Settled;
+        self.raise_complete_from(floor);
     }
 
     pub fn end_sweep(&mut self, sweep: SweepStats) {
@@ -507,10 +542,19 @@ impl<M: Meta> Writer<M> {
         }
     }
 
+    // between the seal of one segment and the opening of the next the newest segment is the last sealed one
     fn next_seq(&self) -> u64 {
-        self.open.as_ref().map_or(0, |open| {
-            (open.number << self.journal.layout.shift) | u64::from(open.records)
+        let newest = self.open.as_ref().or(self.older.back());
+        newest.map_or(0, |newest| {
+            (newest.number << self.journal.layout.shift) | u64::from(newest.records)
         })
+    }
+
+    // a reader that loads a tail above the head it loaded takes the head for one loaded before the eviction and loads both again, so the head is never left below the tail: it is stored first, at the tail itself when the newest segment is the one evicted
+    fn publish_through(&mut self, tail: u64) {
+        if self.control.head.load(Relaxed) & SEQ_MASK < tail {
+            self.store_head(self.next_seq().max(tail));
+        }
     }
 
     #[inline(never)]

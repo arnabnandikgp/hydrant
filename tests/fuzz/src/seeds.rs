@@ -58,7 +58,7 @@ fn main() {
     let torn = serialize(&(1u8, 7u32, 9u32, 0u64, 0u64, 0u64, 3u32, 2u32, vec![0u8; 4])).unwrap();
     write(root, "cell_decode", "index-outside-count", &torn);
 
-    let lane_ops: [(&str, &[u8]); 6] = [
+    let lane_ops: [(&str, &[u8]); 9] = [
         ("single", &[1, 0, 1, 1, 1, 0, 0, 0, 0, 0, 0, 5]),
         ("multi-chunk", &[1, 1, 2, 5, 2, 0, 0, 0, 0, 2, 0, 0, 5]),
         ("skipped-chunk", &[1, 0, 1, 3, 3, 0, 0, 0, 0, 2, 1, 1, 4, 5]),
@@ -73,6 +73,26 @@ fn main() {
             ],
         ),
         ("reconnect", &[1, 0, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 6, 1, 5]),
+        (
+            "raw-cells-cut-as-published",
+            &[
+                0, 0, 1, 7, 1, 0, 0, 0, 0, 2, 128, 0, 0, 1, 7, 1, 0, 0, 0, 1, 2, 3, 5,
+            ],
+        ),
+        (
+            "chunks-without-data",
+            &[
+                0, 0, 1, 7, 1, 0, 0, 0, 0, 3, 0, 0, 0, 1, 7, 1, 0, 0, 0, 1, 3, 0, 0, 0, 1, 7, 1, 0,
+                0, 0, 2, 3, 0, 5,
+            ],
+        ),
+        (
+            "short-chunk-before-the-last",
+            &[
+                0, 0, 1, 7, 1, 0, 0, 0, 0, 3, 128, 0, 0, 1, 7, 1, 0, 0, 0, 1, 3, 5, 0, 0, 1, 7, 1,
+                0, 0, 0, 2, 3, 1, 5,
+            ],
+        ),
     ];
     for (name, ops) in lane_ops {
         write(root, "lane_assembly", name, ops);

@@ -121,6 +121,18 @@ pub(crate) fn open_tiny_slotted<M: Meta>(
     assemble(layout.expect("a private region"), ports, bell)
 }
 
+/// A journal whose large area has `open_drafts` slots in the octave of its largest draft and no more, as on a machine without memory.
+#[cfg(test)]
+pub(crate) fn open_tiny_with_slots<M: Meta>(
+    segment_bytes: usize,
+    pool: usize,
+    largest_draft: usize,
+    open_drafts: usize,
+) -> Opened<M> {
+    let octaves = area::Octaves::sized(0, largest_draft, open_drafts).expect("a small area");
+    open_tiny_slotted(segment_bytes, pool, 1, octaves)
+}
+
 fn assemble<M: Meta>(layout: Layout, ports: usize, bell: Bell) -> Opened<M> {
     let journal = Arc::new(Journal::new(layout, ports, bell));
     Opened {

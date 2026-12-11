@@ -21,6 +21,8 @@ const MAX_CHUNKS_PER_UPDATE: usize = 4;
 const AT_MAX_CHUNKS: u8 = 254;
 const OVER_MAX_CHUNKS: u8 = 255;
 const MAX_GARBAGE: usize = 64;
+// a raw cell carries a full chunk from this byte up, so that updates of several raw cells are assembled as well as torn for a short chunk
+const FULL_CHUNK: u8 = 128;
 
 thread_local! {
     static WRITER: RefCell<Writer<ToyMeta>> = RefCell::new(
@@ -108,7 +110,10 @@ impl Run {
             OVER_MAX_CHUNKS => Toy::MAX_CHUNKS + 1,
             count => u32::from(count % 8),
         };
-        let data = vec![0u8; usize::from(input.byte() % 8)];
+        let data = match input.byte() {
+            full if full >= FULL_CHUNK => vec![0u8; Toy::CHUNK_CAPACITY],
+            short => vec![0u8; usize::from(short % 8)],
+        };
         let bytes = serialize(&(key, version, nonce, seq, horizon, stamp, index, count, data))
             .expect("a cell of fixed fields serialises");
         self.accept(lanes, lane, &bytes);

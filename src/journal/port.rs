@@ -472,7 +472,8 @@ impl<M: Meta> Port<M> {
         let head = self.control.head.load(Acquire) & SEQ_MASK;
         let tail = self.control.tail.load(Acquire);
         if tail >= head {
-            return Some(head);
+            // the writer stores a head at or above a tail before the tail, so a tail above the head is a head loaded before an eviction: both are loaded again
+            return (tail == head).then_some(head);
         }
         let layout = &self.journal.layout;
         let (tail_number, last_number) = (tail >> layout.shift, (head - 1) >> layout.shift);

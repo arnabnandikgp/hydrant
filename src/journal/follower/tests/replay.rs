@@ -5,6 +5,7 @@ use {
         follower::{Follower, memory::Memory},
         open_tiny,
     },
+    std::sync::atomic::Ordering::Release,
 };
 
 fn cursor_of(rig: &Rig, position: u64) -> Result<u64, Incomplete> {
@@ -148,4 +149,25 @@ fn seek_starts_at_the_head_when_every_record_is_evicted_and_the_head_ends_a_segm
         })
     );
     writer.discard(draft);
+}
+
+#[test]
+fn seek_takes_a_tail_past_the_head_for_a_head_read_too_early_and_reads_both_again() {
+    let rig = Rig::new();
+    rig.put_many(3, SMALL);
+    let slots = 1u64 << rig.observer.journal.layout.shift;
+    let tail = &rig.observer.journal.control.tail;
+    let mut follower = rig.follower();
+
+    tail.store(slots, Release);
+    assert_eq!(
+        follower.seek(2),
+        Err(Incomplete {
+            complete_from: Some(1)
+        })
+    );
+    tail.store(3, Release);
+    assert_eq!(follower.seek(2).map(|()| follower.cursor), Ok(3));
+    tail.store(0, Release);
+    assert_eq!(follower.seek(2).map(|()| follower.cursor), Ok(2));
 }

@@ -34,11 +34,10 @@ impl<M: Meta> Writer<M> {
     fn evict_oldest(&mut self) {
         let old = self.older.pop_front().expect("a sealed segment");
         self.raise_complete_from(old.last_horizon.saturating_add(1));
+        let tail = (old.number + 1) << self.journal.layout.shift;
+        self.publish_through(tail);
         let layout = &self.journal.layout;
-        self.journal
-            .control
-            .tail
-            .store((old.number + 1) << layout.shift, Release);
+        self.journal.control.tail.store(tail, Release);
         layout.heads[old.slot()].evict();
         self.large_live -= old.large;
         self.large_draining += old.large;

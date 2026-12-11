@@ -218,8 +218,15 @@ impl<E: Assembled> Lanes<E> {
             .any(|lane| lane.assembly.in_flight().is_some())
     }
 
+    /// After `Cause::Reconnected` the cells come from the queue that replaced the one read so far: the first head of each lane reports what the lane published and this reader never read, all of it for a lane or a publisher the reader had not seen.
     pub fn close_with(&mut self, cause: Cause, writer: &mut Writer<E::Meta>) {
-        self.finish(writer);
+        match cause {
+            Cause::Reconnected => {
+                self.unread = Ledger::Unseen;
+                self.close(writer, Ledger::requeue);
+            }
+            _ => self.close(writer, Ledger::detach),
+        }
         self.outbox.push_back(Delivery::Gap(cause, Lost::Unknown));
     }
 
@@ -235,9 +242,13 @@ impl<E: Assembled> Lanes<E> {
     }
 
     pub fn finish(&mut self, writer: &mut Writer<E::Meta>) {
+        self.close(writer, Ledger::detach);
+    }
+
+    fn close(&mut self, writer: &mut Writer<E::Meta>, leave: fn(&mut Ledger)) {
         for lane in &mut self.lanes {
             lane.assembly.abort(writer);
-            lane.ledger.detach();
+            leave(&mut lane.ledger);
         }
         self.idle();
         let unreported = self.lanes.iter_mut().filter_map(|lane| lane.loss.take());

@@ -1,7 +1,7 @@
 use {
     super::*,
     std::{
-        sync::atomic::Ordering::Relaxed,
+        sync::atomic::Ordering::{Relaxed, Release},
         task::{Context, Wake, Waker},
         thread,
     },
@@ -309,4 +309,21 @@ fn ports_have_no_fixed_cap() {
         let mut cursor = port.start();
         assert_eq!(id_of(port.read(&mut cursor)), 7);
     }
+}
+
+#[test]
+fn an_observer_that_loaded_the_head_before_an_eviction_and_the_tail_after_it_counts_no_record() {
+    let Opened {
+        mut writer,
+        observer,
+        ..
+    } = open_tiny::<u64>(MIN_SEGMENT_BYTES, 4, 1);
+    writer.put(&[1; 8], 1, 1);
+    writer.put(&[2; 8], 2, 2);
+    writer.end_sweep(SweepStats::default());
+    assert_eq!(observer.retained_records(), 2);
+
+    observer.journal.control.tail.store(3, Release);
+
+    assert_eq!(observer.retained_records(), 0);
 }

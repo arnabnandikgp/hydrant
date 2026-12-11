@@ -150,7 +150,7 @@ mod linux {
     }
 
     #[test]
-    fn attempts_made_while_the_stream_was_off_are_covered_by_the_reconnect() {
+    fn attempts_made_while_the_stream_was_off_are_reported_by_the_first_head_after_the_reconnect() {
         const BEFORE: u32 = 2;
         const WHILE_OFF: u32 = 3;
         const AFTER: u32 = 2;
@@ -175,7 +175,11 @@ mod linux {
         followed.until_reconnected(&mut reader);
         followed.drain(&mut reader);
 
-        assert_eq!(followed.gaps, [Cause::Reconnected]);
+        let missed = Cause::MissedBeforeAttach {
+            lane: 0,
+            events: u64::from(WHILE_OFF),
+        };
+        assert_eq!(followed.gaps, [Cause::Reconnected, missed]);
         let delivered: Vec<u32> = (0..BEFORE)
             .chain(BEFORE + WHILE_OFF..BEFORE + WHILE_OFF + AFTER)
             .collect();
