@@ -273,7 +273,7 @@ impl<M: Plain, S: Source<M>, W: Wire> Fanout<M, S, W> {
         let body = event_body::<M>(event.len);
         let bytes = frame_bytes(body);
         if bytes > self.largest_frame {
-            return 0;
+            return self.stage_oversized(event.horizon);
         }
         self.stream.note_horizon(event.horizon);
         event.encode(self.open(Kind::Event, body, event.position));
@@ -284,6 +284,12 @@ impl<M: Plain, S: Source<M>, W: Wire> Fanout<M, S, W> {
         });
         self.copy_chunk();
         bytes
+    }
+
+    // the shape is offered for the largest payload the journal says it records, so an event past it means the journal broke its word: the readers are told of the loss as a gap that resumes past the event's horizon
+    fn stage_oversized(&mut self, horizon: u64) -> usize {
+        self.stream.note_horizon(horizon);
+        self.stage_gap(Cause::Abandoned, horizon.saturating_add(1))
     }
 
     fn copy_chunk(&mut self) {

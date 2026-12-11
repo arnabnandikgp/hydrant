@@ -844,6 +844,24 @@ fn a_large_event_torn_at_any_chunk_is_stepped_over_by_readers_before_inside_and_
     }
 }
 
+#[test]
+fn an_event_larger_than_the_shape_was_offered_for_reaches_the_readers_as_a_gap_past_its_horizon() {
+    let mut rig = Rig::new(small(), Landing::Whole, 2);
+    rig.push(Item::event(1, TINY));
+    rig.push(Item::event(2, SMALL_PAYLOAD + LINE));
+    rig.push(Item::event(3, TINY));
+
+    let got = rig.settle(&[0, 1]);
+
+    let told = vec![
+        Got::event(1, TINY),
+        Got::Gap(Cause::Abandoned, horizon_of(2) + 1),
+        Got::event(3, TINY),
+    ];
+    assert_eq!(got, [told.clone(), told]);
+    assert_eq!(rig.copies(), 2);
+}
+
 fn written_to(rig: &Rig, lane: usize) -> u64 {
     rig.posts(lane).iter().map(|post| post.len as u64).sum()
 }

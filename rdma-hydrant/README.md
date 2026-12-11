@@ -75,7 +75,7 @@ cargo run --release -p solana-hydrant --example solana-rdma -- receive 192.168.1
 
 ## How it works
 
-Each reader connects over TCP. The reader allocates a ring sized for the largest event the journal can carry and registers it with its NIC. A door thread runs every handshake and watches every reader's connection, and hands each new reader to one serving thread.
+Each reader connects over TCP. The reader allocates a ring sized for the largest event the journal can carry and registers it with its NIC. An event larger than the journal said it carries is not sent: the readers receive a gap that resumes past its position. A door thread runs every handshake and watches every reader's connection, and hands each new reader to one serving thread.
 
 The serving thread follows the journal once. It copies each event once into one staging buffer, frames it, and seals it at both ends with the exporter's key and one global sequence, so every reader receives the same bytes. For each reader it then posts one RDMA write per batch from that staging buffer into the reader's ring, and a jump or a lap is one inline write of a single line.
 
