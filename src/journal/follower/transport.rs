@@ -21,7 +21,7 @@ impl<'a> Spare<'a> {
 
     pub(super) fn of_initialised(bytes: &'a mut [u8]) -> Self {
         let (at, len) = (bytes.as_mut_ptr(), bytes.len());
-        // SAFETY: `MaybeUninit<u8>` has the layout of `u8`, and a `Spare` only ever writes initialised bytes into what it covers
+        // SAFETY: `MaybeUninit<u8>` has the layout of `u8`, and what is written into a spare is initialised, but for the padding of a record out of the memory of its own writer, which goes to the follower's slot and to no buffer like this one
         Self::over(unsafe { slice::from_raw_parts_mut(at.cast::<MaybeUninit<u8>>(), len) })
     }
 
@@ -57,7 +57,7 @@ impl<'a> Spare<'a> {
     ///
     /// # Safety
     ///
-    /// The first `written` bytes at `next_write` were initialised, and `written` is at most `remaining`.
+    /// The first `written` bytes at `next_write` were written, and `written` is at most `remaining`. Each of them is initialised, unless it is padding of a record copied out of the memory of the journal's own writer, which leaves it unwritten: such a copy is for the follower's slot, which claims no byte initialised.
     #[cfg(any(target_os = "linux", test))]
     pub(crate) unsafe fn advance(&mut self, written: usize) {
         self.filled += written.min(self.remaining());

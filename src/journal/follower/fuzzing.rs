@@ -8,10 +8,13 @@ use {
         },
         transport::{Spare, Transport, Width},
     },
-    crate::journal::{
-        Cause, Ended, Lost, Observer, Opened, SweepStats, Writer, open_tiny,
-        record::{LARGE, Payload, Record},
-        region::CONTROL_BYTES,
+    crate::{
+        journal::{
+            Cause, Ended, Lost, Observer, Opened, SweepStats, Writer, open_tiny,
+            record::{LARGE, Payload, Record},
+            region::CONTROL_BYTES,
+        },
+        racy::atomic_copy_relaxed,
     },
     std::{
         cell::{Cell, RefCell},
@@ -19,7 +22,6 @@ use {
         mem::offset_of,
         ops::Range,
         rc::Rc,
-        slice,
     },
 };
 
@@ -122,8 +124,12 @@ fn snapshot(observer: &Observer<u64>) -> Vec<u8> {
     let region = &observer.journal.layout.region;
     // SAFETY: the header starts the region, and its length word is aligned and was written once when the region was laid out
     let len = unsafe { region.at(FILE_LEN_AT).cast::<u64>().read() } as usize;
-    // SAFETY: the region is one mapping of `len` bytes, and its only writer is on this thread and is not writing
-    unsafe { slice::from_raw_parts(region.at(0).as_ptr(), len) }.to_vec()
+    let mut bytes = Vec::<u8>::with_capacity(len);
+    // SAFETY: the region is one mapping of `len` bytes, its only writer is on this thread and is not writing, and the vector has room for `len` bytes and is no part of the region
+    unsafe { atomic_copy_relaxed(region.at(0).as_ptr(), bytes.as_mut_ptr().cast(), len) };
+    // SAFETY: the copy wrote the first `len` bytes, each one loaded in assembly: a load gives a value even for the padding of a record, which the writer left unwritten and a slice of bytes could not be made over
+    unsafe { bytes.set_len(len) };
+    bytes
 }
 
 fn whole(bytes: &[u8], at: usize) -> u64 {

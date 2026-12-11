@@ -23,7 +23,7 @@ use {
     std::{
         fmt, io,
         marker::PhantomData,
-        mem::{align_of, offset_of, size_of},
+        mem::{MaybeUninit, align_of, offset_of, size_of},
         ops::Range,
         path::Path,
         ptr,
@@ -169,19 +169,23 @@ pub enum Next<'f, M> {
     Gone,
 }
 
+/// The follower's own copy of one record.
+///
+/// It claims no byte initialised: a record has padding, which a writer in this process leaves unwritten, and a copy of the record out of that writer's memory carries the padding along. Only the discriminants are read as bytes, and they are fields.
 #[repr(C, align(64))]
-struct Slot([u8; SLOT_BYTES]);
+struct Slot([MaybeUninit<u8>; SLOT_BYTES]);
 
-fn tag(bytes: &[u8], at: usize) -> u32 {
-    let word = bytes[at..at + WORD].try_into().unwrap_or_default();
-    u32::from_le_bytes(word)
+fn tag(slot: &Slot, at: usize) -> u32 {
+    let word = slot.0[at..at + WORD].as_ptr().cast::<[u8; WORD]>();
+    // SAFETY: the pointer covers the four bytes just sliced, and they are initialised: the slot starts zeroed, a transport fills it from a file or a device, whose bytes all are, or from a record this process wrote, and the word is a discriminant, which the writer of a record always stores, the cause's whenever the kind is a gap
+    u32::from_le_bytes(unsafe { word.read() })
 }
 
-fn well_formed(bytes: &[u8]) -> bool {
-    let payload = matches!(tag(bytes, PAYLOAD_TAG_AT), INLINE_TAG | LARGE_TAG);
-    let kind = match tag(bytes, KIND_AT) {
+fn well_formed(slot: &Slot) -> bool {
+    let payload = matches!(tag(slot, PAYLOAD_TAG_AT), INLINE_TAG | LARGE_TAG);
+    let kind = match tag(slot, KIND_AT) {
         EVENT_TAG => true,
-        GAP_TAG => (tag(bytes, KIND_AT + KIND_BODY) as usize) < Cause::KINDS,
+        GAP_TAG => (tag(slot, KIND_AT + KIND_BODY) as usize) < Cause::KINDS,
         _ => false,
     };
     payload && kind
@@ -268,7 +272,7 @@ impl<M: Plain, T: Transport> Follower<M, T> {
             transport,
             geometry,
             cursor,
-            slot: Box::new(Slot([0; SLOT_BYTES])),
+            slot: Box::new(Slot([MaybeUninit::new(0); SLOT_BYTES])),
             held: None,
             gone: false,
             checked: Instant::now(),
@@ -460,7 +464,7 @@ impl<M: Plain, T: Transport> Follower<M, T> {
         let geometry = &self.geometry;
         let at = geometry.segment_at(place.slot) + place.index * geometry.record_bytes;
         let bytes = &mut self.slot.0[..geometry.record_bytes as usize];
-        let mut spare = Spare::of_initialised(bytes);
+        let mut spare = Spare::over(bytes);
         if self.transport.copy(at, &mut spare).is_err() || !spare.is_full() {
             return Advance::Failed;
         }
@@ -468,7 +472,7 @@ impl<M: Plain, T: Transport> Follower<M, T> {
         if !self.holds(place.slot, place.number) {
             return Advance::Lapped;
         }
-        match well_formed(&self.slot.0) {
+        match well_formed(&self.slot) {
             true => Advance::Record(place),
             false => Advance::Failed,
         }
