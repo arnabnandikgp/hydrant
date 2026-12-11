@@ -38,6 +38,7 @@ use {
 const FIXED_THREADS: usize = 3;
 const DRAIN: Duration = Duration::from_secs(5);
 const PING_INTERVAL: Duration = Duration::from_secs(10);
+const NO_SHARDS: &str = "a server needs at least one shard to hand its connections to";
 
 pub struct ServeConfig<P: Protocol> {
     pub listen: Vec<Endpoint>,
@@ -110,6 +111,9 @@ pub fn start<P: Protocol>(
     shutdown: ShutdownSignal,
     config: ServeConfig<P>,
 ) -> io::Result<Server> {
+    if config.shards == 0 {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, NO_SHARDS));
+    }
     let tls = prepare_tls(&config)?;
     let Opened {
         writer,

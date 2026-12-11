@@ -253,12 +253,11 @@ impl Acceptor {
 
     fn hand_over(&mut self, stream: Accepted) {
         let loads: Vec<usize> = self.shards.iter().map(|shard| shard.load.open()).collect();
-        let shard = &self.shards[least_loaded(&loads, self.next)];
+        let shard = self.shards.get(least_loaded(&loads, self.next));
         self.next = self.next.wrapping_add(1);
-        let delivered = stream
-            .into_incoming()
-            .ok()
-            .and_then(|stream| shard.connections.send(stream).ok());
+        let delivered = shard
+            .zip(stream.into_incoming().ok())
+            .and_then(|(shard, stream)| shard.connections.send(stream).ok());
         if delivered.is_none() {
             self.dropped.record();
         }
@@ -435,6 +434,19 @@ mod tests {
         }
 
         assert_eq!(harness.dropped.count(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_connection_accepted_with_no_shard_to_take_it_is_counted_and_the_next_one_too() {
+        let harness = Harness::start(0).await;
+        let _first = harness.connect();
+        let _second = harness.connect();
+
+        while harness.dropped.count() < 2 {
+            tokio::task::yield_now().await;
+        }
+
+        assert_eq!(harness.dropped.count(), 2);
     }
 
     #[tokio::test]
