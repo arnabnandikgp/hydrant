@@ -154,7 +154,7 @@ impl Seats {
         }
     }
 
-    /// Records a seated reader whose connection is up. The one it replaces is cut unless it closes within the time a reader is given to switch.
+    /// Records a seated reader whose connection is up. The one it replaces is cut unless it closes within the time a reader is given to switch; a time too long for the clock to count is never over.
     pub(super) fn hold(&mut self, ticket: Ticket, seated: Seated, now: Instant) {
         if let Some(claim) = &seated.replacing {
             let replaced = self
@@ -162,7 +162,7 @@ impl Seats {
                 .iter_mut()
                 .find(|held| Arc::ptr_eq(&held.claimed, &claim.0));
             if let Some(replaced) = replaced {
-                replaced.cut_at = Some(now + self.switch_within);
+                replaced.cut_at = now.checked_add(self.switch_within);
             }
         }
         self.held.push(Held {
@@ -441,6 +441,20 @@ mod tests {
         let late = seats.overdue(now + SWITCH_WITHIN);
 
         assert_eq!((early, late), (vec![], vec![OLD]));
+    }
+
+    #[test]
+    fn a_time_to_switch_too_long_for_the_clock_to_count_cuts_no_one() {
+        let mut seats = Seats::new(SEATS, Duration::MAX);
+        let now = Instant::now();
+        let seat = seats.take().unwrap();
+        let _fan_out = seats.pin(&seat, STAGING);
+        seats.hold(OLD, seated(seat, OLD_TOKEN, None), now);
+        let (seat, claim) = granted(seats.replace(&OLD_TOKEN, HOME));
+
+        seats.hold(NEW, seated(seat, NEW_TOKEN, Some(claim)), now);
+
+        assert_eq!(seats.overdue(now + SWITCH_WITHIN), []);
     }
 
     #[test]

@@ -64,7 +64,7 @@ impl<M: Plain> Binding<M> {
         Self { limits, ..self }
     }
 
-    /// How long a reader that seeks may keep the connection it replaced open once the new one is up, 10 s unless set. `Remote` closes it at once; the exporter cuts one still open after this long, so a seat pins two staging buffers no longer.
+    /// How long a reader that seeks may keep the connection it replaced open once the new one is up, 10 s unless set. `Remote` closes it at once; the exporter cuts one still open after this long, so a seat pins two staging buffers no longer. A time too long for the clock to count, such as `Duration::MAX`, means it is never cut.
     pub fn replaced_within(self, within: Duration) -> Self {
         let limits = Limits {
             switch_within: within,
