@@ -93,6 +93,8 @@ pub(super) struct Push {
     capacity: u64,
     keys: Vec<Option<Keys>>,
     blocks: Vec<Arc<Block>>,
+    outstanding: Vec<u32>,
+    debts: Vec<Debt>,
     words: Vec<Mapped>,
     reaped: Reaped,
     rotation: usize,
@@ -108,6 +110,8 @@ impl Push {
             capacity: capacity as u64,
             keys: Vec::new(),
             blocks: Vec::new(),
+            outstanding: Vec::new(),
+            debts: Vec::new(),
             words: Vec::new(),
             reaped: Reaped::default(),
             rotation: 0,
@@ -157,9 +161,58 @@ impl Push {
         Ok(())
     }
 
-    fn enlist(&mut self, block: &Arc<Block>) {
-        if !self.blocks.iter().any(|known| Arc::ptr_eq(known, block)) {
-            self.blocks.push(Arc::clone(block));
+    fn enlist(&mut self, block: &Arc<Block>) -> usize {
+        match self
+            .blocks
+            .iter()
+            .position(|known| Arc::ptr_eq(known, block))
+        {
+            Some(known) => known,
+            None => {
+                self.blocks.push(Arc::clone(block));
+                self.outstanding.push(0);
+                self.blocks.len() - 1
+            }
+        }
+    }
+
+    fn open_debt(&mut self, reader: Reader, block: usize) {
+        if self.debts.len() <= reader.slot() {
+            self.debts.resize_with(reader.slot() + 1, Debt::default);
+        }
+        self.debts[reader.slot()] = Debt {
+            reader: Some(reader),
+            block,
+            posts: 0,
+        };
+    }
+
+    fn owed(&mut self, reader: Reader, posted: io::Result<Posted>) -> io::Result<Posted> {
+        let debt = &mut self.debts[reader.slot()];
+        if matches!(posted, Ok(Posted::Sent)) && debt.reader == Some(reader) {
+            debt.posts += 1;
+            self.outstanding[debt.block] += 1;
+        }
+        posted
+    }
+
+    fn repaid(&mut self, reader: Reader) {
+        let Some(debt) = self.debts.get_mut(reader.slot()) else {
+            return;
+        };
+        if debt.reader == Some(reader) && debt.posts > 0 {
+            debt.posts -= 1;
+            self.outstanding[debt.block] -= 1;
+        }
+    }
+
+    fn forgive(&mut self, reader: Reader) {
+        let Some(debt) = self.debts.get_mut(reader.slot()) else {
+            return;
+        };
+        if debt.reader == Some(reader) {
+            self.outstanding[debt.block] -= debt.posts;
+            *debt = Debt::default();
         }
     }
 
@@ -177,17 +230,18 @@ impl Push {
 
     fn reap(&mut self) -> io::Result<bool> {
         for _ in 0..self.blocks.len() {
-            let block = &self.blocks[self.rotation % self.blocks.len()];
+            let at = self.rotation % self.blocks.len();
             self.rotation = self.rotation.wrapping_add(1);
-            if self.reaped.fill_from(block)? {
+            if self.outstanding[at] > 0 && self.reaped.fill_from(&self.blocks[at])? {
                 return Ok(true);
             }
         }
         Ok(false)
     }
 
-    fn completed(&self, entry: &IbvWc) -> Option<Completion> {
+    fn completed(&mut self, entry: &IbvWc) -> Option<Completion> {
         let reader = Reader::from_bits(entry.wr_id & READER_MASK);
+        self.repaid(reader);
         if entry.status != WC_SUCCESS {
             return Some(Completion::Failed { reader });
         }
@@ -214,7 +268,8 @@ impl Wire for Push {
         let block = lane.pair.block();
         self.register(block, slab)?;
         self.grow_words(reader.slot())?;
-        self.enlist(block);
+        let block = self.enlist(block);
+        self.open_debt(reader, block);
         Ok(())
     }
 
@@ -236,7 +291,8 @@ impl Wire for Push {
             rkey: lane.landing.ring_rkey,
             len: u32::try_from(range.len()).map_err(io::Error::other)?,
         };
-        lane.pair.post(&transfer)
+        let posted = lane.pair.post(&transfer);
+        self.owed(reader, posted)
     }
 
     fn line(
@@ -248,8 +304,10 @@ impl Wire for Push {
     ) -> io::Result<Posted> {
         let remote = lane.ring(at, LINE, self.capacity)?;
         let id = Tag::Line.id(reader);
-        lane.pair
-            .post_line(id, &line, remote, lane.landing.ring_rkey)
+        let posted = lane
+            .pair
+            .post_line(id, &line, remote, lane.landing.ring_rkey);
+        self.owed(reader, posted)
     }
 
     fn read_consumed(&mut self, reader: Reader, lane: &Lane) -> io::Result<Posted> {
@@ -263,11 +321,13 @@ impl Wire for Push {
             rkey: lane.landing.control_rkey,
             len: WORD as u32,
         };
-        lane.pair.post(&transfer)
+        let posted = lane.pair.post(&transfer);
+        self.owed(reader, posted)
     }
 
     fn poll(&mut self) -> io::Result<Option<Completion>> {
         if let Ok(reader) = self.released.try_recv() {
+            self.forgive(reader);
             return Ok(Some(Completion::Released { reader }));
         }
         loop {
@@ -293,6 +353,13 @@ impl Wire for Push {
             let _ = self.release.send(reader);
         }
     }
+}
+
+#[derive(Default)]
+struct Debt {
+    reader: Option<Reader>,
+    block: usize,
+    posts: u32,
 }
 
 #[derive(Default)]
