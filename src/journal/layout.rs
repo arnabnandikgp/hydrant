@@ -31,6 +31,8 @@ const _: () = {
         heads_at + MOST_SEGMENTS * size_of::<SegmentHead>() <= CONTROL_BYTES,
         "the control words of the largest pool a budget yields fit their region"
     );
+    assert!(PIN_SLOTS * MOST_PORTS + 2 <= MOST_SEGMENTS);
+    assert!(PIN_SLOTS * (MOST_PORTS + 1) + 2 > MOST_SEGMENTS);
 };
 
 #[repr(C)]
@@ -216,12 +218,6 @@ mod tests {
         }
         let widest = (MOST_SEGMENTS + 1) * MIN_SEGMENT_BYTES - 1;
         assert_eq!(widest / segment_bytes_for(widest), MOST_SEGMENTS);
-    }
-
-    #[test]
-    fn the_most_ports_fit_the_widest_pool_and_one_more_never_does() {
-        assert!(PIN_SLOTS * MOST_PORTS + 2 <= MOST_SEGMENTS);
-        assert!(PIN_SLOTS * (MOST_PORTS + 1) + 2 > MOST_SEGMENTS);
     }
 
     #[test]
