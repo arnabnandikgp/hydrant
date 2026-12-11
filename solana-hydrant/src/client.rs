@@ -9,7 +9,9 @@ use {
     std::{ops::Range, path::Path},
 };
 
+/// A later version may add a field: it is read by field and never built or matched in full outside this crate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Account<'r> {
     pub slot: u64,
     pub pubkey: Pubkey,
