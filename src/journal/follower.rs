@@ -51,8 +51,11 @@ const _: () = {
     assert!(offset_of!(Record<[u64; 10]>, kind) == KIND_AT);
 };
 
-/// An implementor promises that the type is `#[repr(C)]`, holds no pointer and is valid for every bit pattern, and changes the schema tag with its layout.
-#[allow(clippy::missing_safety_doc)]
+/// A record that a follower may read out of memory another process wrote.
+///
+/// # Safety
+///
+/// The type is `#[repr(C)]`, holds no pointer or reference, and is valid for every bit pattern, padding included. Its schema tag changes whenever its layout does.
 pub unsafe trait Plain: Meta {}
 
 pub trait Schema: Plain {
@@ -163,12 +166,6 @@ pub enum Next<'f, M> {
 
 #[repr(C, align(64))]
 struct Slot([u8; SLOT_BYTES]);
-
-fn restore(out: &mut Vec<u8>, kept: usize, outcome: Copied) -> Copied {
-    // SAFETY: the first `kept` bytes were initialised before the vector was cleared, and a spare only ever receives initialised bytes
-    unsafe { out.set_len(kept) };
-    outcome
-}
 
 fn tag(bytes: &[u8], at: usize) -> u32 {
     let word = bytes[at..at + WORD].try_into().unwrap_or_default();
@@ -295,26 +292,23 @@ impl<M: Plain, T: Transport> Follower<M, T> {
         self.fetch(&held, at, &mut Spare::of_initialised(out))
     }
 
-    /// On `Lapped` or `Refused` the vector keeps its length, though its old bytes may have been overwritten.
+    /// On `Whole` the vector holds exactly the range. On `Refused` it is untouched. On `Lapped` it is left empty, because the copy may already have overwritten what it held.
     pub fn copy_into(&mut self, range: Range<usize>, out: &mut Vec<u8>) -> Copied {
         let Some((held, at)) = self.reach(&range) else {
             return Copied::Refused;
         };
-        let (kept, wanted) = (out.len(), range.len());
-        out.clear();
-        if out.try_reserve(wanted).is_err() {
-            return restore(out, kept, Copied::Refused);
+        let wanted = range.len();
+        if out.try_reserve(wanted.saturating_sub(out.len())).is_err() {
+            return Copied::Refused;
         }
+        out.clear();
         let mut spare = Spare::over(&mut out.spare_capacity_mut()[..wanted]);
         let copied = self.fetch(&held, at, &mut spare);
-        match copied {
-            Copied::Whole => {
-                // SAFETY: a whole fetch filled the spare, so the first `wanted` bytes are initialised
-                unsafe { out.set_len(wanted) };
-                copied
-            }
-            other => restore(out, kept, other),
+        if copied == Copied::Whole {
+            // SAFETY: a whole fetch filled the spare, so the first `wanted` bytes are initialised
+            unsafe { out.set_len(wanted) };
         }
+        copied
     }
 
     pub fn held_seq(&self) -> Option<u64> {
@@ -466,13 +460,12 @@ impl<M: Plain, T: Transport> Follower<M, T> {
             return Advance::Failed;
         }
         atomic::fence(Acquire);
-        match (
-            self.holds(place.slot, place.number),
-            well_formed(&self.slot.0),
-        ) {
-            (false, _) => Advance::Lapped,
-            (true, false) => Advance::Failed,
-            (true, true) => Advance::Record(place),
+        if !self.holds(place.slot, place.number) {
+            return Advance::Lapped;
+        }
+        match well_formed(&self.slot.0) {
+            true => Advance::Record(place),
+            false => Advance::Failed,
         }
     }
 
