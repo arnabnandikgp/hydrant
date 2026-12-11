@@ -2,6 +2,7 @@ use {
     super::{
         door::{Door, Inside, Limits, MOST_GREETINGS, MOST_SLOT_READERS, Sharing},
         reaper::Reaper,
+        seats::SWITCH_WITHIN,
         serving::{Parted, Serving},
     },
     crate::{Counters, Pace, Secret, Stop, landing::Key},
@@ -13,6 +14,7 @@ use {
         path::{Path, PathBuf},
         sync::mpsc,
         thread,
+        time::Duration,
     },
 };
 
@@ -52,6 +54,15 @@ impl<M: Plain> Binding<M> {
         Self { limits, ..self }
     }
 
+    /// How long a reader that seeks may keep the connection it replaced open once the new one is up, 10 s unless set. `Remote` closes it at once; the exporter cuts one still open after this long, so a seat pins two staging buffers no longer.
+    pub fn replaced_within(self, within: Duration) -> Self {
+        let limits = Limits {
+            switch_within: within,
+            ..self.limits
+        };
+        Self { limits, ..self }
+    }
+
     pub fn bind(self, addr: impl ToSocketAddrs) -> io::Result<Exporter<M>> {
         let listener = TcpListener::bind(addr)?;
         listener.set_nonblocking(true)?;
@@ -85,6 +96,7 @@ impl<M: Plain> Exporter<M> {
             limits: Limits {
                 greetings: MOST_GREETINGS,
                 slot_readers: MOST_SLOT_READERS,
+                switch_within: SWITCH_WITHIN,
             },
             meta: PhantomData,
         }
@@ -127,6 +139,7 @@ impl<M: Plain> Exporter<M> {
                 gone: heard,
                 shared: sharing.clone(),
                 ended: ended.clone(),
+                counters: self.counters.clone(),
             },
         );
         let door = thread::Builder::new()

@@ -7,6 +7,7 @@ use {
         net::{SocketAddr, ToSocketAddrs},
         ops::Range,
         path::Path,
+        time::Duration,
     },
 };
 
@@ -28,6 +29,10 @@ impl<M: Plain> Binding<M> {
     }
 
     pub fn handshakes(self, _most: usize) -> Self {
+        self
+    }
+
+    pub fn replaced_within(self, _within: Duration) -> Self {
         self
     }
 

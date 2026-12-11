@@ -6,12 +6,13 @@ use {
         port::Port,
         proof::{self, Pact},
         push::Lane,
-        seats::{Seat, Seated, Seats, Token},
+        seats::{Pinned, Replacing, Seated, Seats, Token},
         socket::Watched,
         verbs::{AckTimeout, Admits, Block, Domain, Link, QueuePair},
     },
     crate::{
-        Secret, Stop,
+        Counters, Secret, Stop,
+        control::Seating,
         landing::{Key, Shape},
     },
     hydrant::journal::{Follower, Plain},
@@ -47,11 +48,12 @@ pub(super) const MOST_SLOT_READERS: usize = 32;
 pub(super) struct Limits {
     pub(super) greetings: usize,
     pub(super) slot_readers: usize,
+    pub(super) switch_within: Duration,
 }
 
 pub(super) enum Begin<M: Plain> {
     Head(Option<Follower<M>>),
-    Slot(Follower<M>, Option<Seat>),
+    Slot(Follower<M>, Option<Pinned>),
 }
 
 /// Whether the serving thread has a journal to share with the readers that start at the head.
@@ -92,6 +94,7 @@ pub(super) struct Inside<M: Plain> {
     pub(super) gone: Receiver<Ticket>,
     pub(super) shared: Sharing,
     pub(super) ended: Stop,
+    pub(super) counters: Counters,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -111,6 +114,8 @@ pub(super) struct Door<M: Plain> {
     greetings: Vec<Greeting<M>>,
     established: Vec<Established>,
     next_ticket: Ticket,
+    counters: Counters,
+    seating: Seating,
 }
 
 impl<M: Plain> Door<M> {
@@ -128,6 +133,7 @@ impl<M: Plain> Door<M> {
             gone,
             shared,
             ended,
+            counters,
         } = inside;
         Self {
             listener,
@@ -137,7 +143,7 @@ impl<M: Plain> Door<M> {
                 secret,
                 devices: Vec::new(),
                 shared,
-                seats: Seats::new(limits.slot_readers),
+                seats: Seats::new(limits.slot_readers, limits.switch_within),
                 meta: PhantomData,
             },
             stop,
@@ -148,6 +154,8 @@ impl<M: Plain> Door<M> {
             greetings: Vec::new(),
             established: Vec::new(),
             next_ticket: 0,
+            counters,
+            seating: Seating::default(),
         }
     }
 
@@ -165,6 +173,7 @@ impl<M: Plain> Door<M> {
             }
             self.expire();
             self.cut_replaced();
+            self.publish();
         }
         Ok(())
     }
@@ -258,10 +267,13 @@ impl<M: Plain> Door<M> {
             seated,
             ..
         } = *admitted;
-        let seat = seated.as_ref().map(|seated| seated.seat.clone());
+        let seats = &self.admission.seats;
+        let pinned = seated
+            .as_ref()
+            .map(|seated| seats.pin(&seated.seat, shape.capacity()));
         let begin = match start {
             Start::Head => Begin::Head(self.admission.shared.wanted().then_some(follower)),
-            Start::Slot(_) => Begin::Slot(follower, seat),
+            Start::Slot(_) => Begin::Slot(follower, pinned),
         };
         let arrival = Arrival::Joined(Box::new(Newcomer {
             ticket,
@@ -305,6 +317,14 @@ impl<M: Plain> Door<M> {
     fn cut_replaced(&mut self) {
         for ticket in self.admission.seats.overdue(Instant::now()) {
             self.drop_reader(ticket);
+        }
+    }
+
+    fn publish(&mut self) {
+        let seating = self.admission.seats.seating();
+        if seating != self.seating {
+            self.seating = seating;
+            self.counters.seat(seating);
         }
     }
 
@@ -680,13 +700,23 @@ impl<M: Plain> Admission<M> {
         })
     }
 
-    /// The seat of the reader the caller replaces when its token says so, and a free one otherwise.
+    /// The seat of the reader the caller replaces when its token says so, and a free one for a caller that replaces none.
     fn seated(&mut self, replacing: Option<&Token>, stream: &TcpStream) -> Result<Seated, Refusal> {
         let from = stream.peer_addr()?.ip();
-        let replaced = replacing.and_then(|token| self.seats.replace(token, from));
+        let replaced = match replacing {
+            Some(token) => self.seats.replace(token, from),
+            None => Replacing::Unknown,
+        };
         let (seat, replacing) = match replaced {
-            Some((seat, claim)) => (seat, Some(claim)),
-            None => (self.seats.take().ok_or(Refusal::Busy)?, None),
+            Replacing::Seat(seat, claim) => (seat, Some(claim)),
+            Replacing::Settling => return Err(Refusal::Settling),
+            Replacing::Unknown => match self.seats.take() {
+                Some(seat) => (seat, None),
+                None => {
+                    self.seats.refuse();
+                    return Err(Refusal::Busy);
+                }
+            },
         };
         Ok(Seated {
             seat,
@@ -817,10 +847,13 @@ mod tests {
         super::{
             super::{
                 proof::{self, TAG},
+                remote,
+                seats::SWITCH_WITHIN,
                 test_address,
             },
             *,
         },
+        crate::SeekError,
         hydrant::journal::{Incomplete, JournalConfig, Opened, SweepStats, Writer, open},
         std::{fs, net::Ipv6Addr, process, sync::mpsc},
     };
@@ -833,6 +866,8 @@ mod tests {
     const LARGEST_UPDATE: usize = 64 << 10;
     const HELD_SLOT: u64 = 3;
     const UNHELD_SLOT: u64 = 0;
+    const STAGING: usize = 1 << 20;
+    const RELEASED_AT_TRY: usize = 4;
     const OLD: Ticket = 1;
     const NEW: Ticket = 2;
     const WRONG_TOKEN: Token = [0xee; size_of::<Token>()];
@@ -888,7 +923,7 @@ mod tests {
             secret: Some(secret(SECRET_BYTE)),
             devices: Vec::new(),
             shared: Sharing::new(),
-            seats: Seats::new(MOST_SLOT_READERS),
+            seats: Seats::new(MOST_SLOT_READERS, SWITCH_WITHIN),
             meta: PhantomData,
         }
     }
@@ -963,10 +998,12 @@ mod tests {
             gone,
             shared: Sharing::new(),
             ended: Stop::default(),
+            counters: Counters::default(),
         };
         let limits = Limits {
             greetings: MOST_GREETINGS,
             slot_readers: MOST_SLOT_READERS,
+            switch_within: SWITCH_WITHIN,
         };
         let share = guarded().share;
         let door = Door::new(
@@ -1014,7 +1051,7 @@ mod tests {
     }
 
     /// A journal that holds `HELD_SLOT`, a connected stream to admit callers over, and an admission with one seat.
-    struct Seating {
+    struct OneSeat {
         dir: PathBuf,
         stream: TcpStream,
         admission: Admission<u64>,
@@ -1022,8 +1059,8 @@ mod tests {
         _writer: Writer<u64>,
     }
 
-    impl Seating {
-        fn of_one_seat(name: &str) -> Self {
+    impl OneSeat {
+        fn over(name: &str) -> Self {
             let dir = std::env::temp_dir().join(format!("rdma-hydrant-{name}-{}", process::id()));
             let _ = fs::remove_dir_all(&dir);
             let config = JournalConfig::sized_for(LARGEST_UPDATE, 1);
@@ -1038,7 +1075,7 @@ mod tests {
             let (stream, _) = listener.accept().unwrap();
             let admission = Admission::<u64> {
                 share: dir.clone(),
-                seats: Seats::new(1),
+                seats: Seats::new(1, SWITCH_WITHIN),
                 ..guarded()
             };
             Self {
@@ -1067,19 +1104,19 @@ mod tests {
         }
 
         /// What the door does once a seated reader's connection is up, returning the seat its fan-out holds.
-        fn establish(&mut self, ticket: Ticket, admitted: Admitted<u64>) -> Seat {
+        fn establish(&mut self, ticket: Ticket, admitted: Admitted<u64>) -> Pinned {
             let seated = admitted.seated.expect("a seated reader");
-            let fan_out = seated.seat.clone();
+            let fan_out = self.admission.seats.pin(&seated.seat, STAGING);
             self.admission.seats.hold(ticket, seated, Instant::now());
             fan_out
         }
 
-        fn taken(&self) -> usize {
-            self.admission.seats.taken()
+        fn taken(&self) -> u64 {
+            self.admission.seats.seating().seats
         }
     }
 
-    impl Drop for Seating {
+    impl Drop for OneSeat {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.dir);
         }
@@ -1092,7 +1129,7 @@ mod tests {
     #[test]
     #[ignore = "needs an RDMA device"]
     fn a_seat_is_given_back_by_a_handshake_that_dies_and_by_an_admission_that_fails() {
-        let mut seating = Seating::of_one_seat("seats");
+        let mut seating = OneSeat::over("seats");
 
         let unheld = seating.admit(UNHELD_SLOT, None).err();
         let seated = seating.admit(HELD_SLOT, None);
@@ -1112,7 +1149,7 @@ mod tests {
     #[test]
     #[ignore = "needs an RDMA device"]
     fn a_replacement_is_admitted_on_its_readers_seat_and_a_wrong_or_replayed_token_is_busy() {
-        let mut seating = Seating::of_one_seat("replaced-seat");
+        let mut seating = OneSeat::over("replaced-seat");
         let first = seating.admit(HELD_SLOT, None).unwrap();
         let issued = token(&first);
         let _fan_out = seating.establish(OLD, first);
@@ -1126,15 +1163,57 @@ mod tests {
         let reissued = token(replacement.as_ref().unwrap());
         assert_ne!(reissued, issued);
         assert_eq!(wrong, Some(Refusal::Busy));
-        assert_eq!(replayed, Some(Refusal::Busy));
+        assert_eq!(replayed, Some(Refusal::Settling));
         assert_eq!(newcomer, Some(Refusal::Busy));
         assert_eq!(taken, 1);
     }
 
     #[test]
     #[ignore = "needs an RDMA device"]
+    fn a_seek_right_after_a_seek_is_retried_until_the_first_ones_queue_pair_is_released() {
+        let mut seating = OneSeat::over("settling");
+        let first = seating.admit(HELD_SLOT, None).unwrap();
+        let issued = token(&first);
+        let replaced = seating.establish(OLD, first);
+        let second = seating.admit(HELD_SLOT, Some(issued)).unwrap();
+        let reissued = token(&second);
+        let _fan_out = seating.establish(NEW, second);
+        seating.admission.seats.vacate(OLD);
+
+        let held_back = seating.admit(HELD_SLOT, Some(reissued)).err();
+        let (mut replaced, mut tries) = (Some(replaced), 0);
+        let third = remote::settled(|| {
+            tries += 1;
+            if tries == RELEASED_AT_TRY {
+                replaced = None;
+            }
+            Ok(seating.admit(HELD_SLOT, Some(reissued))?)
+        });
+
+        assert_eq!(held_back, Some(Refusal::Settling));
+        assert_eq!(tries, RELEASED_AT_TRY);
+        assert!(third.is_ok());
+        let seats = seating.admission.seats.seating();
+        assert_eq!((seats.seats, seats.busy), (1, 0));
+    }
+
+    #[test]
+    fn a_seat_that_never_settles_is_waited_for_no_longer_than_the_wait_and_then_is_busy() {
+        let began = Instant::now();
+
+        let waited = remote::settled(|| Err::<(), _>(Refusal::Settling.into()));
+
+        assert!(began.elapsed() >= remote::SETTLE_WITHIN);
+        assert!(matches!(
+            waited.map_err(SeekError::from),
+            Err(SeekError::Busy)
+        ));
+    }
+
+    #[test]
+    #[ignore = "needs an RDMA device"]
     fn a_replacement_that_dies_or_is_refused_leaves_its_reader_seated_and_replaceable() {
-        let mut seating = Seating::of_one_seat("dead-replacement");
+        let mut seating = OneSeat::over("dead-replacement");
         let first = seating.admit(HELD_SLOT, None).unwrap();
         let issued = token(&first);
         let fan_out = seating.establish(OLD, first);
@@ -1161,7 +1240,7 @@ mod tests {
     #[test]
     #[ignore = "needs an RDMA device"]
     fn a_reader_that_dies_while_it_is_replaced_leaves_one_seat_to_its_replacement_and_then_none() {
-        let mut seating = Seating::of_one_seat("dead-reader");
+        let mut seating = OneSeat::over("dead-reader");
         let first = seating.admit(HELD_SLOT, None).unwrap();
         let issued = token(&first);
         let fan_out = seating.establish(OLD, first);

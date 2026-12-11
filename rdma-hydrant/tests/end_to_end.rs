@@ -90,6 +90,8 @@ const MOVED_PROVEN: &str = "moved-proven";
 const BOUNDED: &str = "bounded";
 const HUGE: &str = "huge";
 const SEATS: usize = 2;
+const BACK_TO_BACK: usize = 8;
+const REFUSED_WHILE_FULL: u64 = 3;
 const READING: usize = 12;
 const NO_LONGER_READING: usize = 4;
 const STOP_BOUND: Duration = Duration::from_secs(2);
@@ -585,11 +587,18 @@ fn every_seated_reader_moves_at_once(name: &str, secret: Option<&Secret>) {
         moving.into_iter().map(|moving| moving.join()).collect()
     });
     let full_after = past.seek_to(SLOT);
+    let began = Instant::now();
     let moved_again: Vec<_> = seated
         .iter_mut()
-        .map(|reader| seek_when_not_busy(&mut reader.remote, SLOT))
+        .flat_map(|reader| (0..BACK_TO_BACK).map(|_| reader.remote.seek_to(SLOT)))
         .collect();
+    eprintln!(
+        "{} seeks with no pause took {:?}",
+        moved_again.len(),
+        began.elapsed()
+    );
     let full_at_last = past.seek_to(SLOT);
+    let settled = exporter.snapshot_when(|seats| seats.stagings == SEATS as u64);
     for reader in &mut seated {
         reader.ids.clear();
     }
@@ -615,6 +624,12 @@ fn every_seated_reader_moves_at_once(name: &str, secret: Option<&Secret>) {
     for moved in moved_again.into_iter().chain([past_gets_in]) {
         assert!(moved.is_ok(), "{moved:?}");
     }
+    let seats = SEATS as u64;
+    assert_eq!(
+        (settled.seats, settled.replacing, settled.stagings),
+        (seats, 0, seats)
+    );
+    assert_eq!(settled.busy, REFUSED_WHILE_FULL);
     for read in read {
         assert_eq!(read, (SLOT..FLEET_EVENTS).collect::<Vec<_>>());
     }
@@ -642,7 +657,7 @@ fn follow_seeking_back_when_lapped(reader: &mut Tracked, last: u64) {
         reader.step(fleet_payload);
         if reader.laps > laps {
             let wanted = reader.ids.last().map_or(SLOT, |id| id + 1);
-            seek_when_not_busy(&mut reader.remote, wanted).unwrap();
+            reader.remote.seek_to(wanted).unwrap();
         }
     }
 }

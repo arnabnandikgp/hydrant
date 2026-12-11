@@ -1,0 +1,299 @@
+use {
+    super::{
+        exporter::Exporter,
+        handshake::{Challenge, Endpoint, Hello, Offer, Proof, Refusal, Start},
+        port::Port,
+        proof,
+        remote::{Moving, Remote, Unstarted},
+        seats::Token,
+        test_address,
+    },
+    crate::{ConnectError, Counters, Pace, Secret, Snapshot, Stop, landing::Payloads},
+    hydrant::journal::{
+        JournalConfig, Next, Opened, Plain, Schema, Source, SweepStats, Writer, open,
+    },
+    std::{
+        fs,
+        io::{self, Read, Write},
+        net::{SocketAddr, TcpStream},
+        path::PathBuf,
+        process,
+        thread::{self, JoinHandle},
+        time::{Duration, Instant},
+    },
+};
+
+const SCHEMA: u64 = 0x5EA7;
+const LARGEST_UPDATE: usize = 64 << 10;
+const FIRST: u64 = 2;
+const WRITTEN_AT_FIRST: u64 = 8;
+const WRITTEN_LATER: u64 = 8;
+const ONE_SEAT: usize = 1;
+const CUT_AFTER: Duration = Duration::from_secs(1);
+const CUT_SLACK: Duration = Duration::from_secs(1);
+const NEVER_CUT: Duration = Duration::from_secs(600);
+const PATIENCE: Duration = Duration::from_secs(20);
+const SETTLE: Duration = Duration::from_millis(1);
+const MTU: u32 = 3;
+const SECRET_BYTE: u8 = 0x5a;
+
+#[derive(Clone, Copy)]
+#[repr(C)]
+struct Id(u64);
+
+// SAFETY: a repr(C) struct of one integer holds no pointer and is valid for every bit pattern
+unsafe impl Plain for Id {}
+
+impl Schema for Id {
+    const SCHEMA: u64 = SCHEMA;
+}
+
+/// A journal written here and an exporter of one seat over it, serving on its own thread.
+struct Served {
+    dir: PathBuf,
+    writer: Writer<Id>,
+    written: u64,
+    addr: SocketAddr,
+    secret: Option<Secret>,
+    stop: Stop,
+    counters: Counters,
+    serving: Option<JoinHandle<io::Result<()>>>,
+}
+
+impl Served {
+    fn on_one_seat(name: &str, secret: Option<&Secret>, replaced_within: Duration) -> Self {
+        let dir = std::env::temp_dir().join(format!("rdma-hydrant-{name}-{}", process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let config = JournalConfig::sized_for(LARGEST_UPDATE, 1);
+        let Opened { writer, .. } = open::<Id>(config.shared_at(&dir, SCHEMA).unwrap()).unwrap();
+        let binding = Exporter::<Id>::binding(&dir)
+            .slot_readers(ONE_SEAT)
+            .replaced_within(replaced_within);
+        let binding = match secret {
+            Some(secret) => binding.secret(secret),
+            None => binding,
+        };
+        let exporter = binding.bind((test_address(), 0)).unwrap();
+        let addr = exporter.local_addr().unwrap();
+        let (stop, counters) = (exporter.stopper(), exporter.counters());
+        let mut served = Self {
+            dir,
+            writer,
+            written: 0,
+            addr,
+            secret: secret.cloned(),
+            stop,
+            counters,
+            serving: None,
+        };
+        served.write(WRITTEN_AT_FIRST);
+        served.serving = Some(thread::spawn(move || exporter.serve(Pace::Parking)));
+        served
+    }
+
+    /// Writes `events` more, one a sweep, and returns the last one's slot.
+    fn write(&mut self, events: u64) -> u64 {
+        for _ in 0..events {
+            self.written += 1;
+            let slot = self.written;
+            self.writer.put(&slot.to_le_bytes(), Id(slot), slot);
+            self.writer.end_sweep(SweepStats::default());
+        }
+        self.written
+    }
+
+    /// Starts a connection from the first slot the journal holds whole, on the seat of the reader `replacing` was issued to when it is given.
+    fn start(&self, replacing: Option<Token>) -> Result<Remote<Id>, Unstarted> {
+        let moving = Moving {
+            start: Start::Slot(FIRST),
+            replacing,
+        };
+        Remote::start(self.addr, moving, Payloads::Copied, self.secret.clone())
+    }
+
+    fn seats(&self) -> Snapshot {
+        self.counters.snapshot()
+    }
+
+    fn seats_when(&self, reached: impl Fn(&Snapshot) -> bool) -> Snapshot {
+        let began = Instant::now();
+        let mut seats = self.seats();
+        while !reached(&seats) && began.elapsed() < PATIENCE {
+            thread::sleep(SETTLE);
+            seats = self.seats();
+        }
+        seats
+    }
+}
+
+impl Drop for Served {
+    fn drop(&mut self) {
+        self.stop.stop();
+        if let Some(serving) = self.serving.take() {
+            let _ = serving.join();
+        }
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// The seats, replacements in flight, stagings and busy refusals of a snapshot.
+fn seating(seats: &Snapshot) -> (u64, u64, u64, u64) {
+    (seats.seats, seats.replacing, seats.stagings, seats.busy)
+}
+
+/// Reads until the event at `last`, and says whether it came before the connection was gone.
+fn reads_to(remote: &mut Remote<Id>, last: u64) -> bool {
+    let began = Instant::now();
+    while began.elapsed() < PATIENCE {
+        match remote.next() {
+            Next::Event(event) if event.meta.0 == last => return true,
+            Next::Event(_) => {}
+            Next::Gone | Next::Ended(_) => return false,
+            _ => {
+                remote.park();
+            }
+        }
+    }
+    false
+}
+
+/// Waits for the connection to be gone, and returns how long that took and the most seats and stagings the exporter showed meanwhile.
+fn gone_after(remote: &mut Remote<Id>, served: &Served) -> (Option<Duration>, u64, u64) {
+    let began = Instant::now();
+    let (mut seats, mut stagings) = (0, 0);
+    while began.elapsed() < PATIENCE {
+        let shown = served.seats();
+        seats = seats.max(shown.seats);
+        stagings = stagings.max(shown.stagings);
+        match remote.next() {
+            Next::Gone => return (Some(began.elapsed()), seats, stagings),
+            _ => {
+                remote.park();
+            }
+        }
+    }
+    (None, seats, stagings)
+}
+
+/// A hello and the proof of it, as a caller holding the secret sent them over a handshake it then abandoned.
+struct Recorded {
+    hello: Vec<u8>,
+    proof: Vec<u8>,
+}
+
+fn record(served: &Served, secret: &Secret, replacing: Option<Token>) -> Recorded {
+    let nonce = proof::claim(Some(secret)).unwrap().unwrap();
+    let hello = Hello {
+        schema: SCHEMA,
+        endpoint: Endpoint {
+            qpn: 1,
+            psn: 2,
+            gid: Port::carrying(test_address()).unwrap().gid,
+            mtu: MTU,
+        },
+        start: Start::Slot(FIRST),
+        replacing,
+        nonce: Some(nonce),
+    }
+    .frame();
+    let mut stream = TcpStream::connect(served.addr).unwrap();
+    stream.write_all(&hello).unwrap();
+    let mut challenge = [0; Challenge::FRAME];
+    stream.read_exact(&mut challenge).unwrap();
+    let mut pact = Challenge::read(&challenge, secret, &nonce, &hello).unwrap();
+    let proof = Proof::frame(&mut pact);
+    stream.write_all(&proof).unwrap();
+    let mut offer = [0; Offer::FRAME];
+    stream.read_exact(&mut offer).unwrap();
+    let admitted = Offer::read(&offer, Some(&mut pact)).unwrap();
+    assert!(matches!(admitted, Offer::Admitted { .. }));
+    Recorded { hello, proof }
+}
+
+/// Says the recorded hello and proof again on a new connection, and returns the exporter's answer.
+fn replay(served: &Served, recorded: &Recorded) -> Offer {
+    let mut stream = TcpStream::connect(served.addr).unwrap();
+    stream.write_all(&recorded.hello).unwrap();
+    stream.write_all(&recorded.proof).unwrap();
+    let mut challenge = [0; Challenge::FRAME];
+    stream.read_exact(&mut challenge).unwrap();
+    let mut offer = [0; Offer::FRAME];
+    stream.read_exact(&mut offer).unwrap();
+    Offer::read(&offer, None).unwrap()
+}
+
+#[test]
+#[ignore = "needs an RDMA device"]
+fn a_copied_token_is_honoured_once_and_the_connection_it_replaced_is_cut_at_the_deadline() {
+    let mut served = Served::on_one_seat("cut", None, CUT_AFTER);
+    let mut old = served.start(None).unwrap();
+    let read_at_first = reads_to(&mut old, served.written);
+    let settled = served.seats_when(|seats| seats.stagings == 1);
+
+    let mut new = served.start(old.seat).unwrap();
+    let both = served.seats_when(|seats| seats.stagings == 2 && seats.replacing == 1);
+    let once_more = served.start(old.seat).err();
+    let newcomer = served.start(None).err();
+    let (cut_after, most_seats, most_stagings) = gone_after(&mut old, &served);
+    let last = served.write(WRITTEN_LATER);
+    let reads_on = reads_to(&mut new, last);
+    let left = served.seats_when(|seats| seats.stagings == 1 && seats.busy == 1);
+
+    assert!(read_at_first && reads_on);
+    assert_eq!(seating(&settled), (1, 0, 1, 0));
+    assert_eq!(seating(&both), (1, 1, 2, 0));
+    assert_eq!(both.staging_bytes, 2 * settled.staging_bytes);
+    assert!(settled.staging_bytes >= 2 * LARGEST_UPDATE as u64);
+    assert!(matches!(once_more, Some(Unstarted::Settling)));
+    assert!(matches!(
+        newcomer,
+        Some(Unstarted::Failed(ConnectError::Busy))
+    ));
+    let cut_after = cut_after.expect("the replaced connection is cut");
+    assert!(cut_after < CUT_AFTER + CUT_SLACK, "{cut_after:?}");
+    assert_eq!((most_seats, most_stagings), (1, 2));
+    assert_eq!(seating(&left), (1, 0, 1, 1));
+    assert_eq!(left.staging_bytes, settled.staging_bytes);
+}
+
+#[test]
+#[ignore = "needs an RDMA device"]
+fn a_connection_it_replaced_is_not_cut_before_the_deadline_the_exporter_was_given() {
+    let served = Served::on_one_seat("uncut", None, CUT_AFTER);
+    let mut old = served.start(None).unwrap();
+    let _new = served.start(old.seat).unwrap();
+    let up = Instant::now();
+
+    let (cut_after, ..) = gone_after(&mut old, &served);
+
+    let cut_after = up
+        .elapsed()
+        .min(cut_after.expect("the replaced connection is cut"));
+    assert!(cut_after + CUT_SLACK / 4 >= CUT_AFTER, "{cut_after:?}");
+}
+
+#[test]
+#[ignore = "needs an RDMA device"]
+fn a_replayed_hello_carrying_a_seated_readers_token_is_refused_and_the_reader_still_seeks() {
+    let secret = Secret::from_bytes([SECRET_BYTE; Secret::BYTES]);
+    let mut served = Served::on_one_seat("replayed", Some(&secret), NEVER_CUT);
+    let mut reader = served.start(None).unwrap();
+    let read_at_first = reads_to(&mut reader, served.written);
+    let recorded = record(&served, &secret, reader.seat);
+    let settled = served.seats_when(|seats| seats.stagings == 1 && seats.replacing == 0);
+
+    let replayed = replay(&served, &recorded);
+    let after_replay = served.seats();
+    let last = served.write(WRITTEN_LATER);
+    let unaffected = reads_to(&mut reader, last);
+    let sought = reader.seek_to(FIRST);
+    let reads_from_the_slot = reads_to(&mut reader, last);
+    let left = served.seats_when(|seats| seats.stagings == 1 && seats.replacing == 0);
+
+    assert!(matches!(replayed, Offer::Refused(Refusal::Unauthenticated)));
+    assert!(read_at_first && unaffected && reads_from_the_slot);
+    assert!(sought.is_ok(), "{sought:?}");
+    for seats in [settled, after_replay, left] {
+        assert_eq!(seating(&seats), (1, 0, 1, 0));
+    }
+}
