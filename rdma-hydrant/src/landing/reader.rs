@@ -26,6 +26,9 @@ pub(super) const STEPS_PER_NEXT: usize = 64;
 ///
 /// The exporter posts a frame's last line only after everything before it, so a matching tail seal means every earlier byte was sent; what has not landed is in flight, or lost and waiting for the transport to send it again. In flight is microseconds. A resend waits one acknowledgement timeout, which the two ends set to sixteen round trips, and the queue pair fails after seven of them, so a second covers every retry on a path whose round trip is under 9 ms and several on any longer one. A stream that is truly corrupt never delivers a byte either way; it only ends this much later.
 pub(super) const UNSETTLED_FOR: Duration = Duration::from_secs(1);
+/// How long a frame that failed its sum is left alone before it is summed again: several times what summing it costs, so a reader that waits on a frame spends most of the wait not reading it.
+const RECHECK_PER_LINE: Duration = Duration::from_nanos(16);
+pub(super) const RECHECK_AT_LEAST: Duration = Duration::from_micros(10);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Payloads {
@@ -39,8 +42,8 @@ pub struct LandingReader<M: Plain, L: Liveness> {
     key: Key,
     seed: Seed,
     largest_frame: usize,
-    /// A copying reader's own copy of the frame it last checked: the bytes its sum was taken over, and the only bytes it delivers.
-    own: Vec<u8>,
+    /// A copying reader's own copy of the frame it last checked, from the buffer's start: the bytes its sum was taken over, and the only bytes it delivers.
+    own: Box<[u8]>,
     seq: u64,
     position: u64,
     cleared: u64,
@@ -63,7 +66,7 @@ impl<M: Plain, L: Liveness> LandingReader<M, L> {
             key,
             seed: Seed::of(key),
             largest_frame: shape.largest_frame(),
-            own: Vec::with_capacity(own),
+            own: vec![0; own].into_boxed_slice(),
             seq: 0,
             position: 0,
             cleared: 0,
@@ -128,7 +131,7 @@ impl<M: Plain, L: Liveness> LandingReader<M, L> {
             return None;
         }
         let header = Header::of(self.region.word(at + HEADER_AT));
-        if header.body > self.largest_frame || header.bytes() > self.room_to_end() {
+        if header.bytes() > self.largest_frame.min(self.room_to_end()) {
             return None;
         }
         let sealed = self.region.word(at + header.bytes() - WORD) == seal;
@@ -147,15 +150,18 @@ impl<M: Plain, L: Liveness> LandingReader<M, L> {
         if header.kind == Some(Kind::Skip) {
             return Landed::Skip(header.bytes());
         }
+        if self.settling() {
+            return Landed::Pending;
+        }
         let at = match self.payloads {
             Payloads::Copied => match self.own_copy(ring_at, header) {
                 Checked::Whole => 0,
                 Checked::Changed => return Landed::Pending,
-                Checked::Unsettled => return self.unsettled(),
+                Checked::Unsettled => return self.unsettled(header.bytes()),
             },
             Payloads::Lent => match self.sum_in_place(ring_at, header.bytes()) {
                 true => ring_at,
-                false => return self.unsettled(),
+                false => return self.unsettled(header.bytes()),
             },
         };
         self.unsettled = None;
@@ -181,16 +187,17 @@ impl<M: Plain, L: Liveness> LandingReader<M, L> {
         }
     }
 
-    /// Copies the frame out of the ring once and checks the copy, so what is checked is what is delivered whatever the ring holds afterwards.
+    /// Copies the frame out of the ring and sums it in one pass, then checks the copy, so what is checked is what is delivered whatever the ring holds afterwards.
     fn own_copy(&mut self, ring_at: usize, header: Header) -> Checked {
         let bytes = header.bytes();
-        self.region.copy_into(ring_at, bytes, &mut self.own);
+        let own = &mut self.own[..bytes];
+        let sum = self.region.copy_summed(ring_at, own, self.seed.sum());
         let seal = self.key.seal(self.seq);
         let sealed = self.field(SEAL_AT) == seal && self.field(bytes - WORD) == seal;
         if !sealed || Header::of(self.field(HEADER_AT)) != header {
             return Checked::Changed;
         }
-        match self.seed.sum_of(&self.own) == self.field(bytes - TRAILER) {
+        match sum == self.field(bytes - TRAILER) {
             true => Checked::Whole,
             false => Checked::Unsettled,
         }
@@ -226,15 +233,24 @@ impl<M: Plain, L: Liveness> LandingReader<M, L> {
         }
     }
 
-    fn unsettled(&mut self) -> Landed {
+    /// A frame at this position failed its sum a moment ago and is not due another look yet.
+    fn settling(&self) -> bool {
+        self.unsettled.is_some_and(|unsettled| {
+            unsettled.position == self.position && Instant::now() < unsettled.again
+        })
+    }
+
+    fn unsettled(&mut self, bytes: usize) -> Landed {
         let now = Instant::now();
-        let fresh = Unsettled {
-            position: self.position,
-            since: now,
+        let since = match self.unsettled {
+            Some(unsettled) if unsettled.position == self.position => unsettled.since,
+            _ => now,
         };
-        let unsettled = match self.unsettled {
-            Some(unsettled) if unsettled.position == self.position => unsettled,
-            _ => fresh,
+        let lines = (bytes / LINE) as u32;
+        let unsettled = Unsettled {
+            position: self.position,
+            since,
+            again: now + (RECHECK_PER_LINE * lines).max(RECHECK_AT_LEAST),
         };
         self.unsettled = Some(unsettled);
         match now.saturating_duration_since(unsettled.since) < UNSETTLED_FOR {
@@ -418,7 +434,7 @@ impl<M: Plain, L: Liveness> Source<M> for LandingReader<M, L> {
 
     fn lend(&self, range: Range<usize>) -> Option<&[u8]> {
         match self.payloads {
-            Payloads::Copied => None,
+            Payloads::Copied => Some(&self.own[self.reach(&range)?..][..range.len()]),
             Payloads::Lent => Some(self.region.bytes(self.reach(&range)?, range.len())),
         }
     }
@@ -504,6 +520,7 @@ enum Stepped {
 struct Unsettled {
     position: u64,
     since: Instant,
+    again: Instant,
 }
 
 struct Held<M> {

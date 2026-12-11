@@ -1,7 +1,7 @@
 use {
     super::{
         frame::{CONTROL_BYTES, LINE, WORD},
-        sum::WORDS,
+        sum::{Sum, WORDS},
     },
     hydrant::{journal::Plain, racy::atomic_copy_relaxed},
     std::{
@@ -108,8 +108,34 @@ impl Region {
     pub(super) fn line(&self, at: usize) -> [u64; WORDS] {
         assert!(at.is_multiple_of(LINE) && at + LINE <= self.capacity);
         // SAFETY: the line is inside the ring, which starts on a page, so each of its words is aligned and mapped; an atomic load is defined whatever the remote writer is doing to the word
-        let words = unsafe { &*self.ring_at().add(at).as_ptr().cast::<[AtomicU64; WORDS]>() };
-        array::from_fn(|word| u64::from_le(words[word].load(Relaxed)))
+        loaded(unsafe { &*self.ring_at().add(at).as_ptr().cast::<[AtomicU64; WORDS]>() })
+    }
+
+    /// Copies the whole lines at `at` into `out` and closes `sum` over them, in one pass: each word is loaded once, stored and summed.
+    ///
+    /// The sum is of the bytes now in `out`, whatever the ring held before or holds after.
+    pub(super) fn copy_summed(&self, at: usize, out: &mut [u8], mut sum: Sum) -> u64 {
+        let (out, rest) = out.as_chunks_mut::<LINE>();
+        assert!(rest.is_empty() && at.is_multiple_of(LINE));
+        assert!(at + out.len() * LINE <= self.capacity);
+        // SAFETY: the lines are inside the ring, which starts on a page, so each of their words is aligned and mapped; an atomic load is defined whatever the remote writer is doing to the word
+        let lines = unsafe {
+            let first = self.ring_at().add(at).as_ptr().cast::<[AtomicU64; WORDS]>();
+            std::slice::from_raw_parts(first, out.len())
+        };
+        let (Some((last, earlier)), Some((last_out, earlier_out))) =
+            (lines.split_last(), out.split_last_mut())
+        else {
+            return sum.close([0; WORDS]);
+        };
+        for (line, out) in earlier.iter().zip(earlier_out) {
+            let words = loaded(line);
+            *out = stored(words);
+            sum.line(words);
+        }
+        let words = loaded(last);
+        *last_out = stored(words);
+        sum.close(words)
     }
 
     pub(super) fn copy(&self, at: usize, out: &mut [u8]) {
@@ -169,6 +195,19 @@ impl Region {
         // SAFETY: the control line starts the page-aligned allocation and holds the consumed word
         unsafe { &*self.at.as_ptr().cast::<AtomicU64>() }
     }
+}
+
+fn loaded(line: &[AtomicU64; WORDS]) -> [u64; WORDS] {
+    array::from_fn(|word| u64::from_le(line[word].load(Relaxed)))
+}
+
+fn stored(words: [u64; WORDS]) -> [u8; LINE] {
+    let mut line = [0; LINE];
+    let (bytes, _) = line.as_chunks_mut::<WORD>();
+    for (bytes, word) in bytes.iter_mut().zip(words) {
+        *bytes = word.to_le_bytes();
+    }
+    line
 }
 
 impl Drop for Region {

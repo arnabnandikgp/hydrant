@@ -9,7 +9,7 @@ use {
             ADVANCE_AT, BODY_AT, BODY_BITS, Header, Kind, NEXT_SEQ_AT, TRAILER, WORD, event_body,
             frame_bytes, line,
         },
-        reader::{EMPTY_POLLS_PER_LIVENESS_CHECK, STEPS_PER_NEXT, UNSETTLED_FOR},
+        reader::{EMPTY_POLLS_PER_LIVENESS_CHECK, RECHECK_AT_LEAST, STEPS_PER_NEXT, UNSETTLED_FOR},
         stream::Stream,
         sum::Seed,
     },
@@ -115,7 +115,8 @@ fn every_single_event_size_arrives_whole_with_its_fields_and_only_once() {
         let mut out = Vec::new();
         assert_eq!(reader.copy_into(0..len, &mut out), Copied::Whole);
         assert_eq!(out, pattern(meta, len));
-        assert_eq!(reader.lend(0..len), None);
+        assert_eq!(reader.lend(0..len), Some(&pattern(meta, len)[..]));
+        assert_eq!(reader.lend(0..len + 1), None);
         let mut part = vec![0; len / 2];
         assert_eq!(reader.copy(len / 2..len / 2 * 2, &mut part), Copied::Whole);
         assert_eq!(part, pattern(meta, len)[len / 2..len / 2 * 2]);
@@ -981,6 +982,7 @@ fn a_frame_whose_first_and_last_lines_landed_before_a_middle_one_waits_for_it() 
     }
 
     rig.restore(0, &whole);
+    thread::sleep(RECHECK_AT_LEAST);
     assert_eq!(rig.drain(0), [Got::event(1, SMALL_PAYLOAD)]);
 }
 
@@ -1044,6 +1046,8 @@ fn a_middle_line_changed_after_the_reader_summed_the_frame_is_not_in_what_it_del
         assert_eq!(rig.reader(0).copy(last.clone(), &mut part), Copied::Whole);
         assert_eq!(all, pattern(1, SMALL_PAYLOAD), "line {changed}");
         assert_eq!(part, pattern(1, SMALL_PAYLOAD)[last], "line {changed}");
+        let lent = rig.reader(0).lend(0..SMALL_PAYLOAD);
+        assert_eq!(lent, Some(&all[..]), "line {changed}");
     }
     assert_eq!(fields, (1, horizon_of(1), position_of(1), 1));
 }
