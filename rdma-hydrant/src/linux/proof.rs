@@ -99,7 +99,7 @@ pub(super) fn claim(secret: Option<&Secret>) -> io::Result<Option<Nonce>> {
     secret.map(|_| fresh()).transpose()
 }
 
-fn fresh() -> io::Result<Nonce> {
+pub(super) fn fresh() -> io::Result<Nonce> {
     let mut nonce = [0; NONCE];
     loop {
         // SAFETY: the nonce has room for the `NONCE` bytes asked for

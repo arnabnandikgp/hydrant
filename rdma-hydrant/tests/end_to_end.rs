@@ -15,6 +15,7 @@ use {
         path::{Path, PathBuf},
         process::{self, Child, ChildStdout, Command, Stdio},
         slice,
+        sync::Barrier,
         thread::{self, JoinHandle},
         time::{Duration, Instant},
     },
@@ -84,6 +85,8 @@ const STEADY: &str = "steady";
 const GUARDED: &str = "guarded";
 const REPLACED: &str = "replaced";
 const SEATED: &str = "seated";
+const MOVED: &str = "moved";
+const MOVED_PROVEN: &str = "moved-proven";
 const BOUNDED: &str = "bounded";
 const HUGE: &str = "huge";
 const SEATS: usize = 2;
@@ -510,12 +513,7 @@ fn a_slot_reader_past_the_seats_is_told_busy_reads_on_and_gets_in_once_a_seat_is
     let through_the_trait = past.seek(SLOT);
     let reads_on = matches!(past.next(), Next::Idle);
     drop(seated.pop());
-    let started = Instant::now();
-    let mut retried = past.seek_to(SLOT);
-    while matches!(retried, Err(SeekError::Busy)) && started.elapsed() < PATIENCE {
-        thread::sleep(SETTLE);
-        retried = past.seek_to(SLOT);
-    }
+    let retried = seek_when_not_busy(&mut past, SLOT);
     let mut past = Tracked::new(past);
     round_robin(slice::from_mut(&mut past), FLEET_EVENTS - 1, fleet_payload);
 
@@ -532,6 +530,119 @@ fn a_slot_reader_past_the_seats_is_told_busy_reads_on_and_gets_in_once_a_seat_is
     assert_eq!(past.ids.last(), Some(&(FLEET_EVENTS - 1)));
     exporter.stop().unwrap();
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[ignore = "needs an RDMA device"]
+fn every_seated_reader_of_a_full_exporter_seeks_at_once_and_each_stays_on_its_own_seat() {
+    every_seated_reader_moves_at_once(MOVED, None);
+}
+
+#[test]
+#[ignore = "needs an RDMA device"]
+fn seated_readers_holding_the_secret_seek_at_once_and_each_stays_on_its_own_seat() {
+    let secret = Secret::from_bytes([SECRET_BYTE; Secret::BYTES]);
+    every_seated_reader_moves_at_once(MOVED_PROVEN, Some(&secret));
+}
+
+fn every_seated_reader_moves_at_once(name: &str, secret: Option<&Secret>) {
+    let dir = scratch(name);
+    let mut daemon = Spawned::daemon(&dir, FLEET);
+    let _same_box = Follower::<Id>::attach_when_serving(&dir, SCHEMA).unwrap();
+    let binding = Exporter::<Id>::binding(&dir).slot_readers(SEATS);
+    let binding = match secret {
+        Some(secret) => binding.secret(secret),
+        None => binding,
+    };
+    let mut exporter = Serving::over(binding.bind(WILDCARD).unwrap(), Pace::Parking);
+    let dial = || match secret {
+        Some(secret) => Remote::<Id>::dialing(exporter.addr)
+            .secret(secret)
+            .connect(),
+        None => Remote::<Id>::connect(exporter.addr),
+    };
+    let remotes = (0..SEATS + 2).map(|_| dial().unwrap()).collect();
+
+    daemon.go();
+    let mut seated = follow_on_threads(tracked(remotes), FLEET_EVENTS - 1, fleet_payload);
+    let mut spare = seated.pop().unwrap().remote;
+    let mut past = seated.pop().unwrap().remote;
+    for reader in &mut seated {
+        reader.remote.seek_to(SLOT).unwrap();
+    }
+    let full_before = past.seek_to(SLOT);
+    let together = Barrier::new(SEATS);
+    let moved: Vec<_> = thread::scope(|scope| {
+        let moving: Vec<_> = seated
+            .iter_mut()
+            .map(|reader| {
+                scope.spawn(|| {
+                    together.wait();
+                    reader.remote.seek_to(SLOT)
+                })
+            })
+            .collect();
+        moving.into_iter().map(|moving| moving.join()).collect()
+    });
+    let full_after = past.seek_to(SLOT);
+    let moved_again: Vec<_> = seated
+        .iter_mut()
+        .map(|reader| seek_when_not_busy(&mut reader.remote, SLOT))
+        .collect();
+    let full_at_last = past.seek_to(SLOT);
+    for reader in &mut seated {
+        reader.ids.clear();
+    }
+    thread::scope(|scope| {
+        for reader in &mut seated {
+            scope.spawn(|| follow_seeking_back_when_lapped(reader, FLEET_EVENTS - 1));
+        }
+    });
+    let read: Vec<_> = seated.iter().map(Tracked::read_from_the_slot).collect();
+    let intact = seated.iter().all(|reader| reader.intact);
+    drop(seated.pop());
+    let past_gets_in = seek_when_not_busy(&mut past, SLOT);
+    let one_more = spare.seek_to(SLOT);
+
+    for full in [full_before, full_after, full_at_last, one_more] {
+        assert!(matches!(full, Err(SeekError::Busy)), "{full:?}");
+    }
+    for moved in moved {
+        assert!(matches!(moved, Ok(Ok(()))), "{moved:?}");
+    }
+    for moved in moved_again.into_iter().chain([past_gets_in]) {
+        assert!(moved.is_ok(), "{moved:?}");
+    }
+    for read in read {
+        assert_eq!(read, (SLOT..FLEET_EVENTS).collect::<Vec<_>>());
+    }
+    assert!(intact);
+    exporter.stop().unwrap();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Seeks to `slot`, again for as long as the exporter says it is busy.
+fn seek_when_not_busy(remote: &mut Remote<Id>, slot: u64) -> Result<(), SeekError> {
+    let started = Instant::now();
+    let mut sought = remote.seek_to(slot);
+    while matches!(sought, Err(SeekError::Busy)) && started.elapsed() < PATIENCE {
+        thread::sleep(SETTLE);
+        sought = remote.seek_to(slot);
+    }
+    sought
+}
+
+/// Reads to `last`, seeking back to the event after the last one read each time the reader is lapped.
+fn follow_seeking_back_when_lapped(reader: &mut Tracked, last: u64) {
+    let started = Instant::now();
+    while !reader.done(last) && started.elapsed() < PATIENCE {
+        let laps = reader.laps;
+        reader.step(fleet_payload);
+        if reader.laps > laps {
+            let wanted = reader.ids.last().map_or(SLOT, |id| id + 1);
+            seek_when_not_busy(&mut reader.remote, wanted).unwrap();
+        }
+    }
 }
 
 #[test]
@@ -927,6 +1038,14 @@ impl Tracked {
 
     fn done(&self, last: u64) -> bool {
         self.ids.last() == Some(&last)
+    }
+
+    /// The events read from `SLOT` on, each once however many times a seek delivered it again.
+    fn read_from_the_slot(&self) -> Vec<u64> {
+        let mut read: Vec<_> = self.ids.iter().copied().filter(|id| *id >= SLOT).collect();
+        read.sort_unstable();
+        read.dedup();
+        read
     }
 
     fn step(&mut self, payload: fn(u64) -> Vec<u8>) {

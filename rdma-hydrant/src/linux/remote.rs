@@ -5,6 +5,7 @@ use {
         },
         port::Port,
         proof::{self, Nonce, Pact},
+        seats::Token,
         socket::{self, Watched},
         verbs::{Access, AckTimeout, Admits, Block, Domain, QueuePair, Region},
     },
@@ -61,7 +62,10 @@ impl<M: Schema, A: ToSocketAddrs> Dialing<M, A> {
     pub fn connect(self) -> Result<Remote<M>, ConnectError> {
         Ok(Remote::start(
             self.addr,
-            Start::Head,
+            Moving {
+                start: Start::Head,
+                replacing: None,
+            },
             self.payloads,
             self.secret,
         )?)
@@ -71,6 +75,7 @@ impl<M: Schema, A: ToSocketAddrs> Dialing<M, A> {
 pub struct Remote<M: Schema> {
     addr: SocketAddr,
     secret: Option<Secret>,
+    seat: Option<Token>,
     _pair: QueuePair,
     _control: Region,
     _ring: Region,
@@ -105,7 +110,10 @@ impl<M: Schema> Remote<M> {
     pub fn seek_to(&mut self, slot: u64) -> Result<(), SeekError> {
         *self = Self::start(
             self.addr,
-            Start::Slot(slot),
+            Moving {
+                start: Start::Slot(slot),
+                replacing: self.seat,
+            },
             self.reader.payloads(),
             self.secret.clone(),
         )?;
@@ -114,7 +122,7 @@ impl<M: Schema> Remote<M> {
 
     fn start(
         addr: impl ToSocketAddrs,
-        start: Start,
+        moving: Moving,
         payloads: Payloads,
         secret: Option<Secret>,
     ) -> Result<Self, Unstarted> {
@@ -128,13 +136,15 @@ impl<M: Schema> Remote<M> {
         let hello = Hello {
             schema: M::SCHEMA,
             endpoint: pair.endpoint(&port),
-            start,
+            start: moving.start,
+            replacing: moving.replacing,
             nonce: proof::claim(secret.as_ref())?,
         };
         let Offered {
             endpoint,
             shape,
             key,
+            token,
             mut pact,
         } = offer(&mut stream, &hello, secret.as_ref())?;
         let mut reader = LandingReader::new(shape, key, Peer(stream.try_clone()?), payloads)?;
@@ -153,6 +163,7 @@ impl<M: Schema> Remote<M> {
         Ok(Self {
             addr,
             secret,
+            seat: token,
             _pair: pair,
             _control: control,
             _ring: ring,
@@ -199,10 +210,17 @@ fn joined<M: Schema>(reader: &mut LandingReader<M, Peer>) -> io::Result<()> {
     Err(io::ErrorKind::TimedOut.into())
 }
 
+/// Where a connection starts, and the seat it stays on when it replaces one that started from a slot.
+struct Moving {
+    start: Start,
+    replacing: Option<Token>,
+}
+
 struct Offered {
     endpoint: Endpoint,
     shape: Shape,
     key: Key,
+    token: Option<Token>,
     pact: Option<Pact>,
 }
 
@@ -221,10 +239,12 @@ fn offer(
             endpoint,
             shape,
             key,
+            token,
         } => Ok(Offered {
             endpoint,
             shape,
             key,
+            token,
             pact,
         }),
         Offer::Refused(refusal) => Err(refusal.into()),

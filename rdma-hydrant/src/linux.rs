@@ -7,6 +7,7 @@ mod proof;
 mod push;
 mod reaper;
 mod remote;
+mod seats;
 mod serving;
 mod socket;
 mod verbs;
