@@ -93,20 +93,20 @@ Measured on one machine, through the internal loopback of a Mellanox ConnectX-4 
 
 Solana mainnet-shaped account updates (9,300 a second, 6 KB on average, about 25 a second near 1 MB):
 
-| Readers | RDMA | Same machine, shared memory |
+| Readers | RDMA | Same machine, shared memory, spinning reader |
 |---|---|---|
 | 1 | 12.0 / 263 / 796 | 6.9 / 106 / 552 |
 | 1, `connect_trusting` | 11.9 / 210 / 720 | |
-| 16 | 30.1 / 4,240 / 6,673 | 7.1 / 99 / 556 |
+| 16 | 30.1 / 4,240 / 6,673 | 7.2 / 125 / 592 |
 
 A light load (940 events a second, 2.2 KB on average, in bursts of about five):
 
-| Readers | RDMA | Same machine, shared memory |
+| Readers | RDMA | Same machine, shared memory, spinning reader |
 |---|---|---|
 | 2 | 17.4 / 35 / 196 | 10.5 / 20 / 177 |
-| 16 | 30.6 / 83 / 159 | 10.7 / 20 / 121 |
-| 256 | 227 / 957 / 1,189 | 10.9 / 20 / 120 |
-| 1,000 | 841 / 3,831 / 5,353 | 10.9 / 20 / 136 |
+| 16 | 30.6 / 83 / 159 | 10.7 / 20 / 120 |
+| 256 | 227 / 957 / 1,189 | 10.7 / 20 / 123 |
+| 1,000 | 841 / 3,831 / 5,353 | 11.0 / 21 / 119 |
 
 - The exporter uses one core at every reader count, and pins 66 to 75 MB on the light load and 131 MB on the mainnet-shaped one. Nothing is allocated per reader beyond its queue pair.
 - Latency grows with readers because every reader's bytes cross the NIC: while a write is outstanding the exporter moves 6.6 GB/s, and this NIC's loopback carries 6.4 to 6.5 GB/s. A burst of 12 KB to 1,000 readers is 12 MB, and a reader waits half of that on average.
