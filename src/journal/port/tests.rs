@@ -290,6 +290,62 @@ fn a_lookup_past_the_seal_of_a_segment_that_was_sealed_early_finds_no_record() {
     assert!(matches!(port.lookup(slots), Lookup::Found(record) if record.seq() == slots));
 }
 
+#[test]
+fn a_lookup_finds_a_record_once_it_is_written_and_never_the_one_after() {
+    let Opened {
+        mut writer,
+        mut ports,
+        ..
+    } = open_tiny::<Id>(SEGMENT, LIVE + PIN_SLOTS, 1);
+    let mut port = ports.remove(0);
+    let slots = 1u64 << port.journal.layout.shift;
+    let per_segment = (SEGMENT / (BIG + size_of::<Record<Id>>())) as u64;
+    for seq in 0..per_segment {
+        assert!(matches!(port.lookup(seq), Lookup::Lapped { .. }), "{seq}");
+        put(&mut writer, seq, BIG);
+        assert!(matches!(port.lookup(seq), Lookup::Lapped { .. }), "{seq}");
+        writer.end_sweep(SweepStats::default());
+        assert!(matches!(port.lookup(seq), Lookup::Found(record) if record.seq() == seq));
+        assert!(matches!(port.lookup(seq + 1), Lookup::Lapped { .. }));
+    }
+
+    put(&mut writer, per_segment, BIG);
+    writer.end_sweep(SweepStats::default());
+
+    assert!(matches!(port.lookup(per_segment - 1), Lookup::Found(_)));
+    assert!(matches!(port.lookup(per_segment), Lookup::Lapped { .. }));
+    assert!(matches!(port.lookup(slots), Lookup::Found(record) if record.seq() == slots));
+    assert!(matches!(port.lookup(slots + 1), Lookup::Lapped { .. }));
+}
+
+#[test]
+fn a_pin_slot_taken_over_by_an_earlier_segment_does_not_keep_how_far_the_later_one_was_written() {
+    let Opened {
+        mut writer,
+        mut ports,
+        ..
+    } = open_tiny::<Id>(SEGMENT, LIVE + PIN_SLOTS, 1);
+    let mut port = ports.remove(0);
+    let slots = 1u64 << port.journal.layout.shift;
+    let per_segment = (SEGMENT / (BIG + size_of::<Record<Id>>())) as u64;
+    for seq in 0..3 * per_segment + 1 {
+        put(&mut writer, seq, BIG);
+    }
+    writer.end_sweep(SweepStats::default());
+    let last_of_third = 2 * slots + per_segment - 1;
+    assert!(matches!(port.lookup(last_of_third), Lookup::Found(_)));
+    assert!(matches!(port.lookup(slots), Lookup::Found(_)));
+
+    assert!(matches!(port.lookup(per_segment), Lookup::Lapped { .. }));
+    assert!(matches!(port.lookup(slots - 1), Lookup::Lapped { .. }));
+    assert!(matches!(port.lookup(per_segment - 1), Lookup::Found(_)));
+    assert!(
+        port.pins.iter().flatten().all(|pin| pin.number != 2
+            && pin.written <= (pin.number << port.journal.layout.shift) + per_segment),
+        "the first segment took the slot of the third"
+    );
+}
+
 fn small_room() -> Room {
     Room {
         prefix: 0,

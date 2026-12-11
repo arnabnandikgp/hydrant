@@ -517,6 +517,27 @@ fn each_session_in_turn_is_matched_first_whichever_way_its_filter_is_found() {
     }
 }
 
+#[test]
+fn the_sessions_after_the_first_follow_in_the_order_they_were_inserted_and_wrap_to_the_start() {
+    const SESSIONS: usize = 5;
+    let mut routes = Routes::default();
+    let subscription = only_filter(|f| f.owners = [key(2)].into_iter().collect());
+    for index in 0..SESSIONS {
+        routes.insert(SessionKey::new(index as u32, 0), &subscription);
+    }
+    let update = account(key(1), key(2), &[4, 5, 6]);
+
+    for turn in 0..2 * SESSIONS {
+        let order: Vec<usize> = routed(&mut routes, &update)
+            .iter()
+            .map(|matched| matched.key.index())
+            .collect();
+
+        let turned: Vec<usize> = (turn..turn + SESSIONS).map(|at| at % SESSIONS).collect();
+        assert_eq!(order, turned);
+    }
+}
+
 fn cuckoo_holding(key_byte: u8) -> Box<CuckooFilter<[u8; 32]>> {
     let mut cuckoo = CuckooFilter::<[u8; 32]>::with_capacity(16).unwrap();
     cuckoo.insert(&key(key_byte).to_bytes()).unwrap();
