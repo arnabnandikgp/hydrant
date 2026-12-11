@@ -57,6 +57,7 @@ fn bounded() -> ServeConfig {
         keepalive: Keepalive {
             interval: Duration::from_secs(60),
             timeout: BOUND,
+            ..Keepalive::default()
         },
         ..support::config(1, 0)
     }
@@ -351,9 +352,11 @@ async fn a_request_message_above_the_size_limit_closes_with_a_status() {
 }
 
 #[tokio::test]
-async fn a_connection_admits_more_streams_than_hypers_default_limit() {
+async fn a_connection_with_a_raised_stream_limit_admits_more_streams_than_hypers_default_limit() {
     const STREAMS: usize = 256;
-    let server = start(Quiet, ShutdownSignal::process(), bounded()).unwrap();
+    let mut config = bounded();
+    config.keepalive.max_streams = STREAMS as u32;
+    let server = start(Quiet, ShutdownSignal::process(), config).unwrap();
     let mut client = support::connect(&server).await;
     let mut held_open = Vec::new();
     let mut admitted = Vec::new();

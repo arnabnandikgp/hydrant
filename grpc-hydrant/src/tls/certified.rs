@@ -1,15 +1,23 @@
 use {
     super::{TlsConfig, crypto_info::Cipher},
+    crate::log,
     rustls::{
         CipherSuite, ServerConfig, SupportedCipherSuite,
         crypto::{CryptoProvider, ring},
         pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject},
         version::{TLS12, TLS13},
     },
-    std::{fmt::Display, fs, io, path::Path, sync::Arc, time::SystemTime},
+    std::{
+        fmt::Display,
+        fs, io,
+        path::Path,
+        sync::Arc,
+        time::{Duration, Instant, SystemTime},
+    },
 };
 
 const ALPN_H2: &[u8] = b"h2";
+const STAT_PERIOD: Duration = Duration::from_secs(1);
 const PREFERENCE: [Cipher; 3] = [
     Cipher::Chacha20Poly1305,
     Cipher::Aes256Gcm,
@@ -24,6 +32,7 @@ pub struct Certified {
     provider: Arc<CryptoProvider>,
     config: Arc<ServerConfig>,
     stamp: Stamp,
+    looked: Instant,
 }
 
 impl Certified {
@@ -35,6 +44,7 @@ impl Certified {
             provider,
             config,
             stamp,
+            looked: Instant::now(),
         })
     }
 
@@ -44,18 +54,30 @@ impl Certified {
     }
 
     pub(crate) fn current(&mut self) -> Arc<ServerConfig> {
+        self.current_at(Instant::now())
+    }
+
+    // an accept storm stats the pair once a period, not twice an accept
+    fn current_at(&mut self, now: Instant) -> Arc<ServerConfig> {
+        if now.saturating_duration_since(self.looked) >= STAT_PERIOD {
+            self.looked = now;
+            self.look();
+        }
+        Arc::clone(&self.config)
+    }
+
+    fn look(&mut self) {
         let stamp = stamp(&self.files);
         if stamp != self.stamp {
             self.stamp = stamp;
             self.reload();
         }
-        Arc::clone(&self.config)
     }
 
     fn reload(&mut self) {
         match server_config(&self.files, &self.provider) {
             Ok(config) => self.config = config,
-            Err(error) => eprintln!("tls: keeping the previous certificate: {error}"),
+            Err(error) => log::error(format!("tls: keeping the previous certificate: {error}")),
         }
     }
 }
@@ -141,11 +163,7 @@ mod tests {
     use {
         super::*,
         crate::tls::fixtures,
-        std::{
-            fs::File,
-            path::PathBuf,
-            time::{Duration, SystemTime},
-        },
+        std::{fs::File, path::PathBuf},
     };
 
     const LATER: Duration = Duration::from_secs(60);
@@ -191,12 +209,16 @@ mod tests {
     fn a_changed_pair_is_reloaded_and_a_broken_one_keeps_the_previous_config() {
         let files = copied_pair("reload");
         let mut certified = Certified::load(files.clone(), provider(&Cipher::ALL)).unwrap();
+        let loaded = certified.looked;
         let first = certified.current();
-        assert!(Arc::ptr_eq(&first, &certified.current()));
+        assert!(Arc::ptr_eq(
+            &first,
+            &certified.current_at(loaded + STAT_PERIOD)
+        ));
 
         let cert = fs::read(&files.cert).unwrap();
         rewrite(&files.cert, &cert, SystemTime::now() + LATER);
-        let reloaded = certified.current();
+        let reloaded = certified.current_at(loaded + STAT_PERIOD * 2);
         assert!(!Arc::ptr_eq(&first, &reloaded));
 
         rewrite(
@@ -204,7 +226,27 @@ mod tests {
             b"not a certificate",
             SystemTime::now() + LATER * 2,
         );
-        assert!(Arc::ptr_eq(&reloaded, &certified.current()));
+        assert!(Arc::ptr_eq(
+            &reloaded,
+            &certified.current_at(loaded + STAT_PERIOD * 3)
+        ));
+        fs::remove_dir_all(files.cert.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_changed_pair_is_not_looked_at_again_within_a_second_of_the_last_look() {
+        let files = copied_pair("throttle");
+        let mut certified = Certified::load(files.clone(), provider(&Cipher::ALL)).unwrap();
+        let loaded = certified.looked;
+        let first = certified.current_at(loaded + STAT_PERIOD);
+        let cert = fs::read(&files.cert).unwrap();
+        rewrite(&files.cert, &cert, SystemTime::now() + LATER);
+
+        let within = certified.current_at(loaded + STAT_PERIOD * 2 - Duration::from_nanos(1));
+        let after = certified.current_at(loaded + STAT_PERIOD * 2);
+
+        assert!(Arc::ptr_eq(&first, &within));
+        assert!(!Arc::ptr_eq(&first, &after));
         fs::remove_dir_all(files.cert.parent().unwrap()).unwrap();
     }
 

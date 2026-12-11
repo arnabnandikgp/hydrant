@@ -2,6 +2,7 @@ use {
     super::status,
     crate::{
         frames::{Frames, Framing},
+        log,
         metrics::{Subscribers, traffic::Meter},
         protocol::{Asked, Meta, Protocol, Subscribe, Subscription},
         quota::Permit,
@@ -92,7 +93,7 @@ impl<P: Protocol, F> SubscribeBody<P, F> {
         let peer = self
             .peer
             .map_or_else(|| UNKNOWN_PEER.to_owned(), |peer| peer.to_string());
-        println!("session closed peer {peer} reason {reason}");
+        log::out(format!("session closed peer {peer} reason {reason}"));
     }
 
     fn leave(&self) {
@@ -466,7 +467,7 @@ mod tests {
         }
         drop(fixture.body);
 
-        let closed = fixture.subscribers.traffic().read(Vec::new()).closed;
+        let closed = fixture.subscribers.traffic().read().closed;
         assert_eq!((closed.messages, closed.bytes), (PINGS as u64, sent));
     }
 
@@ -542,7 +543,7 @@ mod tests {
         assert_eq!(Delivered::of(&messages[0]).data, event.data());
         let trailers = received.trailers.expect("the shutdown status follows");
         assert_eq!(trailers.get("grpc-status").unwrap().as_bytes(), UNAVAILABLE);
-        let closed = subscribers.traffic().read(Vec::new()).closed;
+        let closed = subscribers.traffic().read().closed;
         assert_eq!((closed.messages, closed.bytes), (1, sent));
     }
 

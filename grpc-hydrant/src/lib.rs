@@ -6,6 +6,7 @@ mod drain;
 mod events;
 pub mod frames;
 pub mod http2;
+mod log;
 pub mod metrics;
 pub mod protocol;
 pub mod quota;

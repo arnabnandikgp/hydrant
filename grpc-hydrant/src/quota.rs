@@ -1,8 +1,11 @@
-use std::{
-    collections::HashMap,
-    hash::Hash,
-    net::IpAddr,
-    sync::{Arc, Mutex, MutexGuard},
+use {
+    crate::log,
+    std::{
+        collections::HashMap,
+        hash::Hash,
+        net::IpAddr,
+        sync::{Arc, Mutex, MutexGuard},
+    },
 };
 
 pub const DEFAULT_SUBSCRIPTIONS: usize = 1000;
@@ -19,6 +22,7 @@ pub struct QuotaConfig {
     pub subscriptions: usize,
     pub enforcement: Enforcement,
     pub connections_per_ip: usize,
+    pub trust_subscription_id: bool,
 }
 
 impl Default for QuotaConfig {
@@ -27,6 +31,7 @@ impl Default for QuotaConfig {
             subscriptions: DEFAULT_SUBSCRIPTIONS,
             enforcement: Enforcement::default(),
             connections_per_ip: usize::MAX,
+            trust_subscription_id: false,
         }
     }
 }
@@ -70,13 +75,6 @@ impl<K: Hash + Eq + Clone> Quota<K> {
         self.counts.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    pub(crate) fn held(&self) -> Vec<(K, usize)> {
-        self.counts()
-            .iter()
-            .map(|(key, held)| (key.clone(), *held))
-            .collect()
-    }
-
     pub(crate) fn take(&self, key: K) -> Fit<K> {
         let mut counts = self.counts();
         let held = counts.entry(key.clone()).or_default();
@@ -118,6 +116,7 @@ pub(crate) struct Quotas {
     subscriptions: Quota<String>,
     enforcement: Enforcement,
     connections: Quota<IpAddr>,
+    trust_subscription_id: bool,
 }
 
 impl Default for Quotas {
@@ -132,7 +131,12 @@ impl Quotas {
             subscriptions: Quota::new(config.subscriptions),
             enforcement: config.enforcement,
             connections: Quota::new(config.connections_per_ip),
+            trust_subscription_id: config.trust_subscription_id,
         }
+    }
+
+    pub(crate) fn trusts_subscription_id(&self) -> bool {
+        self.trust_subscription_id
     }
 
     pub(crate) fn subscription(&self, subscriber: String) -> Result<Permit<String>, Exceeded> {
@@ -143,17 +147,13 @@ impl Quotas {
             (Fit::Within(permit), _) => Ok(permit),
             (Fit::Over(_), Enforcement::Refuse) => Err(Exceeded),
             (Fit::Over(permit), Enforcement::Log) => {
-                eprintln!(
+                log::error(format!(
                     "subscriber {subscriber:?} over limit, not enforcing (limit: {})",
                     self.subscriptions.limit
-                );
+                ));
                 Ok(permit)
             }
         }
-    }
-
-    pub(crate) fn streams(&self) -> Vec<(String, usize)> {
-        self.subscriptions.held()
     }
 
     pub(crate) fn connection(

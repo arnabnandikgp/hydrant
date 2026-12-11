@@ -19,11 +19,13 @@ use {
 
 const CLIENT_PREFACE_LEN: usize = 24;
 const DISCARD_BUFFER_LEN: usize = 4096;
+pub const DEFAULT_MAX_STREAMS: u32 = 128;
 
 #[derive(Clone, Copy)]
 pub struct Keepalive {
     pub interval: Duration,
     pub timeout: Duration,
+    pub max_streams: u32,
 }
 
 impl Default for Keepalive {
@@ -31,6 +33,7 @@ impl Default for Keepalive {
         Self {
             interval: Duration::from_secs(30),
             timeout: Duration::from_secs(10),
+            max_streams: DEFAULT_MAX_STREAMS,
         }
     }
 }

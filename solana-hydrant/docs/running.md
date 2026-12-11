@@ -56,13 +56,15 @@ The two bench programs run in `solana-hydrant/`, so a relative capture path star
 | `--journal-bytes N` | 10737418240 (10 GiB) | Journal budget. Sets the replay depth. See [Sizing the journal](#sizing-the-journal). |
 | `--max-filters N` | unlimited | Account filters per request (plugin: `accounts.max`). |
 | `--max-data-slices N` | unlimited | Data slices per request. |
-| `--max-request-kib N` | 4096 | Largest request message. |
+| `--max-request-kib N` | 4096 | Largest request message, for `Subscribe` and the unary methods, also after decompression. |
 | `--match-all allow\|forbid` | `allow` | `forbid` refuses a filter with no `account`, `owner` or `cuckoo_accounts_filter` (plugin: `any: false`). |
 | `--max-account-keys N`, `--max-owner-keys N` | unlimited | Pubkeys per filter (plugin: `account_max`, `owner_max`). |
 | `--reject-accounts k,...`, `--reject-owners k,...` | none | Refuse a filter naming one of these pubkeys. |
 | `--max-subscriptions N` | 1000 | Concurrent `Subscribe` streams per subscriber. |
 | `--subscription-limit log\|enforce` | `log` | Over the limit: `log` prints a line and admits. `enforce` answers `RESOURCE_EXHAUSTED`, "max subscription limit exceeded". |
 | `--max-ip-connections N` | unlimited | Open TCP connections per peer IP. Extra ones are closed at once. |
+| `--trust-subscription-id` | off | Key subscribers by the client's `x-subscription-id` header instead of the peer IP. Only behind a proxy that sets the header, since a client can send any value. |
+| `--max-streams N` | 128 | Open HTTP/2 streams per connection, advertised as `SETTINGS_MAX_CONCURRENT_STREAMS`. A stream above it is reset with `REFUSED_STREAM` and the connection stays open. |
 
 - The reader lock is `<dir>.hydrant`, outside the events directory, which the validator wipes at start.
 - A `unix://` socket replaces a stale file, gets mode 0660, and is removed when the server stops listening (at once on a stop). It stays plain under TLS.
@@ -70,7 +72,8 @@ The two bench programs run in `solana-hydrant/`, so a relative capture path star
 - `--metrics` runs on its own thread. Other paths get 404. Other methods on `/metrics` get 405.
 - Below the minimum `--journal-bytes`, the server refuses to start and prints the minimum.
 - `--reject-owners` with `--events-dir` also drops updates of those owners before the journal, for every subscriber, counted in `rejected_owner_updates`. `--capture` checks only requests. An empty list adds nothing to the update path.
-- A subscriber is keyed by `x-subscription-id`, else the peer IP. A unix socket without the header has no key.
+- `--max-streams` counts every open stream: `Subscribe`, `Health/Watch` and unary calls in flight. tonic and Go clients queue calls above the advertised limit, so a client that puts more than 128 subscriptions on one connection needs a higher value or more connections.
+- A subscriber is keyed by the peer IP, and the `x-subscription-id` header is ignored. With `--trust-subscription-id` the header is the key when present. A unix socket without a key is not counted.
 
 ### Sharing the journal
 
@@ -146,14 +149,16 @@ A 1.2 client that stops reading is no longer written to past that bound, and is 
 
 **Kernel.** Load `tls` (`modprobe tls`). Linux 5.1+ for TLS 1.3 with AES-GCM. 5.11+ for ChaCha20-Poly1305. At start the server installs each cipher on a loopback connection and offers only the accepted ones for 1.3. If none work or the module is missing, it refuses to start and says why.
 
-**Reload.** The pair is re-read on the next TLS accept after either file's modification time changes. A pair that fails to load (half written, mismatched) keeps the old one and prints a line.
+A TLS 1.3 application-data record of no bytes (RFC 8446 §5.1) is skipped, never taken for the end of the stream. This is a guard: Linux 6.8 did not hand such a record to the reader in our test, so the fault was not reproduced there.
+
+**Reload.** The pair is re-read on the next TLS accept after either file's modification time changes. Each shard looks at the two files at most once a second, so an accept can be served the old pair for up to a second after the change. A pair that fails to load (half written, mismatched) keeps the old one and prints a line.
 
 ### Drains instead of key renewal
 
 The server never renews keys. It drains the connection: queued messages and `UNAVAILABLE` with the resume slot on each stream, then GOAWAY, `close_notify`, FIN. The client loses nothing and resumes with `from_slot` on a new connection. Triggers:
 
 - **AES-GCM record limit.** RFC 8446 §5.5 allows 2^24.5 records per key. A 63 MB/s firehose client passes that in under two hours. The drain starts at three quarters of 2^24. A kernel connection that still reaches 2^24 sends `close_notify` and FIN, waits up to 10 s for the client to close, and is dropped. ChaCha20-Poly1305 has no such limit, so only a client offering AES-GCM alone hits it.
-- **Client TLS 1.3 `KeyUpdate`.** Reading stops at that record. Later client frames are never read, so a stream with more queued than the client's flow-control window ends with a transport error and resumes the same way. rustls, Go and tonic clients never send one on their own at subscription volume.
+- **Client TLS 1.3 `KeyUpdate`.** Reading stops at that record. Later client frames are never read, so a stream with more queued than the client's flow-control window ends with a transport error and resumes the same way. The socket is then watched only for the client's FIN or reset, which ends the connection at once, before the 10 s wait. rustls, Go and tonic clients never send one on their own at subscription volume.
 
 Not supported, unlike the plugin: SNI certificate directory (`cert_dir`), TLS 1.3 key renewal in either direction, post-quantum key exchange (a client offering X25519MLKEM768 and X25519 gets X25519).
 
@@ -202,7 +207,7 @@ The default keeps at least 150 slots (the geyser plugin's replay depth) for any 
 
 ## Metrics
 
-`GET /metrics`, Prometheus text, totals. HTTP/1.1, one exchange per connection, 5 s to send the request. The listener closes when shutdown is signalled (a capture that ends without a signal leaves the port open until exit), so a stopping server's last values are in the [final report](#final-report).
+`GET /metrics`, Prometheus text, totals. HTTP/1.1, one exchange per connection, 5 s for the whole exchange. Each exchange has its own thread, so a slow client delays no other scrape. At most 8 run at once, and a connection beyond them is closed unanswered. The listener closes when shutdown is signalled (a capture that ends without a signal leaves the port open until exit), so a stopping server's last values are in the [final report](#final-report).
 
 | series | type | meaning |
 |---|---|---|
@@ -231,21 +236,21 @@ Gap causes:
 - `missed_before_attach`: published before first attach and no longer in the ring.
 - `publisher_gone`, `abandoned`.
 
-Close reasons: `gap`, `lagged`, `overrun`, `incomplete`, `shutdown`, `source_exhausted`, `client` (left while streaming), `stalled` (evicted, stream reset). Each close also logs `session closed peer <addr> reason <reason>` from its shard thread.
+Close reasons: `gap`, `lagged`, `overrun`, `incomplete`, `shutdown`, `source_exhausted`, `client` (left while streaming), `stalled` (evicted, stream reset). Each close also logs `session closed peer <addr> reason <reason>`. The shard thread only queues the line: a `hydrant-log` thread writes it, so a stopped terminal or a full pipe never blocks a shard. Up to 1024 lines wait. Further ones are dropped and counted, and the next line written is preceded by `log: dropped <n> lines` on stderr. The `--subscription-limit log` line and the certificate reload line go the same way.
 
 ### Per subscriber
 
-`subscriber` = `x-subscription-id`, else peer IP (the `--max-subscriptions` key).
+`subscriber` = the `--max-subscriptions` key: the peer IP, or `x-subscription-id` with `--trust-subscription-id`.
 
 | series | type | meaning |
 |---|---|---|
 | `hydrant_subscriber_messages_total{subscriber}` | counter | Messages framed (plugin: `message_sent_count`). |
 | `hydrant_subscriber_bytes_total{subscriber}` | counter | gRPC bytes sent, 5-byte prefix included, compressed size under gzip/zstd (plugin: `service_outbound_bytes`). |
 | `hydrant_subscriber_streams{subscriber}` | gauge | Open streams. |
-| `hydrant_closed_subscribers_messages_total`, `hydrant_closed_subscribers_bytes_total` | counter | Same counts, summed, for subscribers with no open stream. |
+| `hydrant_closed_subscribers_messages_total`, `hydrant_closed_subscribers_bytes_total` | counter | Same counts, summed, for subscribers with no open stream, and for those without a row. |
 
 - Streams report at each ping (10 s) and at end, so values lag by up to 10 s. Bytes trail messages by up to one unflushed chunk.
-- Rows exist while the subscriber has an open stream (zero until its first ping). At the next scrape after its last stream ends, they fold into `hydrant_closed_subscribers_*`. Client-chosen ids cannot grow cardinality.
+- Rows exist while the subscriber has an open stream (zero until its first ping). When its last stream ends, they fold into `hydrant_closed_subscribers_*`, scraped or not. At most 1024 subscribers have a row at once, and the streams of any further one count straight into `hydrant_closed_subscribers_*`. Client-chosen ids cannot grow cardinality.
 - A reconnecting subscriber starts from zero. `rate()` handles it.
 - Labels are escaped (backslash, quote, newline) and cut at 128 bytes. Ids equal in the first 128 bytes share a row.
 

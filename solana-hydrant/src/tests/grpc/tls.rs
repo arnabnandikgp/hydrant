@@ -404,6 +404,7 @@ async fn a_peer_that_never_completes_the_handshake_is_closed_at_the_bound() {
         keepalive: Keepalive {
             interval: Duration::from_secs(60),
             timeout: HANDSHAKE_BOUND,
+            ..Keepalive::default()
         },
         ..config(1, 0)
     }));

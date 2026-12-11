@@ -9,6 +9,7 @@ use {
 };
 
 pub(crate) const LABEL_CAP: usize = 128;
+pub(crate) const ROW_CAP: usize = 1024;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Totals {
@@ -37,7 +38,7 @@ pub(crate) struct Readout {
 
 #[derive(Default)]
 struct Books {
-    open: HashMap<String, Totals>,
+    open: HashMap<String, Standing>,
     closed: Totals,
 }
 
@@ -57,42 +58,56 @@ impl Ledger {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    fn enter(&self, subscriber: &str) -> bool {
+        let mut books = self.books();
+        let rows = books.open.len();
+        match books.open.get_mut(subscriber) {
+            Some(row) => row.streams += 1,
+            None if rows < ROW_CAP => {
+                let row = Standing {
+                    streams: 1,
+                    totals: Totals::default(),
+                };
+                books.open.insert(subscriber.to_owned(), row);
+            }
+            None => return false,
+        }
+        true
+    }
+
     fn fold(&self, subscriber: Option<&str>, delta: Totals) {
         let mut books = self.books();
-        match subscriber {
-            None => books.closed += delta,
-            Some(key) => match books.open.get_mut(key) {
-                Some(held) => *held += delta,
-                None => {
-                    books.open.insert(key.to_owned(), delta);
-                }
-            },
+        let Books { open, closed } = &mut *books;
+        match subscriber.and_then(|key| open.get_mut(key)) {
+            Some(row) => row.totals += delta,
+            None => *closed += delta,
         }
     }
 
-    pub(crate) fn read(&self, streams: Vec<(String, usize)>) -> Readout {
+    fn leave(&self, subscriber: &str) {
         let mut books = self.books();
         let Books { open, closed } = &mut *books;
-        let held: HashMap<&str, usize> = streams
-            .iter()
-            .map(|(key, count)| (key.as_str(), *count))
-            .collect();
-        open.retain(|key, totals| {
-            let kept = held.contains_key(key.as_str());
-            if !kept {
-                *closed += *totals;
-            }
-            kept
-        });
+        let Some(row) = open.get_mut(subscriber) else {
+            return;
+        };
+        row.streams = row.streams.saturating_sub(1);
+        if row.streams == 0 {
+            *closed += row.totals;
+            open.remove(subscriber);
+        }
+    }
+
+    pub(crate) fn read(&self) -> Readout {
+        let books = self.books();
         let mut subscribers: BTreeMap<String, Standing> = BTreeMap::new();
-        for (key, count) in &streams {
+        for (key, row) in &books.open {
             let standing = subscribers.entry(capped(key).to_owned()).or_default();
-            standing.streams += *count as u64;
-            standing.totals += open.get(key).copied().unwrap_or_default();
+            standing.streams += row.streams;
+            standing.totals += row.totals;
         }
         Readout {
             subscribers,
-            closed: *closed,
+            closed: books.closed,
         }
     }
 }
@@ -100,16 +115,28 @@ impl Ledger {
 pub(crate) struct Meter {
     ledger: Ledger,
     subscription: Option<Permit<String>>,
+    tracked: bool,
     pending: Totals,
 }
 
 impl Meter {
     pub(crate) fn new(ledger: Ledger, subscription: Option<Permit<String>>) -> Self {
+        let tracked = subscription
+            .as_ref()
+            .is_some_and(|permit| ledger.enter(permit.key()));
         Self {
             ledger,
             subscription,
+            tracked,
             pending: Totals::default(),
         }
+    }
+
+    fn subscriber(&self) -> Option<&str> {
+        self.subscription
+            .as_ref()
+            .filter(|_| self.tracked)
+            .map(|permit| permit.key().as_str())
     }
 
     pub(crate) fn message(&mut self) {
@@ -124,17 +151,17 @@ impl Meter {
         if self.pending == Totals::default() {
             return;
         }
-        let subscriber = self
-            .subscription
-            .as_ref()
-            .map(|permit| permit.key().as_str());
-        self.ledger.fold(subscriber, mem::take(&mut self.pending));
+        let delta = mem::take(&mut self.pending);
+        self.ledger.fold(self.subscriber(), delta);
     }
 }
 
 impl Drop for Meter {
     fn drop(&mut self) {
         self.fold();
+        if let Some(subscriber) = self.subscriber() {
+            self.ledger.leave(subscriber);
+        }
     }
 }
 
@@ -160,13 +187,13 @@ mod tests {
         let mut meter = metered(&ledger, &quotas, "alpha", (3, 300));
 
         meter.fold();
-        let open = ledger.read(quotas.streams());
+        let open = ledger.read();
         assert_eq!(open.subscribers["alpha"].totals, totals(3, 300));
         assert_eq!(open.subscribers["alpha"].streams, 1);
 
         meter.message();
         drop(meter);
-        let closed = ledger.read(quotas.streams());
+        let closed = ledger.read();
         assert!(closed.subscribers.is_empty());
         assert_eq!(closed.closed, totals(4, 300));
     }
@@ -181,7 +208,7 @@ mod tests {
             meter.fold();
         }
 
-        let read = ledger.read(quotas.streams());
+        let read = ledger.read();
 
         assert_eq!(
             read.subscribers["alpha"],
@@ -202,12 +229,49 @@ mod tests {
         kept.fold();
         drop(left);
 
-        let first = ledger.read(quotas.streams());
-        let second = ledger.read(quotas.streams());
+        let first = ledger.read();
+        let second = ledger.read();
 
         assert_eq!(first.subscribers.keys().collect::<Vec<_>>(), ["alpha"]);
         assert_eq!(first.closed, totals(4, 40));
         assert_eq!(second.closed, totals(4, 40));
+    }
+
+    #[test]
+    fn a_subscriber_that_is_never_read_leaves_no_row_behind_once_its_last_stream_drops() {
+        let (ledger, quotas) = (Ledger::default(), Quotas::default());
+        let first = metered(&ledger, &quotas, "alpha", (1, 10));
+        let second = metered(&ledger, &quotas, "alpha", (2, 20));
+
+        drop(first);
+        assert_eq!(ledger.books().open["alpha"].streams, 1);
+        assert_eq!(ledger.books().closed, Totals::default());
+        drop(second);
+
+        assert!(ledger.books().open.is_empty());
+        assert_eq!(ledger.books().closed, totals(3, 30));
+    }
+
+    #[test]
+    fn subscribers_beyond_the_row_cap_are_counted_in_the_aggregate_without_a_row() {
+        let (ledger, quotas) = (Ledger::default(), Quotas::default());
+        let held: Vec<Meter> = (0..ROW_CAP)
+            .map(|id| metered(&ledger, &quotas, &id.to_string(), (0, 0)))
+            .collect();
+        let mut known = metered(&ledger, &quotas, "0", (1, 10));
+        let mut beyond = metered(&ledger, &quotas, "beyond", (2, 20));
+        known.fold();
+        beyond.fold();
+
+        let full = ledger.read();
+        drop((beyond, known, held));
+
+        assert_eq!(full.subscribers.len(), ROW_CAP);
+        assert_eq!(full.subscribers["0"].totals, totals(1, 10));
+        assert_eq!(full.subscribers["0"].streams, 2);
+        assert_eq!(full.closed, totals(2, 20));
+        assert!(ledger.books().open.is_empty());
+        assert_eq!(ledger.read().closed, totals(3, 30));
     }
 
     #[test]
@@ -219,7 +283,7 @@ mod tests {
 
         drop(meter);
 
-        assert_eq!(ledger.read(Vec::new()).closed, totals(1, 9));
+        assert_eq!(ledger.read().closed, totals(1, 9));
     }
 
     #[test]
@@ -227,7 +291,7 @@ mod tests {
         let (ledger, quotas) = (Ledger::default(), Quotas::default());
         let _meter = metered(&ledger, &quotas, "alpha", (1, 1));
 
-        let read = ledger.read(quotas.streams());
+        let read = ledger.read();
 
         assert_eq!(read.subscribers["alpha"].totals, Totals::default());
     }
@@ -245,7 +309,7 @@ mod tests {
             .collect();
         meters.iter_mut().for_each(Meter::fold);
 
-        let read = ledger.read(quotas.streams());
+        let read = ledger.read();
 
         assert_eq!(read.subscribers.len(), 1);
         assert_eq!(

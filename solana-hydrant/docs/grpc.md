@@ -13,7 +13,7 @@ What the `solana-hydrant` daemon serves to Yellowstone gRPC clients, and where i
 | Health `Check`, `Watch` | For `""` and `geyser.Geyser`. Other names: `NOT_FOUND`. |
 | anything else | `UNIMPLEMENTED` |
 
-- Health (`grpc.health.v1.Health`) is always serving and never needs `--x-token`. `Watch` sends the status once and stays open.
+- Health (`grpc.health.v1.Health`) is always serving and never needs `--x-token`. `Watch` sends the status once and stays open. A connection holds at most 4 watches, and one more gets `RESOURCE_EXHAUSTED`. A health request is at most 4 KiB and a compressed one gets `UNIMPLEMENTED`.
 - `GetVersion` returns `{"version":{package,version,proto,solana,git,rustc,buildts},"extra":{hostname}}`.
   - `proto`: the linked `yellowstone-grpc-proto` version, as the plugin reports for its build.
   - `solana`: `unknown`.
@@ -132,14 +132,13 @@ To resume, keep the slot of the last processed update and call `subscribe()` wit
 - No startup snapshot. `x-request-snapshot` is ignored. Startup stores, if the validator fork publishes them, arrive as ordinary updates.
 - `created_at` and the other fields differ as listed in [Field differences](#field-differences).
 - Different accounts are ordered by publish stamp across ring lanes. One account's writes keep their order.
-- Auth is the static `--x-token`, compared with `==` as in the plugin. No file, HTTP or metadata modes, no rate limits.
+- Auth is the static `--x-token`, compared in constant time. No file, HTTP or metadata modes, no rate limits.
 - Server windows are hyper's defaults, not configurable.
 
 ## Known limits
 
 - A `--reject-owners` update is dropped after its journal space was reserved. With concurrent lanes some space can stay unused until its segment is evicted.
 - The session close log is a `println!` on the shard thread.
-- The `--x-token` check is not constant time.
 - One journal budget (`--journal-bytes`) for all subscribers. A subscriber that keeps reading but falls further behind than the journal holds is closed with a resume slot. One that stops reading is reset, as described under Stream endings.
 
 ## Wire format and test data

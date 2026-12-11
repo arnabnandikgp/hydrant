@@ -172,8 +172,10 @@ pub struct KtlsStream {
     retire: Rc<dyn Retire>,
 }
 
+#[derive(Debug, PartialEq)]
 enum Received {
     Data(usize),
+    Empty,
     Closed,
     KeyUpdate,
 }
@@ -197,7 +199,13 @@ fn receive(descriptor: RawFd, buf: &mut [MaybeUninit<u8>]) -> io::Result<Receive
     // SAFETY: the iovec and the control buffer outlive the call and the header states their lengths
     let read = unsafe { libc::recvmsg(descriptor, &mut message, 0) };
     let read = usize::try_from(read).map_err(|_| io::Error::last_os_error())?;
-    match record_type(&message) {
+    classified(record_type(&message), read, buf)
+}
+
+// only a read of no bytes that names no record is the end of the stream: RFC 8446 allows application data records of no bytes
+fn classified(kind: Option<u8>, read: usize, buf: &[MaybeUninit<u8>]) -> io::Result<Received> {
+    match kind {
+        Some(CONTENT_APPLICATION_DATA) if read == 0 => Ok(Received::Empty),
         None | Some(CONTENT_APPLICATION_DATA) => Ok(Received::Data(read)),
         Some(CONTENT_ALERT)
             if read == CLOSE_NOTIFY.len()
@@ -223,6 +231,20 @@ fn receive(descriptor: RawFd, buf: &mut [MaybeUninit<u8>]) -> io::Result<Receive
             io::ErrorKind::InvalidData,
             "the peer sent an unexpected TLS record type",
         )),
+    }
+}
+
+fn hung_up(descriptor: RawFd) -> io::Result<()> {
+    let mut polled = libc::pollfd {
+        fd: descriptor,
+        events: libc::POLLRDHUP,
+        revents: 0,
+    };
+    // SAFETY: the pollfd is live for the call, its count is one, and a zero timeout never blocks
+    let ready = unsafe { libc::poll(&mut polled, 1, 0) };
+    match ready {
+        0 => Err(io::ErrorKind::WouldBlock.into()),
+        _ => Ok(()),
     }
 }
 
@@ -301,9 +323,26 @@ impl KtlsStream {
         self.poll_until_peer_closes(cx)
     }
 
+    // after a KeyUpdate the kernel can decrypt nothing more, so the socket is only watched for the peer's FIN, reset or error
+    fn poll_peer_gone(&mut self, cx: &mut Context<'_>) -> Poll<()> {
+        let descriptor = self.stream.as_raw_fd();
+        loop {
+            if ready!(self.stream.poll_read_ready(cx)).is_err() {
+                return Poll::Ready(());
+            }
+            match self
+                .stream
+                .try_io(Interest::READABLE, || hung_up(descriptor))
+            {
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+                _ => return Poll::Ready(()),
+            }
+        }
+    }
+
     fn poll_until_peer_closes(&mut self, cx: &mut Context<'_>) -> Poll<()> {
         if let Reading::KeyExpired = self.reading {
-            return Poll::Pending;
+            return self.poll_peer_gone(cx);
         }
         let descriptor = self.stream.as_raw_fd();
         let mut scratch = [MaybeUninit::uninit(); DISCARD_BUFFER_LEN];
@@ -315,7 +354,11 @@ impl KtlsStream {
                 .stream
                 .try_io(Interest::READABLE, || receive(descriptor, &mut scratch))
             {
-                Ok(Received::Data(read)) if read > 0 => {}
+                Ok(Received::Data(1..) | Received::Empty) => {}
+                Ok(Received::KeyUpdate) => {
+                    self.reading = Reading::KeyExpired;
+                    return self.poll_peer_gone(cx);
+                }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
                 _ => return Poll::Ready(()),
             }
@@ -364,7 +407,7 @@ impl AsyncRead for KtlsStream {
     ) -> Poll<io::Result<()>> {
         let this = self.get_mut();
         if let Reading::KeyExpired = this.reading {
-            return Poll::Pending;
+            return this.poll_peer_gone(cx).map(Ok);
         }
         let descriptor = this.stream.as_raw_fd();
         loop {
@@ -381,11 +424,12 @@ impl AsyncRead for KtlsStream {
                     buf.advance(read);
                     return Poll::Ready(Ok(()));
                 }
+                Ok(Received::Empty) => {}
                 Ok(Received::Closed) => return Poll::Ready(Ok(())),
                 Ok(Received::KeyUpdate) => {
                     this.reading = Reading::KeyExpired;
                     this.retire.retire();
-                    return Poll::Pending;
+                    return this.poll_peer_gone(cx).map(Ok);
                 }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
                 Err(error) => return Poll::Ready(Err(error)),
@@ -426,5 +470,229 @@ impl AsyncWrite for KtlsStream {
             this.closing = Closing::Notified;
         }
         Pin::new(&mut this.stream).poll_shutdown(cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use {
+        super::*,
+        crate::{
+            connection::Connection,
+            tls::{
+                AES_GCM_RECORDS,
+                certified::{Certified, provider},
+                fixtures,
+                handshake::{Handshake, Secured},
+            },
+        },
+        rustls::{
+            ClientConnection, ConnectionTrafficSecrets, ContentType, ProtocolVersion, Stream,
+            crypto::{
+                cipher::{MessageEncrypter, OutboundChunks, OutboundPlainMessage},
+                ring::cipher_suite,
+            },
+            pki_types::ServerName,
+        },
+        std::{
+            cell::Cell,
+            io::Write,
+            net::{Shutdown, SocketAddr},
+            sync::mpsc::{Receiver, Sender, channel},
+            thread::{self, JoinHandle},
+            time::Instant,
+        },
+        tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpListener,
+            time::timeout,
+        },
+    };
+
+    const BOUND: Duration = Duration::from_secs(5);
+    const LINGER: Duration = Duration::from_secs(30);
+    const QUIET: Duration = Duration::from_millis(200);
+    const PING: &[u8] = b"ping";
+    const AFTER: &[u8] = b"after";
+    const KEY_UPDATE: [u8; 5] = [HANDSHAKE_KEY_UPDATE, 0, 0, 1, 0];
+
+    #[derive(Default)]
+    struct Retirements(Cell<usize>);
+
+    impl Retire for Retirements {
+        fn retire(&self) {
+            self.0.set(self.0.get() + 1);
+        }
+    }
+
+    struct Sealing {
+        socket: StdTcpStream,
+        encrypter: Box<dyn MessageEncrypter>,
+        sequence: u64,
+    }
+
+    impl Sealing {
+        fn send(&mut self, typ: ContentType, payload: &[u8]) {
+            let plain = OutboundPlainMessage {
+                typ,
+                version: ProtocolVersion::TLSv1_2,
+                payload: OutboundChunks::Single(payload),
+            };
+            let record = self.encrypter.encrypt(plain, self.sequence).unwrap();
+            self.sequence += 1;
+            self.socket.write_all(&record.encode()).unwrap();
+        }
+    }
+
+    type Script = fn(&mut Sealing);
+
+    fn client(address: SocketAddr, script: Script, closing: Receiver<()>) -> JoinHandle<()> {
+        thread::spawn(move || {
+            let mut socket = StdTcpStream::connect(address).unwrap();
+            let config = fixtures::client_config(&[Cipher::Aes128Gcm], fixtures::ONLY_TLS13);
+            let name = ServerName::try_from("localhost").unwrap();
+            let mut tls = ClientConnection::new(config, name).unwrap();
+            Stream::new(&mut tls, &mut socket).write_all(PING).unwrap();
+            let (sequence, secrets) = tls.dangerous_extract_secrets().unwrap().tx;
+            let ConnectionTrafficSecrets::Aes128Gcm { key, iv } = secrets else {
+                panic!("the client offered only AES-128-GCM");
+            };
+            let suite = cipher_suite::TLS13_AES_128_GCM_SHA256.tls13().unwrap();
+            let mut sealing = Sealing {
+                socket,
+                encrypter: suite.aead_alg.encrypter(key, iv),
+                sequence,
+            };
+            script(&mut sealing);
+            let _ = closing.recv();
+            sealing.socket.shutdown(Shutdown::Write).unwrap();
+            let _ = io::copy(&mut sealing.socket, &mut io::sink());
+        })
+    }
+
+    struct Rig {
+        served: KtlsStream,
+        retirements: Rc<Retirements>,
+        close: Sender<()>,
+        client: JoinHandle<()>,
+    }
+
+    async fn rig(script: Script) -> Option<Rig> {
+        let ciphers = probe().ok()?;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (close, closing) = channel();
+        let client = client(listener.local_addr().unwrap(), script, closing);
+        let (stream, _) = listener.accept().await.unwrap();
+        let server = Certified::load(fixtures::files(), provider(&ciphers))
+            .unwrap()
+            .current();
+        let Secured::Kernel(negotiated) = Handshake::new(stream, server, BOUND)
+            .unwrap()
+            .await
+            .unwrap()
+        else {
+            panic!("a TLS 1.3 connection is handed to the kernel");
+        };
+        let retirements = Rc::new(Retirements::default());
+        let mut served = install(negotiated, AES_GCM_RECORDS, LINGER, retirements.clone()).unwrap();
+        let mut ping = [0; PING.len()];
+        served.read_exact(&mut ping).await.unwrap();
+        assert_eq!(ping, PING);
+        Some(Rig {
+            served,
+            retirements,
+            close,
+            client,
+        })
+    }
+
+    async fn joined(client: JoinHandle<()>) {
+        tokio::task::spawn_blocking(move || client.join().unwrap())
+            .await
+            .unwrap();
+    }
+
+    fn an_empty_record_then_bytes(sealing: &mut Sealing) {
+        sealing.send(ContentType::ApplicationData, &[]);
+        thread::sleep(QUIET);
+        sealing.send(ContentType::ApplicationData, AFTER);
+    }
+
+    fn a_key_update_then_bytes(sealing: &mut Sealing) {
+        sealing.send(ContentType::Handshake, &KEY_UPDATE);
+        sealing.send(ContentType::ApplicationData, AFTER);
+    }
+
+    #[test]
+    fn a_read_of_no_bytes_is_the_end_only_when_it_names_no_record() {
+        let empty = |kind| classified(kind, 0, &[]).unwrap();
+
+        assert_eq!(empty(Some(CONTENT_APPLICATION_DATA)), Received::Empty);
+        assert_eq!(empty(None), Received::Data(0));
+        assert_eq!(
+            classified(Some(CONTENT_APPLICATION_DATA), 3, &[]).unwrap(),
+            Received::Data(3)
+        );
+        assert!(classified(Some(CONTENT_HANDSHAKE), 0, &[]).is_err());
+        assert!(classified(Some(CONTENT_ALERT), 0, &[]).is_err());
+    }
+
+    #[tokio::test]
+    async fn an_empty_application_data_record_is_not_the_end_and_the_bytes_after_it_are_read() {
+        let Some(mut rig) = rig(an_empty_record_then_bytes).await else {
+            return;
+        };
+        let mut after = [0; AFTER.len()];
+
+        let read = timeout(BOUND, rig.served.read_exact(&mut after)).await;
+
+        read.expect("the bytes never arrived").unwrap();
+        assert_eq!(after, AFTER);
+        drop(rig.close);
+        let mut rest = Vec::new();
+        rig.served.read_to_end(&mut rest).await.unwrap();
+        assert!(rest.is_empty());
+        rig.served.shutdown().await.unwrap();
+        joined(rig.client).await;
+    }
+
+    #[tokio::test]
+    async fn after_a_key_update_a_read_retires_the_connection_once_and_ends_when_the_peer_closes() {
+        let Some(mut rig) = rig(a_key_update_then_bytes).await else {
+            return;
+        };
+        let mut unread = [0; AFTER.len()];
+
+        let open = timeout(QUIET, rig.served.read(&mut unread)).await;
+        assert!(open.is_err(), "{open:?}");
+        assert_eq!(rig.retirements.0.get(), 1);
+        drop(rig.close);
+        let closed = timeout(BOUND, rig.served.read(&mut unread)).await;
+
+        assert_eq!(closed.expect("the read was never woken").unwrap(), 0);
+        assert_eq!(rig.retirements.0.get(), 1);
+        rig.served.shutdown().await.unwrap();
+        joined(rig.client).await;
+    }
+
+    #[tokio::test]
+    async fn a_connection_shut_down_after_a_key_update_is_released_when_the_peer_closes() {
+        let Some(mut rig) = rig(a_key_update_then_bytes).await else {
+            return;
+        };
+        let mut unread = [0; AFTER.len()];
+        assert!(timeout(QUIET, rig.served.read(&mut unread)).await.is_err());
+        let mut connection = Connection::new(rig.served, LINGER);
+        let started = Instant::now();
+
+        let lingering = connection.shutdown();
+        tokio::pin!(lingering);
+        assert!(timeout(QUIET, &mut lingering).await.is_err());
+        drop(rig.close);
+        let released = timeout(BOUND, lingering).await;
+
+        released.expect("the linger ran to its bound").unwrap();
+        assert!(started.elapsed() < LINGER);
+        joined(rig.client).await;
     }
 }

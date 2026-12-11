@@ -360,12 +360,16 @@ mod tests {
     }
 
     fn subscribe_headers() -> Vec<u8> {
+        subscribe_headers_on(FIRST_STREAM)
+    }
+
+    fn subscribe_headers_on(stream: u32) -> Vec<u8> {
         let mut block = vec![METHOD_POST, SCHEME_HTTP];
         block.extend(literal(&[NAME_PATH], Echo::SUBSCRIBE.as_bytes()));
         block.extend(literal(&[NAME_AUTHORITY], b"localhost"));
         block.extend(literal(&NAME_CONTENT_TYPE, b"application/grpc"));
         block.extend(literal(&[NEW_NAME, 2, b't', b'e'], b"trailers"));
-        http2_frame(HEADERS, END_HEADERS, FIRST_STREAM, &block)
+        http2_frame(HEADERS, END_HEADERS, stream, &block)
     }
 
     fn stalled_client(sender: &tokio::sync::mpsc::UnboundedSender<Accepted>) -> StdTcpStream {
@@ -431,6 +435,8 @@ mod tests {
 
     const RST_STREAM: u8 = 3;
     const CANCEL: u32 = 8;
+    const REFUSED_STREAM: u32 = 7;
+    const SECOND_STREAM: u32 = 3;
     const FRAME_HEADER: usize = 9;
 
     fn reset_of(client: &mut StdTcpStream, stream: u32) -> Option<u32> {
@@ -491,6 +497,47 @@ mod tests {
         assert_eq!(reset_of(&mut client, FIRST_STREAM), Some(CANCEL));
         assert!(released, "the stream body outlived its reset");
         assert!(connection_open, "the connection ended with its stream");
+    }
+
+    #[test]
+    fn a_stream_beyond_the_connection_limit_is_refused_alone_and_the_connection_stays_open() {
+        let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+        let local = LocalSet::new();
+        let keepalive = Keepalive {
+            max_streams: 1,
+            ..Keepalive::default()
+        };
+        let admission = Admission::new(keepalive, Load::default(), DroppedConnections::default());
+        let (sender, mut connections) = unbounded_channel();
+        let mut client = stalled_client(&sender);
+        let Accepted::Tcp(server_side) = connections.try_recv().unwrap() else {
+            panic!("a tcp stream was sent")
+        };
+        let body_dropped = Arc::new(AtomicBool::new(false));
+        let (_drain, drained) = watch::channel(());
+        let streams = Streams::default();
+        let flooding = Flooding {
+            dropped: Arc::clone(&body_dropped),
+            streams: streams.clone(),
+            opened: Rc::default(),
+        };
+
+        let (first_open, connection_open) = local.block_on(&runtime, async {
+            let connection = admission.admit(server_side).unwrap();
+            let served = spawn_local(Served::new(
+                connection, flooding, streams, keepalive, drained,
+            ));
+            tokio::time::sleep(STREAM_SETTLE).await;
+            client
+                .write_all(&subscribe_headers_on(SECOND_STREAM))
+                .unwrap();
+            tokio::time::sleep(STREAM_SETTLE).await;
+            (!body_dropped.load(Relaxed), !served.is_finished())
+        });
+
+        assert_eq!(reset_of(&mut client, SECOND_STREAM), Some(REFUSED_STREAM));
+        assert!(first_open, "the stream within the limit was closed");
+        assert!(connection_open, "the connection ended with the refusal");
     }
 
     #[test]

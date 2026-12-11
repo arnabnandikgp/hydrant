@@ -1,6 +1,5 @@
 use {
     super::{Audience, Vocabulary, census::Subscribers, traffic::Readout},
-    crate::quota::Quotas,
     hydrant::{
         acceptor::{DroppedConnections, Load},
         journal::Observer,
@@ -15,7 +14,6 @@ use {
 pub struct Stats<M> {
     pub(crate) observer: Observer<M>,
     pub(crate) subscribers: Subscribers,
-    pub(crate) quotas: Quotas,
     pub(crate) dropped: DroppedConnections,
     pub(crate) discarded: Discarded,
     pub(crate) loads: Vec<Load>,
@@ -51,7 +49,6 @@ impl<M> Stats<M> {
         Self {
             observer,
             subscribers: Subscribers::default(),
-            quotas: Quotas::default(),
             dropped: DroppedConnections::default(),
             discarded,
             loads: Vec::new(),
@@ -73,7 +70,7 @@ impl<M> Stats<M> {
     }
 
     pub(crate) fn traffic(&self) -> Readout {
-        self.subscribers.traffic().read(self.quotas.streams())
+        self.subscribers.traffic().read()
     }
 }
 
@@ -82,7 +79,6 @@ impl<M> Clone for Stats<M> {
         Self {
             observer: self.observer.clone(),
             subscribers: self.subscribers.clone(),
-            quotas: self.quotas.clone(),
             dropped: self.dropped.clone(),
             discarded: self.discarded.clone(),
             loads: self.loads.clone(),
