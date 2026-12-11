@@ -3,7 +3,7 @@ use {
     crate::{
         frames::{Frames, Framing},
         metrics::{Subscribers, traffic::Meter},
-        protocol::{Asked, Meta, Protocol, Subscribe, Subscription},
+        protocol::{Asked, Meta, Protocol, Selects, Subscribe, Subscription},
         quota::Permit,
         streams::Stalled,
     },
@@ -184,7 +184,8 @@ impl<P: Protocol, F: Framing> SubscribeBody<P, F> {
                 Err(close) => self.trail(close, from),
             },
             BodyState::Streaming { handle, from } => {
-                if let Err(close) = handle.replace(subscription, None) {
+                let since = from.unwrap_or_default();
+                if let Err(close) = handle.replace(subscription.since(since), None) {
                     let from = *from;
                     self.trail(close, from);
                 }
@@ -652,6 +653,47 @@ mod tests {
             .map(event_of)
             .collect();
         assert_eq!(events, [(1, b"first".to_vec()), (2, b"second".to_vec())]);
+    }
+
+    fn sent_until_pending(fixture: &mut Fixture, sent: &mut Vec<u8>, at_most: usize) {
+        for _ in 0..at_most {
+            let Poll::Ready(Some(Ok(frame))) = poll(fixture) else {
+                return;
+            };
+            sent.extend_from_slice(&frame.into_data().unwrap());
+        }
+    }
+
+    #[test]
+    fn a_replace_during_a_replay_leaves_what_came_before_it_to_the_first_filters_and_keeps_the_first_from()
+     {
+        let chunks = vec![
+            framed([replaying_from(REPLAYED_FROM, "first")]),
+            framed([watching("second")]),
+        ];
+        let mut fixture = fixture(chunks);
+        fixture.released.store(0, Relaxed);
+        let journaled = [1, REPLAYED_FROM, REPLAYED_FROM + 1].map(|at| Event::at(at, LARGE));
+        fixture.publish(journaled.iter().map(Event::entry));
+        let mut sent = Vec::new();
+        fixture.released.store(1, Relaxed);
+        sent_until_pending(&mut fixture, &mut sent, 1);
+
+        fixture.released.store(1, Relaxed);
+        sent_until_pending(&mut fixture, &mut sent, 1);
+        let late = [REPLAYED_FROM - 1, REPLAYED_FROM + 2].map(|at| Event::at(at, SMALL));
+        fixture.publish(late.iter().map(Event::entry));
+        sent_until_pending(&mut fixture, &mut sent, usize::MAX);
+
+        let events: Vec<_> = plain_messages(sent.into()).iter().map(event_of).collect();
+        assert_eq!(
+            events,
+            [
+                (REPLAYED_FROM, b"first".to_vec()),
+                (REPLAYED_FROM + 1, b"first".to_vec()),
+                (REPLAYED_FROM + 2, b"second".to_vec())
+            ]
+        );
     }
 
     #[test]

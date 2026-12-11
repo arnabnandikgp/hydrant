@@ -47,7 +47,8 @@ Requests may be gzip or zstd. Responses follow the plugin's (tonic's) rule:
 - With a cuckoo filter, a pubkey matches if it is in `account` or in the cuckoo filter. Such a filter is always scanned.
 - An update lists every matching filter name, alphabetically.
 - A `pong` is sent only if the request's accounts, commitment and data slices are valid. The rest of that request is ignored.
-- A new `SubscribeRequest` on the same stream replaces the filters. Only the first `from_slot` counts.
+- A new `SubscribeRequest` on the same stream replaces the filters. Only the first `from_slot` counts, and it stays in force under the new filters.
+- The new filters apply to updates the daemon receives after it reads the request. Updates received before that, whether queued or still to be replayed, are sent under the earlier filters and their names.
 
 | request error | status |
 |---|---|
@@ -63,7 +64,7 @@ Requests may be gzip or zstd. Responses follow the plugin's (tonic's) rule:
 - `first_available` is the oldest slot from which a `from_slot` replay is complete. Before the first record it is `u64::MAX`, as in the plugin.
 - A `from_slot` below `first_available` gets `OUT_OF_RANGE`.
 - Any `from_slot` before the first record also gets `OUT_OF_RANGE`, with no resume slot. Resubscribe without `from_slot`.
-- Records whose own slot is below `from_slot` (late writes of an older slot) are skipped.
+- During the replay, records whose own slot is below `from_slot` (late writes of an older slot) are skipped. Once the stream is live they are sent like any other update.
 
 ## Stream endings
 
@@ -128,7 +129,7 @@ To resume, keep the slot of the last processed update and call `subscribe()` wit
 - The first slot after the daemon attached is never replayable. The floor is the first record's slot plus one.
 - `from_slot` on an empty journal is refused. The plugin accepts it and goes live.
 - Filter names are alphabetical. The plugin's order is undefined (hash map).
-- A filter change during replay applies at once. Of two requests read in one poll, the later filters run with the first `from_slot`. The plugin finishes the replay with the first filters.
+- A filter change during replay applies to the records the daemon received after the change. The records before it are replayed with the first filters, and the first `from_slot` applies to both. Of two requests read in one poll, only the later filters run, with the first `from_slot`. The plugin finishes the replay with the first filters.
 - No startup snapshot. `x-request-snapshot` is ignored. Startup stores, if the validator fork publishes them, arrive as ordinary updates.
 - `created_at` and the other fields differ as listed in [Field differences](#field-differences).
 - Different accounts are ordered by publish stamp across ring lanes. One account's writes keep their order.

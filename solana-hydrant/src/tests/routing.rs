@@ -169,6 +169,31 @@ fn replacing_a_subscription_takes_effect_for_later_records_only() {
 }
 
 #[test]
+fn replacing_a_subscription_during_a_replay_leaves_the_records_before_it_to_the_older_filters() {
+    let mut rig = rig();
+    for slot in 1..=5 {
+        append(&mut rig.writer, slot, 1, 7 + (slot % 2 == 0) as u8);
+    }
+    run(&mut rig.shard);
+    let mut session = rig.opener.open(owned_by("old", &[7]), Some(2)).unwrap();
+
+    session.replace(owned_by("newer", &[7, 8]), None).unwrap();
+    session.replace(owned_by("new", &[8]), None).unwrap();
+    append(&mut rig.writer, 6, 1, 8);
+    append(&mut rig.writer, 7, 1, 7);
+    run(&mut rig.shard);
+
+    assert_eq!(
+        pull_all(&mut session).0,
+        [
+            (3, vec!["old".into()]),
+            (5, vec!["old".into()]),
+            (6, vec!["new".into()])
+        ]
+    );
+}
+
+#[test]
 fn a_closed_sessions_key_never_reaches_the_session_that_reuses_its_slot() {
     let mut rig = rig();
     let first = rig.opener.open(Subscription::everything(), None).unwrap();

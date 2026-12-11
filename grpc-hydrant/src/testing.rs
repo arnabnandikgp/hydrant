@@ -50,7 +50,10 @@ pub struct Asking {
 }
 
 #[derive(Clone, Debug, Default)]
-pub struct Label(Bytes);
+pub struct Label {
+    name: Bytes,
+    since: u64,
+}
 
 #[derive(Default)]
 pub struct Labelled(Broadcast<()>);
@@ -99,13 +102,13 @@ impl Protocol for Echo {
             return Ok(Asked::Reply(Bytes::copy_from_slice(&id.to_be_bytes())));
         }
         Ok(Asked::Subscribe(Subscribe {
-            subscription: Label::of(&request.label),
+            subscription: Label::of(&request.label).since(request.from.unwrap_or_default()),
             from: request.from,
         }))
     }
 
     fn record<F: Framing>(frames: &mut F, label: &Label, event: EventRef<'_, ()>, _: u64) {
-        frames.push(&label.0[..], event.payload);
+        frames.push(&label.name[..], event.payload);
     }
 
     fn ping<F: Framing>(frames: &mut F) {
@@ -121,22 +124,25 @@ impl Label {
     fn of(name: &[u8]) -> Self {
         match name.is_empty() {
             true => Self::default(),
-            false => Self([&[name.len() as u8][..], name].concat().into()),
+            false => Self {
+                name: [&[name.len() as u8][..], name].concat().into(),
+                since: 0,
+            },
         }
     }
 
     pub fn name(&self) -> &[u8] {
-        self.0.get(1..).unwrap_or_default()
+        self.name.get(1..).unwrap_or_default()
     }
 }
 
 impl Selects for Label {
     fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.name.is_empty()
     }
 
-    fn since(self, _: u64) -> Self {
-        self
+    fn since(self, since: u64) -> Self {
+        Self { since, ..self }
     }
 }
 
@@ -161,7 +167,7 @@ impl Router for Labelled {
     }
 
     fn select(label: &Label, event: EventRef<'_, ()>) -> u64 {
-        match label.is_empty() {
+        match label.is_empty() || event.position < label.since {
             true => 0,
             false => Broadcast::<()>::select(&(), event),
         }
