@@ -145,6 +145,55 @@ fn an_attached_record_replaces_the_intent_and_survives_the_release_for_the_next_
 }
 
 #[test]
+fn an_abandoned_intent_that_replaced_no_record_is_removed_and_the_next_holder_inherits_nothing() {
+    without_forks(|| {
+        let directory = ScratchDir::new("lock-abandon-fresh");
+        let mut first = acquire(&directory).unwrap();
+        begin(&mut first, QUEUE);
+
+        first.abandon_attach().unwrap();
+
+        assert_eq!(raw(&directory), b"");
+        drop(first);
+        let mut next = acquire(&directory).unwrap();
+        assert_eq!(begin(&mut next, QUEUE), Inheritance::Nothing);
+    });
+}
+
+#[test]
+fn an_abandoned_attach_gives_back_the_record_it_inherited_or_replaced() {
+    for (left, inheritance) in [
+        (attaching(1), Inheritance::Interrupted),
+        (attached(1), Inheritance::Attached),
+    ] {
+        let directory = ScratchDir::new("lock-abandon-inherited");
+        leave(&directory, &left);
+        let mut lock = acquire(&directory).unwrap();
+
+        assert_eq!(begin(&mut lock, "queue-2"), Inheritance::Nothing);
+        lock.abandon_attach().unwrap();
+        assert_eq!(on_disk(&directory), Some(left));
+        assert_eq!(begin(&mut lock, QUEUE), inheritance);
+        lock.abandon_attach().unwrap();
+
+        assert_eq!(begin(&mut lock, QUEUE), inheritance);
+    }
+}
+
+#[test]
+fn an_attach_abandoned_after_one_that_was_not_removes_its_intent() {
+    let directory = ScratchDir::new("lock-abandon-later");
+    leave(&directory, &attached(1));
+    let mut lock = acquire(&directory).unwrap();
+    begin(&mut lock, QUEUE);
+    begin(&mut lock, QUEUE);
+
+    lock.abandon_attach().unwrap();
+
+    assert_eq!(raw(&directory), b"");
+}
+
+#[test]
 fn every_record_has_the_same_width() {
     for record in [attaching(0), attached(0), attached(u64::MAX)] {
         assert_eq!(record.encode_over(0).len(), RECORD_LEN);

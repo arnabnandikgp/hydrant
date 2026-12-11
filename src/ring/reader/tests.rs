@@ -861,18 +861,24 @@ mod linux {
     }
 
     #[test]
-    fn an_attach_that_failed_cleanly_leaves_its_intent_for_the_next_start() {
+    fn an_attach_that_another_subscriber_refused_leaves_no_intent_and_the_next_start_is_refused_too()
+     {
         let scratch = ScratchDir::new("failed-attach");
         let _stream = toy_stream(&scratch.path);
         let foreign = published::<Toy>(&scratch.path)
             .unwrap()
             .try_connect_typed::<Toy>()
             .unwrap();
-        let refused = Reader::<Toy>::connect(&scratch.path);
-        assert!(refused.is_err());
-        drop(foreign);
 
-        assert!(lock_stage(&scratch.path) == ATTACHING_STAGE);
+        for _ in 0..2 {
+            let refused = Reader::<Toy>::connect(&scratch.path);
+            assert!(matches!(
+                refused,
+                Err(ConnectError::SubscriberSlotsExhausted)
+            ));
+            assert!(lock_record(&scratch.path).is_empty());
+        }
+        drop(foreign);
     }
 
     struct Received {
