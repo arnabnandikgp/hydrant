@@ -125,7 +125,7 @@ A light load (940 events a second, 2.2 KB on average, in bursts of about five):
 - `park` on a remote reader spins for up to 20 ms instead of sleeping, because nothing wakes a reader when its ring is written, so a reader holds its core either way.
 - Without a secret, anyone who can connect to the exporter's address can read the whole stream. See [Security](#security).
 - The reader trusts the exporter it connects to: the exporter writes straight into the reader's memory, so a faulty exporter can corrupt what the reader is reading.
-- The default reader copies each payload out of its ring. `connect_trusting` lends it instead and is `unsafe`: the caller vouches for the exporter and for the network to it, and a write over a lent frame is undefined behaviour.
+- The default reader copies each frame out of its ring once, checks it there and lends the payload from that copy. `connect_trusting` lends from the ring itself and is `unsafe`: the caller vouches for the exporter and for the network to it, and a write over a lent frame is undefined behaviour.
 - A child process does not inherit the reader's ring or the exporter's staging. A `fork` in the host process cannot move the pages the NIC uses, and a child that touches them faults.
 
 ## Security

@@ -29,7 +29,7 @@ About 9,300 updates a second, 56 MB/s, 6 KB on average, about 25 a second near 1
 | 2 | 0.09 | 0.13 | 0.04 | 0.04 and 1.0 for the exporter |
 | 16 | 1.20 | 0.68 | 0.06, and 0.45 for the 14 sleeping readers | 0.04 and 1.0 for the exporter |
 
-- The RDMA row at 2 clients is one remote reader with a shared-ring reader beside it. Its default reader copies each payload out of its ring; a reader opened with `connect_trusting`, which lends the payload, measured 11.9 / 210 / 720.
+- The RDMA row at 2 clients is one remote reader with a shared-ring reader beside it. When these were measured, its default reader copied each payload out of its ring, and a reader opened with `connect_trusting`, which lends the payload from the ring, measured 11.9 / 210 / 720. The default reader now copies each frame once into its own buffer, checks the frame's sum on that copy and lends the payload from it; neither figure has been measured again since.
 - This load was not run at 256 or 1,000 clients: that is 14 and 56 GB/s, and the machine does not move that. The RDMA NIC's loopback carries 6.5 GB/s.
 
 ## Light load
