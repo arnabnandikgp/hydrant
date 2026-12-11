@@ -34,10 +34,6 @@ fuzz_target!(|input: (u8, u8, u8, &[u8])| {
     }
     let data = Bytes::from(vec![7; DATA]);
     assert!(subscription.slice.selected_len(&data) <= DATA);
-    let sliced: usize = subscription
-        .slice
-        .parts(&data)
-        .map(|part| part.len())
-        .sum();
+    let sliced: usize = subscription.slice.parts(&data).map(|part| part.len()).sum();
     assert!(sliced <= DATA);
 });
