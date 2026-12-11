@@ -130,11 +130,11 @@ impl Region {
         };
         for (line, out) in earlier.iter().zip(earlier_out) {
             let words = loaded(line);
-            *out = stored(words);
+            store(out, words);
             sum.line(words);
         }
         let words = loaded(last);
-        *last_out = stored(words);
+        store(last_out, words);
         sum.close(words)
     }
 
@@ -201,13 +201,11 @@ fn loaded(line: &[AtomicU64; WORDS]) -> [u64; WORDS] {
     array::from_fn(|word| u64::from_le(line[word].load(Relaxed)))
 }
 
-fn stored(words: [u64; WORDS]) -> [u8; LINE] {
-    let mut line = [0; LINE];
+fn store(line: &mut [u8; LINE], words: [u64; WORDS]) {
     let (bytes, _) = line.as_chunks_mut::<WORD>();
     for (bytes, word) in bytes.iter_mut().zip(words) {
         *bytes = word.to_le_bytes();
     }
-    line
 }
 
 impl Drop for Region {

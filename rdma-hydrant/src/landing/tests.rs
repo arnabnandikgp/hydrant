@@ -1,3 +1,4 @@
+mod passes;
 mod rig;
 mod traced;
 
