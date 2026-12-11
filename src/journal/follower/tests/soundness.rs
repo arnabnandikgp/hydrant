@@ -1,12 +1,15 @@
 use {
-    super::{Id, Rig, SMALL},
+    super::{BIG, Id, Rig, SCHEMA, SMALL, drain},
     crate::journal::{
         Cause, Lost,
         follower::{
-            Copied, Follower, Next, Parked, Spare, Width, memory::Memory, transport::Transport,
+            Copied, Follower, Next, Parked, Spare, Width,
+            geometry::FILE_LEN_AT,
+            memory::Memory,
+            transport::{Transport, load_mapped},
         },
     },
-    std::{io, sync::atomic::Ordering::Relaxed},
+    std::{io, mem::MaybeUninit, rc::Rc, sync::atomic::Ordering::Relaxed},
 };
 
 const PAYLOAD_TAG_AT: usize = 16;
@@ -133,4 +136,70 @@ fn a_slot_that_took_a_record_this_process_wrote_holds_nothing_its_type_forbids()
         // the writer left the padding of the record unwritten, and moving the slot by value is the read that tells whether its type allows that
         std::hint::black_box(slot);
     }
+}
+
+/// The bytes of a journal behind a shared reference: memory a follower may read and has no permission to write, as a mapping made read-only is.
+struct ReadOnly(Rc<[MaybeUninit<u64>]>);
+
+impl ReadOnly {
+    fn of(rig: &Rig) -> Self {
+        let len = rig.memory().load(FILE_LEN_AT, Width::Whole) as usize;
+        let mut words = vec![MaybeUninit::<u64>::uninit(); len.div_ceil(size_of::<u64>())];
+        let region = rig.observer.journal.layout.region.at(0).as_ptr();
+        // SAFETY: the region holds `len` bytes, which the vector has room for, and its writer is not writing
+        unsafe { std::ptr::copy_nonoverlapping(region, words.as_mut_ptr().cast::<u8>(), len) };
+        Self(words.into())
+    }
+
+    fn bytes(&self) -> usize {
+        size_of_val::<[_]>(&self.0)
+    }
+}
+
+impl Transport for ReadOnly {
+    fn load(&self, at: usize, width: Width) -> u64 {
+        let size = match width {
+            Width::Half => size_of::<u32>(),
+            Width::Whole => size_of::<u64>(),
+        };
+        assert!(at.is_multiple_of(size) && at + size <= self.bytes());
+        let shared: &[MaybeUninit<u64>] = &self.0;
+        // SAFETY: the word lies inside the slice, aligned for its width, was copied from a control word the writer stored, and nothing writes it
+        unsafe { load_mapped(shared.as_ptr().cast(), at, width) }
+    }
+
+    fn copy(&self, at: u64, out: &mut Spare<'_>) -> io::Result<()> {
+        let (at, len) = (at as usize, out.remaining());
+        assert!(at + len <= self.bytes());
+        // SAFETY: the range lies inside the slice and the spare has room for it; a record's padding is copied as the writer left it, for the follower's slot
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                self.0.as_ptr().cast::<u8>().add(at),
+                out.next_write(),
+                len,
+            );
+            out.advance(len);
+        }
+        Ok(())
+    }
+
+    fn park(&self, _seen: u64) -> Parked {
+        Parked::TimedOut
+    }
+}
+
+#[test]
+fn a_follower_loads_the_header_words_of_memory_it_has_no_permission_to_write() {
+    let rig = Rig::new();
+    rig.put(SMALL);
+    rig.put(BIG);
+    rig.writer
+        .borrow_mut()
+        .gap(Cause::Torn { lane: 1 }, Lost::AtMost(2));
+    rig.put(SMALL);
+    rig.publish();
+    let mut follower = Follower::<Id, _>::over(ReadOnly::of(&rig), SCHEMA).unwrap();
+    follower.cursor = 0;
+
+    assert_eq!(drain(&mut follower), rig.oracle());
 }

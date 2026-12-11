@@ -88,7 +88,7 @@ impl Bench {
         u64::from(self.out[0])
     }
 
-    /// The reader as first merged: an atomic copy to its own buffer, a sum over that, a copy to the caller.
+    /// The reader as first merged: a copy by single loads to its own buffer, a sum over that, a copy to the caller.
     fn three_passes(&mut self, at: usize, frame: usize) -> u64 {
         let own = self.own.as_mut_ptr().cast::<MaybeUninit<u8>>();
         // SAFETY: the frame is inside the ring and `own` holds the largest frame
