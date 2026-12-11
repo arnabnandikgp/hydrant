@@ -386,13 +386,6 @@ impl SegmentHead {
     pub(super) fn reset(&self) {
         self.sealed.store(0, Relaxed);
     }
-
-    pub(super) fn committed(&self) -> u32 {
-        match self.sealed.load(Relaxed) {
-            OPEN => 0,
-            sealed => sealed,
-        }
-    }
 }
 
 #[cfg(test)]

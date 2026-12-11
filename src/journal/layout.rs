@@ -4,7 +4,7 @@ use {
         MIN_SEGMENT_BYTES, PIN_SLOTS, SEGMENTS_TARGET,
         area::{Octaves, machine_memory},
         header::{Control, Header},
-        large::{Area, Returns, Seats},
+        large::{Area, Returns, Seating},
         record_bytes,
         region::{Array, Backing, Followers, Plan, Region, SegmentHead},
         segment::Segment,
@@ -33,6 +33,7 @@ pub(crate) struct Layout {
     pub(super) region: Arc<Region>,
     pub(super) area: Option<Area>,
     pub(super) returns: Arc<Returns>,
+    pub(super) seating: Seating,
     #[cfg(all(test, target_os = "linux"))]
     pub(super) plan: Plan,
 }
@@ -78,7 +79,7 @@ impl Layout {
         let area = site
             .octaves
             .map(|octaves| Area::new(&region, plan, octaves));
-        let seats = area.as_ref().map(|area| area.owners.seats());
+        let seating = Seating::over(plan.pool, plan.segment_bytes);
         Ok(Self {
             table_mask: plan.table_len as u64 - 1,
             shift,
@@ -86,13 +87,14 @@ impl Layout {
             record_bytes,
             live,
             table: region.table(&plan),
-            pool: segments(&region, &plan, seats),
+            pool: segments(&region, &plan, &seating),
             heads,
             first_horizon: region.horizons(&plan),
             control: Control::init(&region, header),
             returns: Arc::new(Returns::keeping(area.as_ref())),
             area,
             region,
+            seating,
             #[cfg(all(test, target_os = "linux"))]
             plan,
         })
@@ -168,11 +170,11 @@ pub(super) fn table_slot(mask: u64, number: u64) -> usize {
     (number & mask) as usize
 }
 
-fn segments(region: &Region, plan: &Plan, seats: Option<Seats>) -> Box<[Segment]> {
+fn segments(region: &Region, plan: &Plan, seating: &Seating) -> Box<[Segment]> {
     (0..plan.pool)
         .map(|slot| {
             let base = region.at(plan.segment_at(slot));
-            Segment::new(base, plan.segment_bytes, seats)
+            Segment::new(base, plan.segment_bytes, seating.of(slot))
         })
         .collect()
 }

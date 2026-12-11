@@ -2,7 +2,7 @@ use {
     super::*,
     crate::journal::{
         DRAFT_SLACK, KindRef, Observer, Opened, PIN_SLOTS, Port, Read, Watched, area::Octaves,
-        large::Returns, open_tiny, open_tiny_slotted, record::NO_LARGE,
+        large::Returns, open_tiny, open_tiny_slotted,
     },
     bytes::Bytes,
     std::{
@@ -361,7 +361,7 @@ fn a_large_update_in_the_slot_area_records_the_absolute_offset_of_its_wire() {
 }
 
 #[test]
-fn a_heap_update_records_the_address_of_the_owner_that_holds_its_whole_buffer() {
+fn a_heap_update_records_a_handle_and_no_address_and_its_buffer_is_exactly_its_class() {
     let Opened {
         mut writer,
         mut ports,
@@ -372,15 +372,70 @@ fn a_heap_update_records_the_address_of_the_owner_that_holds_its_whole_buffer() 
 
     let (held, payload) = large_record(&mut ports[0]);
 
-    // SAFETY: a journal without a large area writes the owner into the word, and the journal still holds it
-    let master = unsafe { LargeBuf::master(payload.word.owner) };
-    assert_eq!(master.len(), size_of::<*mut u8>() + LARGE_CLASS);
-    assert!(payload.offset as usize >= size_of::<*mut u8>());
+    let segment = &writer.journal.layout.pool[writer.open.as_ref().unwrap().slot()];
+    // SAFETY: nothing was evicted, so the segment still holds its buffers
+    let master = unsafe { segment.held(payload.handle) }.unwrap();
+    assert_eq!((payload.handle, payload.at()), (0, 0));
+    assert_eq!(master.len(), LARGE_CLASS);
     assert!(std::ptr::eq(
         master[payload.offset as usize..].as_ptr(),
         held.as_ptr()
     ));
     assert_eq!(held.len(), payload.len as usize);
+}
+
+#[test]
+fn the_large_records_of_a_segment_take_its_seats_in_order_from_the_first() {
+    let Opened {
+        mut writer,
+        mut ports,
+        ..
+    } = open_tiny::<Id>(LARGE_SEGMENT, LARGE_POOL, 1);
+    put_filled(&mut writer, MARK, LARGE_DATA);
+    put_filled(&mut writer, 1, SMALL);
+    put_filled(&mut writer, MARK, LARGE_DATA);
+    writer.end_sweep(SweepStats::default());
+    let mut cursor = ports[0].start();
+    let mut handles = Vec::new();
+
+    while let Read::Record(record) = ports[0].read(&mut cursor) {
+        let payload = record.record.payload;
+        handles.extend(payload.is_large().then_some(payload.handle));
+    }
+
+    assert_eq!(handles, [0, 1]);
+    assert_eq!(writer.open.as_ref().unwrap().larges, 2);
+}
+
+fn forged_large(handle_past_the_held: u32) {
+    let Opened {
+        mut writer,
+        mut ports,
+        ..
+    } = open_tiny::<Id>(LARGE_SEGMENT, LARGE_POOL, 1);
+    put_filled(&mut writer, MARK, LARGE_DATA);
+    writer.end_sweep(SweepStats::default());
+    let (_, payload) = large_record(&mut ports[0]);
+    let forged = Payload {
+        handle: payload.handle + handle_past_the_held,
+        ..payload
+    };
+    let segment = &writer.journal.layout.pool[writer.open.as_ref().unwrap().slot()];
+
+    // SAFETY: nothing was evicted, so no seat of the segment is released while the forged record is read
+    let _ = unsafe { segment.large(&forged) };
+}
+
+#[test]
+#[should_panic(expected = "a large record names a buffer its segment holds")]
+fn a_record_naming_a_seat_its_segment_does_not_hold_is_refused_without_reading_the_seat() {
+    forged_large(1);
+}
+
+#[test]
+#[should_panic(expected = "a large record names a buffer its segment holds")]
+fn a_record_naming_a_handle_beyond_the_seats_of_its_segment_is_refused() {
+    forged_large(u32::MAX);
 }
 
 const INTERLEAVED: u8 = 3;
@@ -498,7 +553,7 @@ fn dropping_the_journal_releases_the_buffers_of_its_open_and_draining_segments()
     first_slot_pinned_and_draining(&mut writer, &mut ports[0]);
     let returns = Arc::clone(&writer.journal.layout.returns);
     let held = writer.large.outstanding();
-    assert!(writer.open.as_ref().unwrap().last_large != NO_LARGE);
+    assert!(writer.open.as_ref().unwrap().larges > 0);
     assert_eq!(returns.waiting(), 0);
 
     drop((writer, ports, observer));
@@ -544,7 +599,7 @@ fn a_clone_held_past_eviction_keeps_a_slot_buffer_out_of_the_pool_until_it_drops
 }
 
 #[test]
-fn a_record_in_the_slot_area_holds_a_file_offset_and_its_owner_sits_in_a_seat_until_release() {
+fn a_record_in_the_slot_area_holds_a_file_offset_and_its_segment_holds_its_buffer_until_release() {
     let Opened {
         mut writer,
         mut ports,
@@ -556,17 +611,20 @@ fn a_record_in_the_slot_area_holds_a_file_offset_and_its_owner_sits_in_a_seat_un
     ports.clear();
     let area = writer.journal.layout.area.clone().unwrap();
     let slot_at = (payload.at() - u64::from(payload.offset)) as usize;
-    let seats = area.owners.seats();
-    let seat = seats.of(slot_at);
+    let segment = &observer.journal.layout.pool[writer.open.as_ref().unwrap().slot()];
+    let reads_the_slot =
+        |master: &Bytes| std::ptr::eq(master.as_ptr(), area.region.at(slot_at).as_ptr());
     assert!((area.plan.large_at..area.plan.file_len).contains(&slot_at));
-    assert!(!seat.load(Acquire).is_null());
+    // SAFETY: nothing was evicted, so the segment still holds its buffers
+    assert!(unsafe { segment.held(payload.handle) }.is_some_and(reads_the_slot));
 
     for byte in 0..MANY_PUTS {
         put_large(&mut writer, byte);
     }
 
     assert!(observer.tail() > 0, "the first segment was evicted");
-    assert!(seat.load(Acquire).is_null());
+    // SAFETY: the writer is idle, so nothing releases a seat while it is read
+    assert!(!unsafe { segment.held(payload.handle) }.is_some_and(reads_the_slot));
     assert!(held.iter().all(|byte| *byte == MARK));
 }
 

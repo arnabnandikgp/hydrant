@@ -504,7 +504,6 @@ fn allocated_bytes_on_this_thread() -> usize {
 
 const LARGE_WIRE: usize = 64 << 10;
 const OWNER_BOX: usize = size_of::<usize>() + size_of::<bytes::Bytes>();
-const OWN_ADDRESS: usize = size_of::<*mut u8>();
 
 fn allocated_by_a_large_put(writer: &mut Writer<Item>, wire: &[u8], id: u64) -> (u64, usize) {
     let before = (
@@ -526,7 +525,7 @@ fn a_large_put_allocates_its_buffer_and_one_owner_box_and_nothing_else() {
 
     let allocated = allocated_by_a_large_put(&mut writer, &wire, 1);
 
-    assert_eq!(allocated, (2, LARGE_WIRE + OWN_ADDRESS + OWNER_BOX));
+    assert_eq!(allocated, (2, LARGE_WIRE + OWNER_BOX));
 }
 
 #[test]

@@ -12,11 +12,11 @@ use {
         share::Shared,
         stats::PumpStats,
     },
+    bytes::Bytes,
     std::{
         collections::VecDeque,
         io,
         path::Path,
-        ptr::NonNull,
         sync::{
             Arc,
             atomic::{
@@ -37,7 +37,7 @@ struct LiveSegment {
     number: u64,
     slot: u32,
     records: u32,
-    last_large: u32,
+    larges: u32,
     reserved: u32,
     back: usize,
     large: usize,
@@ -55,9 +55,10 @@ impl LiveSegment {
         match body {
             Body::Inline(payload) => (payload, 0),
             Body::Large(held) => {
-                let word = segment.name(held.owner, held.at, held.start);
-                let payload = Payload::large(self.last_large, held.start, held.len, word);
-                self.last_large = self.records + 1;
+                let payload = Payload::large(self.larges, held.start, held.len, held.at);
+                // SAFETY: only the pump stages, and the record naming this handle is written after it, so its seat is empty and unread
+                unsafe { segment.hold(self.larges, held.master) };
+                self.larges += 1;
                 (payload, held.class)
             }
         }
@@ -72,7 +73,6 @@ const _: () = assert!(size_of::<Draining>() == DRAINING_BYTES);
 
 struct Draining {
     slot: u32,
-    last_large: u32,
     large: usize,
 }
 
@@ -89,11 +89,11 @@ enum Slot {
 }
 
 struct Held {
-    owner: NonNull<LargeBuf>,
+    master: Bytes,
     start: u32,
     len: u32,
     class: usize,
-    at: Option<u64>,
+    at: u64,
 }
 
 enum Body {

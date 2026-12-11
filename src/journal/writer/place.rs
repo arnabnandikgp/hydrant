@@ -3,8 +3,8 @@ use {
     crate::journal::{
         HEAD_BATCH,
         draft::{Draft, Home},
-        large::LargeBuf,
-        record::{Kind, Meta, NO_LARGE, Payload, Record},
+        large::{LargeBuf, LargePool},
+        record::{Kind, Meta, Payload, Record},
     },
     std::sync::atomic::Ordering::Release,
 };
@@ -81,10 +81,10 @@ impl<M: Meta> Writer<M> {
         self.ensure_room(0);
         let held = Held {
             class: buf.capacity(),
-            at: buf.wire_offset(start),
-            start: (buf.lead() + start) as u32,
+            at: buf.wire_offset(start).unwrap_or(0),
+            start: start as u32,
             len: wire_len as u32,
-            owner: self.large.hold(buf),
+            master: LargePool::hold(buf),
         };
         Placed {
             body: Body::Large(held),
@@ -179,7 +179,7 @@ impl<M: Meta> Writer<M> {
             number,
             slot: slot as u32,
             records: 0,
-            last_large: NO_LARGE,
+            larges: 0,
             reserved: 0,
             back: layout.segment_bytes,
             large: 0,

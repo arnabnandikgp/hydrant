@@ -82,32 +82,101 @@ fn every_slot_of_an_octave_is_distinct_and_lies_inside_its_region() {
     );
 }
 
-#[test]
-fn every_slot_of_every_octave_has_a_seat_of_its_own_inside_the_table() {
-    let Opened { observer, .. } = open_tiny_slotted::<u8>(1 << 20, 10, 1, octaves());
-    let area = observer.journal.layout.area.clone().unwrap();
-    let seats = area.owners.seats();
-    let total: usize = (0..area.octaves.count)
-        .map(|octave| area.octaves.slots(octave))
-        .sum();
+const SEGMENT: usize = 1 << 20;
+const POOL: usize = 5;
 
-    let mut found: Vec<usize> = (0..area.octaves.count)
-        .flat_map(|octave| {
-            let first = area.octave_at(octave);
-            (0..area.octaves.slots(octave)).map(move |slot| first + slot * Octaves::bound(octave))
-        })
-        .map(|slot_at| ptr::from_ref(seats.of(slot_at)).addr() - seats.first.addr().get())
+#[test]
+fn every_segment_has_seats_of_its_own_for_every_large_record_that_fits_it() {
+    let seating = Seating::over(POOL, SEGMENT);
+    let per_segment = SEGMENT / SMALLEST_CLASS;
+
+    let firsts: Vec<usize> = (0..POOL)
+        .map(|slot| seating.of(slot).first.addr().get())
         .collect();
 
-    found.sort_unstable();
-    found.dedup();
-    assert_eq!(found.len(), total);
+    assert!((0..POOL).all(|slot| seating.of(slot).len as usize == per_segment));
     assert!(
-        found
-            .iter()
-            .all(|at| at.is_multiple_of(size_of::<AtomicPtr<LargeBuf>>()))
+        firsts
+            .windows(2)
+            .all(|pair| pair[1] - pair[0] == per_segment * size_of::<Seat>())
     );
-    assert!(found.last().unwrap() / size_of::<AtomicPtr<LargeBuf>>() < total);
+    assert_eq!(Seating::over(POOL, PAGE).of(POOL - 1).len, 1);
+    assert_eq!(Seating::over(POOL, SMALLEST_CLASS + 1).of(0).len, 2);
+}
+
+#[test]
+fn a_seat_gives_its_handle_only_between_hold_and_release_and_none_past_the_last_seat() {
+    let seating = Seating::over(POOL, SEGMENT);
+    let (seats, others) = (seating.of(1), seating.of(2));
+
+    // SAFETY: this thread is the only one that knows the seats
+    unsafe {
+        assert!(seats.master(0).is_none());
+        seats.hold(0, Bytes::from_static(b"first"));
+        seats.hold(1, Bytes::from_static(b"second"));
+
+        assert_eq!(seats.master(0).unwrap(), &b"first"[..]);
+        assert_eq!(seats.master(1).unwrap(), &b"second"[..]);
+        assert!(seats.master(2).is_none());
+        assert!(seats.master(seats.len).is_none());
+        assert!(seats.master(u32::MAX).is_none());
+        assert!(others.master(0).is_none());
+        seats.release();
+
+        assert!(seats.master(0).is_none());
+        assert!(seats.master(1).is_none());
+    }
+}
+
+struct Counted(Arc<AtomicUsize>);
+
+impl AsRef<[u8]> for Counted {
+    fn as_ref(&self) -> &[u8] {
+        &[]
+    }
+}
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Release);
+    }
+}
+
+#[test]
+fn releasing_the_seats_of_a_segment_drops_every_handle_it_held_once_and_they_are_held_again_from_the_first()
+ {
+    const HELD_HANDLES: u32 = 3;
+    let seating = Seating::over(POOL, SEGMENT);
+    let seats = seating.of(0);
+    let dropped = Arc::new(AtomicUsize::new(0));
+    let hold = |handle| {
+        let master = Bytes::from_owner(Counted(Arc::clone(&dropped)));
+        // SAFETY: this thread is the only one that knows the seats, and the seat is empty
+        unsafe { seats.hold(handle, master) };
+    };
+
+    (0..HELD_HANDLES).for_each(hold);
+    // SAFETY: this thread is the only one that knows the seats
+    unsafe { seats.release() };
+    assert_eq!(dropped.load(Acquire), HELD_HANDLES as usize);
+    // SAFETY: this thread is the only one that knows the seats
+    unsafe { seats.release() };
+    assert_eq!(dropped.load(Acquire), HELD_HANDLES as usize);
+
+    hold(0);
+    // SAFETY: this thread is the only one that knows the seats
+    unsafe { seats.release() };
+    assert_eq!(dropped.load(Acquire), HELD_HANDLES as usize + 1);
+}
+
+#[test]
+#[should_panic(expected = "a segment has a seat for every large record that fits it")]
+fn a_handle_past_the_seats_of_a_segment_is_never_held() {
+    let seating = Seating::over(POOL, SEGMENT);
+    let seats = seating.of(0);
+
+    // SAFETY: this thread is the only one that knows the seats
+    unsafe { seats.hold(seats.len, Bytes::new()) };
 }
 
 const PAGE: usize = 4096;
@@ -118,72 +187,37 @@ fn classes() -> impl Iterator<Item = usize> {
 }
 
 #[test]
-fn every_class_is_a_whole_number_of_pages_so_the_word_before_it_fits_the_slack_of_its_chunk() {
+fn every_class_is_a_whole_number_of_pages_and_a_heap_buffer_asks_the_allocator_for_exactly_its_class()
+ {
     assert!(classes().count() > STEPS_PER_OCTAVE);
     assert!(classes().all(|class| class.is_multiple_of(PAGE)));
-    assert!(OWN_ADDRESS_BYTES <= size_of::<usize>());
-}
-
-#[cfg(all(target_os = "linux", target_env = "gnu", not(miri)))]
-const MAPPED_CHUNK_HEADER: usize = 2 * size_of::<usize>();
-#[cfg(all(target_os = "linux", target_env = "gnu", not(miri)))]
-const PAIRS_AT_MOST: usize = 8;
-
-#[cfg(all(target_os = "linux", target_env = "gnu", not(miri)))]
-fn is_mapped(usable: usize) -> bool {
-    (usable + MAPPED_CHUNK_HEADER).is_multiple_of(PAGE)
-}
-
-#[cfg(all(target_os = "linux", target_env = "gnu", not(miri)))]
-fn usable_of(bytes: usize, held: &mut Vec<*mut libc::c_void>) -> usize {
-    // SAFETY: `calloc` returns a block that `malloc_usable_size` accepts, and the caller frees it once
-    unsafe {
-        let block = libc::calloc(1, bytes);
-        assert!(!block.is_null());
-        held.push(block);
-        libc::malloc_usable_size(block)
-    }
-}
-
-#[cfg(all(target_os = "linux", target_env = "gnu", not(miri)))]
-fn usable_with_and_without_the_word(class: usize) -> (usize, usize) {
-    let mut held = Vec::new();
-    let pair = loop {
-        let with_word = usable_of(class + OWN_ADDRESS_BYTES, &mut held);
-        let bare = usable_of(class, &mut held);
-        let same_place = is_mapped(with_word) == is_mapped(bare);
-        if same_place || held.len() >= 2 * PAIRS_AT_MOST {
-            break (with_word, bare);
-        }
-    };
-    // SAFETY: every held block came from `calloc` above and is freed exactly once
-    held.into_iter()
-        .for_each(|block| unsafe { libc::free(block) });
-    pair
-}
-
-#[cfg(all(target_os = "linux", target_env = "gnu", not(miri)))]
-#[test]
-fn the_word_before_a_heap_buffer_takes_no_larger_chunk_from_glibc_for_any_class() {
-    for class in classes() {
-        let (with_word, bare) = usable_with_and_without_the_word(class);
-        assert_eq!(with_word, bare, "{class}");
-    }
+    assert!(classes().all(|class| Span::layout(class).size() == class));
+    assert!(
+        (0..9)
+            .map(|octave| SMALLEST_CLASS << octave)
+            .all(|power| Span::layout(class_of(power)).size() == power)
+    );
 }
 
 #[test]
-fn a_heap_block_starts_with_its_own_address_and_its_span_follows_it() {
-    let span = Span::heap(SMALLEST_CLASS);
-    let block = span.block();
+fn a_heap_span_is_a_zeroed_block_of_its_class_that_a_draft_writes_and_its_handle_reads_whole() {
+    let returns = Arc::new(Returns::keeping(None));
+    let mut pool = LargePool::new(Arc::clone(&returns), None);
+    let mut buf = pool.take(SMALLEST_CLASS);
+    assert_eq!(buf.capacity(), SMALLEST_CLASS);
+    assert!(buf.bytes().iter().all(|byte| *byte == 0));
+    assert!(buf.wire_offset(0).is_none());
+    let base = buf.bytes().as_ptr();
+    buf.bytes_mut().fill(7);
 
-    // SAFETY: the block is live and was just allocated by `Span::heap`
-    let found = unsafe { Span::after_own_address(block.as_ptr(), block.len()) };
+    let master = LargePool::hold(buf);
 
-    assert_eq!(found.base, span.base);
-    assert_eq!(found.len, SMALLEST_CLASS);
-    assert_eq!(block.len(), SMALLEST_CLASS + OWN_ADDRESS_BYTES);
-    assert!(span.bytes().iter().all(|byte| *byte == 0));
-    span.free();
+    assert!(ptr::eq(master.as_ptr(), base));
+    assert_eq!(master.len(), SMALLEST_CLASS);
+    assert!(master.iter().all(|byte| *byte == 7));
+    assert_eq!(returns.waiting(), 0);
+    drop(master);
+    assert_eq!(returns.waiting(), 1);
 }
 
 fn pool_over(area: Area) -> LargePool {

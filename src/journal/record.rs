@@ -1,5 +1,5 @@
 use {
-    super::{large::LargeBuf, region::SegmentHead, segment::Segment},
+    super::{region::SegmentHead, segment::Segment},
     bytes::Bytes,
     std::{fmt, mem::offset_of, ops::Range, ptr},
 };
@@ -81,29 +81,16 @@ pub(crate) enum Kind<M> {
 
 pub(super) const INLINE: u32 = 0;
 pub(super) const LARGE: u32 = 1;
-pub(super) const NO_LARGE: u32 = 0;
-
-#[derive(Clone, Copy)]
-#[repr(C)]
-pub(crate) union Word {
-    pub(super) at: u64,
-    pub(super) owner: *const LargeBuf,
-}
 
 #[derive(Clone, Copy)]
 #[repr(C)]
 pub(crate) struct Payload {
     pub(super) tag: u32,
-    pub(super) prev: u32,
+    pub(super) handle: u32,
     pub(super) offset: u32,
     pub(super) len: u32,
-    pub(super) word: Word,
+    pub(super) at: u64,
 }
-
-// SAFETY: the word is plain bytes to everyone but the journal that wrote it, which dereferences it only under the pin protocol
-unsafe impl Send for Payload {}
-// SAFETY: the word is plain bytes to everyone but the journal that wrote it, which dereferences it only under the pin protocol
-unsafe impl Sync for Payload {}
 
 impl Payload {
     pub(super) const NONE: Self = Self::inline(0, 0);
@@ -111,20 +98,20 @@ impl Payload {
     pub(super) const fn inline(offset: u32, len: u32) -> Self {
         Self {
             tag: INLINE,
-            prev: NO_LARGE,
+            handle: 0,
             offset,
             len,
-            word: Word { at: 0 },
+            at: 0,
         }
     }
 
-    pub(super) const fn large(prev: u32, start: u32, len: u32, word: Word) -> Self {
+    pub(super) const fn large(handle: u32, start: u32, len: u32, at: u64) -> Self {
         Self {
             tag: LARGE,
-            prev,
+            handle,
             offset: start,
             len,
-            word,
+            at,
         }
     }
 
@@ -135,8 +122,7 @@ impl Payload {
 
     #[inline]
     pub(super) fn at(&self) -> u64 {
-        // SAFETY: every bit pattern of the word is a valid integer
-        unsafe { self.word.at }
+        self.at
     }
 }
 
@@ -271,7 +257,7 @@ impl<'p, M> RecordRef<'p, M> {
     fn payload(&self) -> PayloadRef<'p> {
         let payload = &self.record.payload;
         match payload.is_large() {
-            // SAFETY: the port that produced this reference holds a validated pin on the segment, and the buffer was held before the record that names it was published
+            // SAFETY: the port that produced this reference holds a validated pin on the segment
             true => PayloadRef::Large(unsafe { self.segment.large(payload) }),
             // SAFETY: the port that produced this reference holds a validated pin on the segment, and the range belongs to a committed record
             false => PayloadRef::Inline(unsafe {
@@ -366,11 +352,10 @@ const _: () = {
 
     assert!(size_of::<Payload>() == 24 && align_of::<Payload>() == 8);
     assert!(offset_of!(Payload, tag) == 0);
-    assert!(offset_of!(Payload, prev) == 4);
+    assert!(offset_of!(Payload, handle) == 4);
     assert!(offset_of!(Payload, offset) == 8);
     assert!(offset_of!(Payload, len) == 12);
-    assert!(offset_of!(Payload, word) == 16);
-    assert!(size_of::<Word>() == size_of::<u64>());
+    assert!(offset_of!(Payload, at) == 16);
     assert!(size_of::<Record<EightyBytes>>() == 128 && align_of::<Record<EightyBytes>>() == 64);
     assert!(offset_of!(Record<EightyBytes>, horizon) == 0);
     assert!(offset_of!(Record<EightyBytes>, position) == 8);
@@ -388,7 +373,7 @@ mod tests {
     const PAYLOAD_AT: usize = 16;
     const KIND_AT: usize = 40;
     const META_AT: usize = 48;
-    const PREVIOUS: u32 = 3;
+    const HANDLE: u32 = 3;
 
     fn word<T: Copy>(record: &Record<EightyBytes>, offset: usize) -> T {
         // SAFETY: the offset names an initialised field of `record`, as the test arranged
@@ -413,14 +398,14 @@ mod tests {
     #[test]
     fn a_large_event_stores_every_field_at_the_documented_byte() {
         let record = record(
-            Payload::large(PREVIOUS, 7, 9, Word { at: 0x3333 }),
+            Payload::large(HANDLE, 7, 9, 0x3333),
             Kind::Event(EightyBytes([0x4444; 10])),
         );
 
         assert_eq!(word::<u64>(&record, 0), 0x1111);
         assert_eq!(word::<u64>(&record, 8), 0x2222);
         assert_eq!(word::<u32>(&record, PAYLOAD_AT), 1);
-        assert_eq!(word::<u32>(&record, PAYLOAD_AT + 4), PREVIOUS);
+        assert_eq!(word::<u32>(&record, PAYLOAD_AT + 4), HANDLE);
         assert_eq!(word::<u32>(&record, PAYLOAD_AT + 8), 7);
         assert_eq!(word::<u32>(&record, PAYLOAD_AT + 12), 9);
         assert_eq!(word::<u64>(&record, PAYLOAD_AT + 16), 0x3333);
