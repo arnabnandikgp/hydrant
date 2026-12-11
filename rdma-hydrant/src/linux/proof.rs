@@ -4,15 +4,12 @@ use {
         Secret,
         mac::{self, DIGEST, Digest},
     },
-    std::{
-        fs::File,
-        io::{self, Read},
-    },
+    std::io,
 };
 
 pub(super) const NONCE: usize = 32;
 pub(super) const TAG: usize = DIGEST;
-const URANDOM: &str = "/dev/urandom";
+const NO_FLAGS: libc::c_uint = 0;
 const SEAL_KEY: &[u8] = b"hydrant rdma seal key";
 const EXPORTER_SAYS: &[u8] = b"hydrant rdma exporter";
 const READER_SAYS: &[u8] = b"hydrant rdma reader";
@@ -104,6 +101,31 @@ pub(super) fn claim(secret: Option<&Secret>) -> io::Result<Option<Nonce>> {
 
 fn fresh() -> io::Result<Nonce> {
     let mut nonce = [0; NONCE];
-    File::open(URANDOM)?.read_exact(&mut nonce)?;
-    Ok(nonce)
+    loop {
+        // SAFETY: the nonce has room for the `NONCE` bytes asked for
+        let filled = unsafe { libc::getrandom(nonce.as_mut_ptr().cast(), NONCE, NO_FLAGS) };
+        match usize::try_from(filled) {
+            Ok(NONCE) => return Ok(nonce),
+            Ok(_) => {}
+            Err(_) => {
+                let error = io::Error::last_os_error();
+                if error.kind() != io::ErrorKind::Interrupted {
+                    return Err(error);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fresh_nonces_are_filled_and_differ() {
+        let (one, other) = (fresh().unwrap(), fresh().unwrap());
+
+        assert_ne!(one, [0; NONCE]);
+        assert_ne!(one, other);
+    }
 }
