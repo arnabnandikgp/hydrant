@@ -7,6 +7,7 @@ use {
 };
 
 const TICKS_PER_PING_INTERVAL: u32 = 4;
+const SHORTEST_PERIOD: Duration = Duration::from_nanos(1);
 
 pub struct Tick {
     ping_interval: Duration,
@@ -18,7 +19,7 @@ impl Tick {
     }
 
     fn period(&self) -> Duration {
-        self.ping_interval / TICKS_PER_PING_INTERVAL
+        (self.ping_interval / TICKS_PER_PING_INTERVAL).max(SHORTEST_PERIOD)
     }
 }
 
@@ -74,5 +75,20 @@ impl Ticker {
 
     pub fn poll_tick(&mut self, cx: &mut Context<'_>) -> Poll<()> {
         self.interval.poll_tick(cx).map(drop)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_ping_interval_too_short_to_divide_still_has_a_period_a_timer_accepts() {
+        assert_eq!(Tick::new(Duration::ZERO).period(), SHORTEST_PERIOD);
+        assert_eq!(Tick::new(Duration::from_nanos(3)).period(), SHORTEST_PERIOD);
+        assert_eq!(
+            Tick::new(Duration::from_secs(4)).period(),
+            Duration::from_secs(1)
+        );
     }
 }
