@@ -21,6 +21,7 @@ use {
     std::{
         convert::Infallible,
         future::Future,
+        hint::black_box,
         net::SocketAddr,
         pin::Pin,
         task::{Context, Poll},
@@ -143,8 +144,8 @@ impl<P: Protocol> Service<P> {
         let expected = self.policy.token.as_ref()?;
         let guarded = guards::<P>(request.uri().path());
         let presented = request.headers().get(X_TOKEN);
-        let authorized =
-            presented.is_some_and(|value| value.as_bytes() == expected.as_encoded_bytes());
+        let authorized = presented
+            .is_some_and(|value| same_bytes(value.as_bytes(), expected.as_encoded_bytes()));
         match (guarded, authorized) {
             (false, _) => None,
             (true, true) => {
@@ -225,6 +226,18 @@ impl<P: Protocol> Service<P> {
             None => Answer::ready(Status::unimplemented("").into_http().map(Reply::Unary)),
         }
     }
+}
+
+// every presented byte is compared, so the time taken depends on the presented length and never on where the secret first differs
+fn same_bytes(presented: &[u8], secret: &[u8]) -> bool {
+    let lengths = presented.len() ^ secret.len();
+    let bytes = presented
+        .iter()
+        .zip(secret.iter().cycle())
+        .fold(0, |differing, (presented, secret)| {
+            differing | (presented ^ secret)
+        });
+    black_box(lengths | usize::from(bytes)) == 0
 }
 
 fn guards<P: Protocol>(path: &str) -> bool {
@@ -533,6 +546,27 @@ mod tests {
         let first = timeout(PATIENCE, watching.message()).await.unwrap()?;
         assert_eq!(first.map(|announced| announced.status), Some(SERVING));
         Ok(watching)
+    }
+
+    #[test]
+    fn a_token_matches_only_the_same_bytes_of_the_same_length() {
+        let secret = b"secret-token";
+        let wrong: [&[u8]; 7] = [
+            b"",
+            b"s",
+            b"secret-toke",
+            b"secret-token!",
+            b"Xecret-token",
+            b"secret-tokeX",
+            b"secret-tokensecret-token",
+        ];
+
+        assert!(same_bytes(secret, secret));
+        assert!(same_bytes(b"", b""));
+        assert!(!same_bytes(b"any", b""));
+        for presented in wrong {
+            assert!(!same_bytes(presented, secret), "{presented:?}");
+        }
     }
 
     #[tokio::test]
