@@ -20,7 +20,9 @@ impl Stop {
     }
 }
 
+/// What an exporter counted, as `Counters::snapshot` reads it. A later version may count more, so it is built only here.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Snapshot {
     pub readers: u64,
     pub events: u64,

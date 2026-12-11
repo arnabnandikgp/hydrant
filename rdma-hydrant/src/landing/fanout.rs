@@ -26,6 +26,7 @@ const BATCH_BYTES: usize = 4 * CHUNK;
 const BATCHES_PER_STAGING: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Turned {
     Moved,
     Idle,
@@ -33,6 +34,7 @@ pub enum Turned {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Tally {
     pub events: u64,
     pub bytes: u64,

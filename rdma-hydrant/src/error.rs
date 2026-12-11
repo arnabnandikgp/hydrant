@@ -4,6 +4,7 @@ use {
 };
 
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum ConnectError {
     NotServing,
     Mismatch(Why),
@@ -44,6 +45,7 @@ impl From<io::Error> for ConnectError {
 
 /// Why a `Remote` did not move to a slot; it reads on where it was.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum SeekError {
     /// The journal no longer holds the slot.
     Incomplete(Incomplete),

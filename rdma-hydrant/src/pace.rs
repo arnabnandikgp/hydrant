@@ -4,6 +4,7 @@ const SPIN: &str = "spin";
 const PARK: &str = "park";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Pace {
     Spinning,
     Parking,
