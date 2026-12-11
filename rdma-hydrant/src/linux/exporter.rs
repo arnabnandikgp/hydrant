@@ -2,7 +2,7 @@ use {
     super::{
         door::{Door, Inside, Limits, MOST_GREETINGS, MOST_SLOT_READERS, Sharing},
         reaper::Reaper,
-        serving::Serving,
+        serving::{Parted, Serving},
     },
     crate::{Counters, Pace, Secret, Stop, landing::Key},
     hydrant::journal::Plain,
@@ -106,6 +106,7 @@ impl<M: Plain> Exporter<M> {
         self.counters.clone()
     }
 
+    /// Serves until stopped or until serving fails. Once stopped it returns within a bounded time: readers get about a second to take the end, and a reader's queue pair the device does not destroy is waited for only while others still are.
     pub fn serve(self, pace: Pace) -> io::Result<()> {
         let key = Key::random();
         let (arrive, arrivals) = mpsc::channel();
@@ -113,6 +114,7 @@ impl<M: Plain> Exporter<M> {
         let (closing, closings) = mpsc::channel();
         let reaper = Reaper::new(closings, gone.clone());
         let sharing = Sharing::new();
+        let ended = Stop::default();
         let door = Door::<M>::new(
             self.listener,
             self.share,
@@ -124,6 +126,7 @@ impl<M: Plain> Exporter<M> {
                 arrivals: arrive,
                 gone: heard,
                 shared: sharing.clone(),
+                ended: ended.clone(),
             },
         );
         let door = thread::Builder::new()
@@ -141,15 +144,22 @@ impl<M: Plain> Exporter<M> {
             self.stop,
             self.counters,
         );
-        let served = match reaper.is_ok() {
+        let (served, parted) = match reaper.is_ok() {
             true => serving.run(pace),
-            false => Ok(()),
+            false => (Ok(()), Parted::Whole),
         };
-        let reaped = reaper.and_then(|reaper| {
-            reaper
-                .join()
-                .map_err(|_| io::Error::other("the reaper thread panicked"))
-        });
+        ended.stop();
+        let reaped = match parted {
+            Parted::Whole => reaper.and_then(|reaper| {
+                reaper
+                    .join()
+                    .map_err(|_| io::Error::other("the reaper thread panicked"))
+            }),
+            Parted::Stuck => Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "the device did not destroy a reader's queue pair; its staging stays mapped",
+            )),
+        };
         let opened = door
             .join()
             .unwrap_or_else(|_| Err(io::Error::other("the door thread panicked")));

@@ -84,8 +84,12 @@ const STEADY: &str = "steady";
 const GUARDED: &str = "guarded";
 const REPLACED: &str = "replaced";
 const SEATED: &str = "seated";
+const BOUNDED: &str = "bounded";
 const HUGE: &str = "huge";
 const SEATS: usize = 2;
+const READING: usize = 12;
+const NO_LONGER_READING: usize = 4;
+const STOP_BOUND: Duration = Duration::from_secs(2);
 const HUGE_BUDGET: usize = 256 << 20;
 const HUGE_LARGEST_UPDATE: usize = 16 << 20;
 const HUGE_EVENTS: u64 = 4;
@@ -527,6 +531,32 @@ fn a_slot_reader_past_the_seats_is_told_busy_reads_on_and_gets_in_once_a_seat_is
     assert!(past.intact && past.ids.contains(&SLOT));
     assert_eq!(past.ids.last(), Some(&(FLEET_EVENTS - 1)));
     exporter.stop().unwrap();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[ignore = "needs an RDMA device"]
+fn a_stop_with_sixteen_readers_four_of_them_no_longer_reading_returns_within_two_seconds() {
+    let dir = scratch(BOUNDED);
+    let mut daemon = Spawned::daemon(&dir, STEADY);
+    let _same_box = Follower::<Id>::attach_when_serving(&dir, SCHEMA).unwrap();
+    let mut exporter = Serving::start(&dir, Pace::Parking);
+    let mut reading = exporter.connect(READING + NO_LONGER_READING);
+    let no_longer_reading = reading.split_off(READING);
+
+    daemon.go();
+    let mut reading = follow_on_threads(tracked(reading), STEADY_EVENTS - 1, steady_payload);
+    exporter.snapshot_when(|snapshot| snapshot.events == STEADY_EVENTS);
+    let stopped = Instant::now();
+    exporter.stop().unwrap();
+    let returned_after = stopped.elapsed();
+    eprintln!("stopped sixteen readers in {returned_after:?}");
+
+    assert!(returned_after < STOP_BOUND, "{returned_after:?}");
+    for reader in &mut reading {
+        assert_eq!(finish(&mut reader.remote), Finished::Ended(Ended::Shutdown));
+    }
+    drop(no_longer_reading);
     let _ = fs::remove_dir_all(&dir);
 }
 

@@ -116,6 +116,7 @@ pub(super) struct Inside<M: Plain> {
     pub(super) arrivals: Sender<Arrival<M>>,
     pub(super) gone: Receiver<Ticket>,
     pub(super) shared: Sharing,
+    pub(super) ended: Stop,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -128,6 +129,7 @@ pub(super) struct Door<M: Plain> {
     listener: TcpListener,
     admission: Admission<M>,
     stop: Stop,
+    ended: Stop,
     most_greetings: usize,
     arrivals: Sender<Arrival<M>>,
     gone: Receiver<Ticket>,
@@ -150,6 +152,7 @@ impl<M: Plain> Door<M> {
             arrivals,
             gone,
             shared,
+            ended,
         } = inside;
         Self {
             listener,
@@ -163,6 +166,7 @@ impl<M: Plain> Door<M> {
                 meta: PhantomData,
             },
             stop,
+            ended,
             most_greetings: limits.greetings,
             arrivals,
             gone,
@@ -173,7 +177,7 @@ impl<M: Plain> Door<M> {
     }
 
     pub(super) fn run(mut self) -> io::Result<()> {
-        while self.hear_gone() == Serving::Running {
+        while self.hear_gone() == Serving::Running && !self.ended.stopped() {
             let listening = self.listening();
             let mut watched = self.watch_list(listening);
             wait(&mut watched, self.timeout())?;
@@ -948,6 +952,7 @@ mod tests {
             arrivals,
             gone,
             shared: Sharing::new(),
+            ended: Stop::default(),
         };
         let limits = Limits {
             greetings: MOST_GREETINGS,
