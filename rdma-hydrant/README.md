@@ -85,7 +85,7 @@ All queue pairs share one completion queue that grows in blocks as readers arriv
 
 The TCP connection stays open for liveness: the reader treats its close as the exporter's end, and the exporter drops a reader whose connection closed. A stopped exporter sends every reader the end before it returns.
 
-[`benches/latency`](benches/latency) measures the time from a publish to the end of the payload copy, same box and over RDMA, and `follow-many` attaches many readers to one exporter on a few threads.
+[`benches/latency`](benches/latency) measures the time from a publish to the end of the payload copy, same box and over RDMA. The daemon stamps an event before it writes it into the journal, and takes payloads in rotation from 512 MiB of memory (`--source-mib`) so the write copies bytes that are not cached. `follow-many` attaches many readers to one exporter on a few threads. Its readers copy every payload out, or read metadata only with `--metadata-only`, and its output line says which.
 
 ## Performance
 
