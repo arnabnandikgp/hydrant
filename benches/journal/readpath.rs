@@ -62,11 +62,12 @@ fn run(readers: usize, records: u64, phase: &Phase) -> f64 {
         mut writer,
         ports,
         observer,
-    } = open::<Blob>(JournalConfig {
-        budget: phase.budget(),
-        ports: readers,
-        ..JournalConfig::default()
-    })
+        ..
+    } = open::<Blob>(
+        JournalConfig::default()
+            .with_budget(phase.budget())
+            .with_ports(readers),
+    )
     .unwrap();
     let barrier = Arc::new(Barrier::new(readers + 1));
     let threads: Vec<_> = ports

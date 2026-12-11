@@ -131,10 +131,9 @@ mod tests {
         }
 
         fn stats(&self) -> SourceStats {
-            SourceStats {
-                cells: 5,
-                ..SourceStats::default()
-            }
+            let mut stats = SourceStats::default();
+            stats.cells = 5;
+            stats
         }
     }
 

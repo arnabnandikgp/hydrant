@@ -22,6 +22,8 @@ fn describe<P: Protocol>(close: Close, from: Option<u64>) -> (Code, String) {
             "server is shutting down try again later".into(),
         ),
         Reason::SourceExhausted => (Code::Ok, String::new()),
+        // a reason a later hydrant adds closes the stream without a text this version could word
+        other => (Code::Unknown, format!("stream closed ({other:?})")),
     }
 }
 
@@ -91,7 +93,7 @@ mod tests {
     }
 
     fn closing(reason: Reason, resume: Option<u64>) -> Status {
-        closed::<Echo>(Close { reason, resume }, Some(2))
+        closed::<Echo>(Close::new(reason, resume), Some(2))
     }
 
     fn resubscribe() -> String {

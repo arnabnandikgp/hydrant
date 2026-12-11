@@ -24,11 +24,11 @@ const MINIMUM_BUDGET: usize = 4 * LARGEST_UPDATE;
 const HEAVY: usize = 16 << 20;
 
 fn journal(ports: usize) -> Opened<Item> {
-    open(JournalConfig {
-        budget: MINIMUM_BUDGET,
-        ports,
-        ..JournalConfig::default()
-    })
+    open(
+        JournalConfig::default()
+            .with_budget(MINIMUM_BUDGET)
+            .with_ports(ports),
+    )
     .unwrap()
 }
 
@@ -69,6 +69,7 @@ fn a_slow_cursor_is_evicted_and_told_where_to_resume_while_a_fast_one_sees_every
         mut writer,
         ports,
         observer,
+        ..
     } = journal(2);
     let [mut fast, mut slow] = <[Port<Item>; 2]>::try_from(ports).ok().unwrap();
     let (mut fast_cursor, mut slow_cursor) = (fast.start(), slow.start());
@@ -94,6 +95,7 @@ fn the_newest_record_is_retained_even_when_it_alone_exceeds_the_budget() {
         mut writer,
         mut ports,
         observer,
+        ..
     } = journal(1);
     put(&mut writer, 1, 0, HEAVY);
     put(&mut writer, 1, 1, 3 * HEAVY);
@@ -146,6 +148,7 @@ fn cursor_from_replays_in_arrival_order_from_the_first_record_reaching_the_posit
         mut writer,
         mut ports,
         observer,
+        ..
     } = roomy();
     for (position, id) in [(5, 50), (5, 51), (6, 60), (5, 49), (7, 70)] {
         put(&mut writer, position, id, 8);
@@ -207,6 +210,7 @@ fn a_slot_that_lost_its_first_record_to_eviction_is_incomplete() {
         mut writer,
         mut ports,
         observer,
+        ..
     } = journal(1);
     for id in 0..4 {
         put(&mut writer, 5, id, HEAVY);
@@ -230,6 +234,7 @@ fn an_evicted_record_of_a_later_slot_makes_earlier_slots_incomplete() {
         mut writer,
         mut ports,
         observer,
+        ..
     } = journal(1);
     for (position, id) in [(7, 0), (6, 1), (8, 2), (8, 3)] {
         put(&mut writer, position, id, HEAVY);
@@ -279,6 +284,7 @@ fn a_replay_from_exactly_complete_from_yields_every_record_at_or_after_it() {
         mut writer,
         mut ports,
         observer,
+        ..
     } = journal(2);
     let positions = [3, 3, 4, 2, 4, 5, 5, 6, 6, 6, 9, 8, 9, 10];
     for (id, position) in positions.into_iter().enumerate() {
@@ -309,6 +315,7 @@ fn a_gap_makes_its_own_slot_and_the_slot_of_the_next_record_incomplete() {
         mut writer,
         mut ports,
         observer,
+        ..
     } = roomy();
     let dropped = Cause::Dropped { lane: 0, events: 1 };
     put(&mut writer, 5, 0, 8);
@@ -348,6 +355,7 @@ fn a_client_resuming_where_a_reconnect_told_it_receives_the_whole_new_generation
         mut writer,
         mut ports,
         observer,
+        ..
     } = roomy();
     put(&mut writer, 1000, 0, 8);
     put(&mut writer, 1001, 1, 8);
@@ -404,6 +412,7 @@ fn a_request_ahead_of_the_newest_record_starts_at_the_head() {
         mut writer,
         mut ports,
         observer,
+        ..
     } = roomy();
     let port = &mut ports[0];
     for position in 1..=4 {
@@ -586,11 +595,12 @@ fn readers_borrow_records_in_place_and_never_free_a_large_buffer() {
         mut writer,
         ports,
         observer,
-    } = open::<Item>(JournalConfig {
-        budget: MINIMUM_BUDGET,
-        ports: READERS,
-        ..JournalConfig::default()
-    })
+        ..
+    } = open::<Item>(
+        JournalConfig::default()
+            .with_budget(MINIMUM_BUDGET)
+            .with_ports(READERS),
+    )
     .unwrap();
     let readers: Vec<_> = ports
         .into_iter()
@@ -685,6 +695,7 @@ fn a_held_large_buffer_outlives_its_segment_and_the_journal(config: JournalConfi
         mut writer,
         mut ports,
         observer,
+        ..
     } = open::<Item>(config).unwrap();
     put(&mut writer, 1, u64::from(MARK), PAYLOAD);
     sweep(&mut writer);
@@ -717,10 +728,9 @@ fn a_held_large_buffer_outlives_its_segment_and_the_journal(config: JournalConfi
 
 #[test]
 fn a_large_buffer_held_by_a_session_stays_valid_after_its_segment_is_evicted_and_reaped() {
-    a_held_large_buffer_outlives_its_segment_and_the_journal(JournalConfig {
-        budget: 2 << 20,
-        ..JournalConfig::default()
-    });
+    a_held_large_buffer_outlives_its_segment_and_the_journal(
+        JournalConfig::default().with_budget(2 << 20),
+    );
 }
 
 #[cfg(all(target_os = "linux", not(miri)))]
@@ -728,16 +738,14 @@ fn a_large_buffer_held_by_a_session_stays_valid_after_its_segment_is_evicted_and
 fn a_large_buffer_held_by_a_session_stays_valid_in_a_shared_journal_after_eviction_and_after_the_journal_is_gone()
  {
     let dir = std::env::temp_dir().join(format!("hydrant-held-{}", std::process::id()));
-    a_held_large_buffer_outlives_its_segment_and_the_journal(JournalConfig {
-        budget: 2 << 20,
-        largest_update: 128 << 10,
-        open_drafts: 1,
-        share: Some(hydrant::journal::Share {
-            dir: dir.clone(),
-            schema: 0,
-        }),
-        ..JournalConfig::default()
-    });
+    a_held_large_buffer_outlives_its_segment_and_the_journal(
+        JournalConfig::default()
+            .with_budget(2 << 20)
+            .with_largest_update(128 << 10)
+            .with_open_drafts(1)
+            .shared_at(dir.clone(), 0)
+            .unwrap(),
+    );
     assert!(!dir.join("journal").exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -769,6 +777,7 @@ fn a_parked_port_sees_the_first_append_without_waiting_for_the_batch() {
         mut writer,
         mut ports,
         observer,
+        ..
     } = roomy();
     let (count, waker) = counting();
     assert_eq!(park(&mut ports[0], &waker), Watched::Parked);
@@ -784,6 +793,7 @@ fn the_close_cause_is_seen_with_the_final_head() {
             mut writer,
             mut ports,
             observer,
+            ..
         } = roomy();
         put(&mut writer, 1, 0, 8);
         writer.close(ended);
@@ -926,13 +936,10 @@ fn the_observer_reports_the_newest_position_and_the_oldest_complete_one_as_recor
 
 #[test]
 fn a_budget_below_the_minimum_is_refused_with_the_minimum_in_the_message() {
-    let Err(error) = open::<Item>(JournalConfig {
-        budget: MINIMUM_BUDGET - 1,
-        ports: 1,
-        largest_update: LARGEST_UPDATE,
-        open_drafts: 0,
-        share: None,
-    }) else {
+    let below = JournalConfig::default()
+        .with_budget(MINIMUM_BUDGET - 1)
+        .with_largest_update(LARGEST_UPDATE);
+    let Err(error) = open::<Item>(below) else {
         panic!("a budget below the minimum must be refused");
     };
 

@@ -5,7 +5,9 @@ use {
 
 pub const CAUSES: usize = Cause::KINDS;
 
+/// A later version may add a field: it is read by field and never built or matched in full outside this crate.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct PumpStats {
     pub appended: u64,
     pub bytes: u64,
@@ -18,7 +20,9 @@ pub struct PumpStats {
     pub horizon: u64,
 }
 
+/// A later version may add a field: it is read by field and never built or matched in full outside this crate.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct PortStats {
     pub delivered: u64,
     pub overruns: u64,

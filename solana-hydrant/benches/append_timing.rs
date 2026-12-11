@@ -202,11 +202,11 @@ fn through_the_lanes(path: &Path, budget_mib: usize) {
         mut writer,
         observer,
         ..
-    } = open::<AccountMeta>(JournalConfig {
-        budget: budget_mib << 20,
-        ports: 1,
-        ..JournalConfig::default()
-    })
+    } = open::<AccountMeta>(
+        JournalConfig::default()
+            .with_budget(budget_mib << 20)
+            .with_ports(1),
+    )
     .unwrap();
     let (mut decode_only, mut assembled_in_place, mut appended) = (Duration::MAX, Duration::MAX, 0);
     let mut allocations = 0;
@@ -265,11 +265,11 @@ fn run(accounts: &[Account], budget_mib: usize, passes: usize, label: &str, path
         mut writer,
         observer,
         ..
-    } = open(JournalConfig {
-        budget: budget_mib << 20,
-        ports: 1,
-        ..JournalConfig::default()
-    })
+    } = open(
+        JournalConfig::default()
+            .with_budget(budget_mib << 20)
+            .with_ports(1),
+    )
     .unwrap();
     let clock = SweepClock::with_offset(OFFSET_NS);
     let schedule: Vec<&Account> = (0..passes).flat_map(|_| accounts.iter()).collect();

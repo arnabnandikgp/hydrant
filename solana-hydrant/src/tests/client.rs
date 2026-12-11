@@ -70,7 +70,7 @@ mod shared {
             account::SCHEMA,
             client::{Received, Receiver},
         },
-        hydrant::journal::{Ended, JournalConfig, Opened, Share, SweepStats, open},
+        hydrant::journal::{Ended, JournalConfig, Opened, SweepStats, open},
         std::{
             fs, process,
             sync::atomic::{AtomicU32, Ordering::Relaxed},
@@ -94,16 +94,15 @@ mod shared {
             mut writer,
             ports: _ports,
             observer: _observer,
-        } = open::<AccountMeta>(JournalConfig {
-            budget: BUDGET,
-            largest_update: LARGEST_UPDATE,
-            open_drafts: 1,
-            share: Some(Share {
-                dir: dir.clone(),
-                schema: SCHEMA,
-            }),
-            ..JournalConfig::default()
-        })
+            ..
+        } = open::<AccountMeta>(
+            JournalConfig::default()
+                .with_budget(BUDGET)
+                .with_largest_update(LARGEST_UPDATE)
+                .with_open_drafts(1)
+                .shared_at(dir.clone(), SCHEMA)
+                .unwrap(),
+        )
         .unwrap();
         let mut receiver = Receiver::attach(&dir).unwrap();
         let data = data();

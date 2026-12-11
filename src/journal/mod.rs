@@ -73,6 +73,8 @@ pub(crate) const DRAFT_SLACK: usize = INLINE_RESERVATION_MAX;
 
 static JOURNALS: AtomicU64 = AtomicU64::new(0);
 
+/// A later version may add a field: it is read by field and never built or matched in full outside this crate.
+#[non_exhaustive]
 pub struct Opened<M: Meta> {
     pub writer: Writer<M>,
     pub ports: Vec<Port<M>>,

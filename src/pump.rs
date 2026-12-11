@@ -21,7 +21,9 @@ pub enum SourceState {
     PublisherDead,
 }
 
+/// A later version may add a counter: start from `default()` and set the ones that are counted.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SourceStats {
     pub cells: u64,
     pub rejected_cells: u64,
@@ -78,7 +80,9 @@ pub trait Source: Send + 'static {
     }
 }
 
+/// A later version may add a field: it is read by field and never built or matched in full outside this crate.
 #[derive(Debug, Default, Clone, Copy)]
+#[non_exhaustive]
 pub struct PumpReport {
     pub events: u64,
     pub bytes: u64,

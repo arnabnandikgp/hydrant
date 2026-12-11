@@ -27,7 +27,9 @@ use {
     },
 };
 
+/// A later version may add a counter: start from `default()` and set the ones that are counted.
 #[derive(Debug, Default, Clone, Copy)]
+#[non_exhaustive]
 pub struct SweepStats {
     pub cells: u64,
     pub rejected_cells: u64,

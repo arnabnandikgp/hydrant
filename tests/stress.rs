@@ -25,11 +25,11 @@ fn slow(index: usize) -> bool {
 fn seqs_strictly_increase_across_seal_holes() {
     let Opened {
         mut writer, ports, ..
-    } = open::<Item>(JournalConfig {
-        budget: BUDGET,
-        ports: READERS,
-        ..JournalConfig::default()
-    })
+    } = open::<Item>(
+        JournalConfig::default()
+            .with_budget(BUDGET)
+            .with_ports(READERS),
+    )
     .unwrap();
     let readers: Vec<_> = ports
         .into_iter()

@@ -21,13 +21,7 @@ const FRAME_FLAGS_AT: usize = 4;
 const SETTINGS: u8 = 4;
 const PING: u8 = 6;
 const ACK: u8 = 1;
-const RETAINS_EVERY_LARGE_UPDATE: JournalConfig = JournalConfig {
-    budget: 256 << 20,
-    ports: 1,
-    largest_update: 0,
-    open_drafts: 0,
-    share: None,
-};
+const RETAINS_EVERY_LARGE_UPDATE: usize = 256 << 20;
 
 fn kernel_tls() -> bool {
     match tls::prepare(Some(&tls::fixtures::files())) {
@@ -40,10 +34,7 @@ fn kernel_tls() -> bool {
 }
 
 fn secured(config: ServeConfig) -> ServeConfig {
-    ServeConfig {
-        tls: Some(tls::fixtures::files()),
-        ..config
-    }
+    config.with_tls(Some(tls::fixtures::files()))
 }
 
 async fn connect_tls(server: &Server) -> Client {
@@ -140,10 +131,9 @@ async fn multi_mebibyte_updates_arrive_intact_over_both_tls_versions() {
 }
 
 async fn multi_mebibyte_updates_arrive_intact(client: Arc<ClientConfig>) {
-    let (server, feed) = steered(secured(ServeConfig {
-        journal: RETAINS_EVERY_LARGE_UPDATE,
-        ..config(1, 1)
-    }));
+    let (server, feed) = steered(secured(
+        config(1, 1).with_journal(JournalConfig::default().with_budget(RETAINS_EVERY_LARGE_UPDATE)),
+    ));
     let mut client = connect_as(&server, client).await;
     let mut stream = subscribe(&mut client, everything()).await;
 
@@ -175,10 +165,9 @@ async fn the_x_token_is_enforced_over_both_tls_versions() {
 
 async fn the_x_token_is_enforced(client: Arc<ClientConfig>) {
     const TOKEN: &str = "secret";
-    let (server, feed) = steered(secured(ServeConfig {
-        x_token: Some(TOKEN.parse().unwrap()),
-        ..config(1, 0)
-    }));
+    let (server, feed) = steered(secured(
+        config(1, 0).with_x_token(Some(TOKEN.parse().unwrap())),
+    ));
     let mut client = connect_as(&server, client).await;
 
     let refused = client
@@ -279,15 +268,15 @@ async fn a_client_that_never_reads_is_reset(client: Arc<ClientConfig>) {
     const BATCHES: u64 = 200;
     const BATCH: u64 = 20;
     const DATA: usize = 16_000;
-    let (server, feed) = steered(secured(ServeConfig {
-        journal: JournalConfig {
-            budget: support::EVICTING_BUDGET,
-            ports: 1,
-            ..JournalConfig::default()
-        },
-        ping_interval: STALL_PING,
-        ..config(1, 2)
-    }));
+    let (server, feed) = steered(secured(
+        config(1, 2)
+            .with_journal(
+                JournalConfig::default()
+                    .with_budget(support::EVICTING_BUDGET)
+                    .with_ports(1),
+            )
+            .with_ping_interval(STALL_PING),
+    ));
     let (mut stalled, mut healthy) = (
         connect_as(&server, Arc::clone(&client)).await,
         connect_as(&server, client).await,
@@ -400,14 +389,13 @@ async fn a_peer_that_never_completes_the_handshake_is_closed_at_the_bound() {
     if !kernel_tls() {
         return;
     }
-    let (server, feed) = steered(secured(ServeConfig {
-        keepalive: Keepalive {
-            interval: Duration::from_secs(60),
-            timeout: HANDSHAKE_BOUND,
-            ..Keepalive::default()
-        },
-        ..config(1, 0)
-    }));
+    let (server, feed) = steered(secured(
+        config(1, 0).with_keepalive(
+            Keepalive::default()
+                .with_interval(Duration::from_secs(60))
+                .with_timeout(HANDSHAKE_BOUND),
+        ),
+    ));
     let started = Instant::now();
     let mut silent = TcpStream::connect(support::address(&server)).await.unwrap();
 
@@ -429,13 +417,10 @@ async fn a_unix_listener_stays_plain_beside_a_tls_tcp_listener() {
         return;
     }
     let path = socket_path("tls-beside");
-    let server = replay_capture(secured(ServeConfig {
-        listen: vec![
-            Listen::Tcp(([127, 0, 0, 1], 0).into()),
-            Listen::Unix(path.clone()),
-        ],
-        ..config(2, 2)
-    }));
+    let server = replay_capture(secured(config(2, 2).with_listen(vec![
+        Listen::Tcp(([127, 0, 0, 1], 0).into()),
+        Listen::Unix(path.clone()),
+    ])));
     let (mut secured, mut plain) = (connect_tls(&server).await, connect_unix(&path).await);
     let mut secured_stream = subscribe(&mut secured, everything()).await;
     let mut plain_stream = subscribe(&mut plain, everything()).await;
@@ -462,11 +447,11 @@ async fn drains_before_its_record_limit(client: Arc<ClientConfig>) {
     const DATA: usize = 512 << 10;
     const RECORDS: u64 = 2_000;
     const _: () = assert!((UPDATES as usize * DATA) >> 14 > RECORDS as usize * 3 / 2);
-    let (server, feed) = steered(ServeConfig {
-        tls: Some(tls::fixtures::files().with_aes_gcm_records(RECORDS)),
-        journal: RETAINS_EVERY_LARGE_UPDATE,
-        ..config(1, 1)
-    });
+    let (server, feed) = steered(
+        config(1, 1)
+            .with_tls(Some(tls::fixtures::files().with_aes_gcm_records(RECORDS)))
+            .with_journal(JournalConfig::default().with_budget(RETAINS_EVERY_LARGE_UPDATE)),
+    );
     let mut client = connect_as(&server, client).await;
     let mut stream = subscribe(&mut client, everything()).await;
 

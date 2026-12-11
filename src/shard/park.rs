@@ -2,7 +2,9 @@ use std::time::{Duration, Instant};
 
 use crate::ring::reader::SPIN_BEFORE_PARK;
 
+/// A later version may add a setting: start from `default()` and change settings with the `with_` methods or by assigning the fields.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ParkPolicy {
     pub spin: Duration,
 }
@@ -16,6 +18,10 @@ impl Default for ParkPolicy {
 }
 
 impl ParkPolicy {
+    pub fn with_spin(self, spin: Duration) -> Self {
+        Self { spin }
+    }
+
     fn spin_from(&self, now: Instant) -> Option<SpinEnd> {
         match self.spin {
             Duration::ZERO => None,

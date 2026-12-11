@@ -43,11 +43,11 @@ fn main() {
 fn pump_time_per_publication(parked: usize) -> f64 {
     let Opened {
         mut writer, ports, ..
-    } = open::<Tick>(JournalConfig {
-        budget: BUDGET,
-        ports: parked,
-        ..JournalConfig::default()
-    })
+    } = open::<Tick>(
+        JournalConfig::default()
+            .with_budget(BUDGET)
+            .with_ports(parked),
+    )
     .unwrap();
     let shared = Arc::new(Shared {
         parked: (0..parked).map(|_| AtomicBool::new(false)).collect(),

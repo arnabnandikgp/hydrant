@@ -98,11 +98,12 @@ fn slot_port() -> (Port<Tick>, u64) {
         mut writer,
         mut ports,
         observer,
-    } = open::<Tick>(JournalConfig {
-        budget: SLOT_BUDGET,
-        ports: 1,
-        ..JournalConfig::default()
-    })
+        ..
+    } = open::<Tick>(
+        JournalConfig::default()
+            .with_budget(SLOT_BUDGET)
+            .with_ports(1),
+    )
     .unwrap();
     writer.put(&[], Tick(0), 0);
     writer.end_sweep(SweepStats::default());
@@ -144,12 +145,7 @@ fn run(batch: u64, consume: Consume) -> Duration {
         mut writer,
         mut ports,
         ..
-    } = open::<Tick>(JournalConfig {
-        budget: BUDGET,
-        ports: 1,
-        ..JournalConfig::default()
-    })
-    .unwrap();
+    } = open::<Tick>(JournalConfig::default().with_budget(BUDGET).with_ports(1)).unwrap();
     let (mut shard, opener) = Shard::new(ports.remove(0), Everyone::default());
     let mut session = opener.open((), None).unwrap();
     let mut cx = Context::from_waker(Waker::noop());

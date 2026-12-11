@@ -24,11 +24,10 @@ mod unmeasured {
     pub const WORST_READER_STALL: Duration = Duration::from_millis(100);
 }
 
-pub const ACCOUNT_RING: RingPlan = RingPlan {
-    publishing_threads: unmeasured::PUBLISHING_THREADS,
-    peak_cells_per_second: unmeasured::PEAK_CELLS_PER_SECOND,
-    worst_reader_stall: unmeasured::WORST_READER_STALL,
-};
+pub const ACCOUNT_RING: RingPlan = RingPlan::DEFAULT
+    .with_publishing_threads(unmeasured::PUBLISHING_THREADS)
+    .with_peak_cells_per_second(unmeasured::PEAK_CELLS_PER_SECOND)
+    .with_worst_reader_stall(unmeasured::WORST_READER_STALL);
 pub const ACCOUNT_STREAM_CONFIG: StreamConfig = ACCOUNT_RING.stream_config::<AccountUpdate>();
 
 const _: () = assert!(ACCOUNT_RING.covers::<AccountUpdate>(&ACCOUNT_STREAM_CONFIG));

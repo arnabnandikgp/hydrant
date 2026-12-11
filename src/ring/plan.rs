@@ -7,7 +7,9 @@ pub(super) const SUBSCRIBER_SLOTS: usize = 1;
 pub(super) const ONLY_SUBSCRIBER_SLOT: usize = 0;
 const MILLIS_PER_SECOND: u128 = 1_000;
 
+/// A later version may add a setting: start from `DEFAULT` and change settings with the `with_` methods or by assigning the fields.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RingPlan {
     pub publishing_threads: usize,
     pub peak_cells_per_second: u64,
@@ -20,6 +22,27 @@ impl RingPlan {
         peak_cells_per_second: 100_000,
         worst_reader_stall: Duration::from_millis(100),
     };
+
+    pub const fn with_publishing_threads(self, publishing_threads: usize) -> Self {
+        Self {
+            publishing_threads,
+            ..self
+        }
+    }
+
+    pub const fn with_peak_cells_per_second(self, peak_cells_per_second: u64) -> Self {
+        Self {
+            peak_cells_per_second,
+            ..self
+        }
+    }
+
+    pub const fn with_worst_reader_stall(self, worst_reader_stall: Duration) -> Self {
+        Self {
+            worst_reader_stall,
+            ..self
+        }
+    }
 
     pub const fn burst_cells(&self) -> usize {
         (self.peak_cells_per_second as u128 * self.worst_reader_stall.as_millis()

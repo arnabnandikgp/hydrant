@@ -21,12 +21,31 @@ impl JournalConfig {
         }
     }
 
+    pub fn with_budget(self, budget: usize) -> Self {
+        Self { budget, ..self }
+    }
+
+    pub fn with_ports(self, ports: usize) -> Self {
+        Self { ports, ..self }
+    }
+
+    pub fn with_largest_update(self, largest_update: usize) -> Self {
+        Self {
+            largest_update,
+            ..self
+        }
+    }
+
+    pub fn with_open_drafts(self, open_drafts: usize) -> Self {
+        Self {
+            open_drafts,
+            ..self
+        }
+    }
+
     pub fn shared_at(self, dir: impl Into<PathBuf>, schema: u64) -> Result<Self, ConfigError> {
         let shared = Self {
-            share: Some(Share {
-                dir: dir.into(),
-                schema,
-            }),
+            share: Some(Share::new(dir, schema)),
             ..self
         };
         shared.check_shareable()?;
@@ -54,13 +73,26 @@ impl Default for JournalConfig {
     }
 }
 
+/// A later version may add a field: it is built by `JournalConfig::shared_at`, or with `new` to compare with one.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Share {
     pub dir: PathBuf,
     pub schema: u64,
 }
 
+impl Share {
+    pub fn new(dir: impl Into<PathBuf>, schema: u64) -> Self {
+        Self {
+            dir: dir.into(),
+            schema,
+        }
+    }
+}
+
+/// A later version may add a variant: match it with a wildcard arm.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum ConfigError {
     BudgetTooSmall { minimum: usize },
     BudgetTooLarge { maximum: u64 },

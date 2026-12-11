@@ -53,14 +53,11 @@ const EMPTY_SETTINGS: [u8; 9] = [0, 0, 0, 4, 0, 0, 0, 0, 0];
 const GOAWAY_NO_ERROR: [u8; 17] = [0, 0, 8, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 
 fn bounded() -> ServeConfig {
-    ServeConfig {
-        keepalive: Keepalive {
-            interval: Duration::from_secs(60),
-            timeout: BOUND,
-            ..Keepalive::default()
-        },
-        ..support::config(1, 0)
-    }
+    support::config(1, 0).with_keepalive(
+        Keepalive::default()
+            .with_interval(Duration::from_secs(60))
+            .with_timeout(BOUND),
+    )
 }
 
 #[test]
@@ -332,10 +329,7 @@ async fn a_request_message_above_the_size_limit_closes_with_a_status() {
     let server = start(
         Quiet,
         ShutdownSignal::process(),
-        ServeConfig {
-            limits,
-            ..bounded()
-        },
+        bounded().with_limits(limits),
     )
     .unwrap();
     let oversized = SubscribeRequest {
@@ -385,15 +379,7 @@ fn an_idle_connection_to_the_metrics_listener_does_not_keep_the_server_from_shut
     let address = probe.local_addr().unwrap();
     drop(probe);
     let (shutdown, trigger) = ShutdownSignal::manual();
-    let server = start(
-        Quiet,
-        shutdown,
-        ServeConfig {
-            metrics: Some(address),
-            ..bounded()
-        },
-    )
-    .unwrap();
+    let server = start(Quiet, shutdown, bounded().with_metrics(Some(address))).unwrap();
     let idle = std::net::TcpStream::connect(address).unwrap();
 
     trigger.request();
@@ -415,12 +401,10 @@ fn socket_path(name: &str) -> PathBuf {
 }
 
 fn draining(listen: Listen, metrics: SocketAddr) -> ServeConfig {
-    ServeConfig {
-        listen: vec![listen],
-        metrics: Some(metrics),
-        drain: DRAIN,
-        ..bounded()
-    }
+    bounded()
+        .with_listen(vec![listen])
+        .with_metrics(Some(metrics))
+        .with_drain(DRAIN)
 }
 
 fn is_open(endpoint: &Listen) -> bool {
@@ -557,10 +541,8 @@ fn the_source_is_released_only_after_every_listener_is_closed_and_its_socket_fil
         open,
     };
     let (shutdown, trigger) = ShutdownSignal::manual();
-    let config = ServeConfig {
-        listen: vec![Listen::Tcp(address), Listen::Unix(path)],
-        ..draining(Listen::Tcp(address), metrics)
-    };
+    let config = draining(Listen::Tcp(address), metrics)
+        .with_listen(vec![Listen::Tcp(address), Listen::Unix(path)]);
     let server = start(source, shutdown, config).unwrap();
 
     trigger.request();

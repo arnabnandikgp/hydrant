@@ -41,12 +41,8 @@ fn rig_with(budget: usize, queue_bound: usize) -> Rig {
         writer,
         mut ports,
         observer,
-    } = open(JournalConfig {
-        budget,
-        ports: 1,
-        ..JournalConfig::default()
-    })
-    .unwrap();
+        ..
+    } = open(JournalConfig::default().with_budget(budget).with_ports(1)).unwrap();
     let (shard, opener) =
         Shard::with_queue_bound(ports.remove(0), Everyone::default(), queue_bound);
     Rig {
@@ -510,6 +506,7 @@ fn routed_through_a_gap() -> (Rig, SessionHandle<Everyone>, std::rc::Rc<toy::Cou
         mut writer,
         mut ports,
         observer,
+        ..
     } = open::<Item>(JournalConfig::default()).unwrap();
     let (mut shard, opener) = Shard::new(ports.remove(0), router);
     let session = opener.open(Every(1), None).unwrap();
@@ -671,13 +668,7 @@ fn an_exhausted_source_drains_every_queue_then_closes_cleanly() {
     let (ids, pulled) = drain(&mut live);
 
     assert_eq!(ids, [0, 1, 2, 3, 4]);
-    assert_eq!(
-        close_of(pulled),
-        Close {
-            reason: Reason::SourceExhausted,
-            resume: None
-        }
-    );
+    assert_eq!(close_of(pulled), Close::new(Reason::SourceExhausted, None));
 }
 
 #[test]
@@ -787,9 +778,7 @@ fn a_record_appended_while_the_shard_spins_is_delivered_without_a_wake() {
         opener,
         ..
     } = roomy();
-    let mut shard = shard.parking(ParkPolicy {
-        spin: Duration::MAX,
-    });
+    let mut shard = shard.parking(ParkPolicy::default().with_spin(Duration::MAX));
     let mut session = opener.open(Every(1), None).unwrap();
     let (counting, waker) = counting();
     assert!(poll_with(&mut shard, &waker).is_pending());
@@ -811,7 +800,7 @@ fn a_record_appended_after_the_spin_expired_is_delivered_through_a_wake() {
         opener,
         ..
     } = roomy();
-    let mut shard = shard.parking(ParkPolicy { spin: SPIN });
+    let mut shard = shard.parking(ParkPolicy::default().with_spin(SPIN));
     let mut session = opener.open(Every(1), None).unwrap();
     let (counting, waker) = counting();
     park_after_spinning(&mut shard, &counting, &waker);
@@ -834,7 +823,7 @@ fn appends_racing_the_spin_to_park_transition_are_never_left_unseen() {
         opener,
         ..
     } = roomy();
-    let mut shard = shard.parking(ParkPolicy { spin: SPIN });
+    let mut shard = shard.parking(ParkPolicy::default().with_spin(SPIN));
     let mut session = opener.open(Every(1), None).unwrap();
     let (counting, waker) = counting();
     let appender = thread::spawn(move || {
@@ -931,12 +920,7 @@ fn a_shutdown_delivers_every_record_the_pump_appends_after_it_to_sessions_mid_qu
 {
     let Opened {
         writer, mut ports, ..
-    } = open(JournalConfig {
-        budget: ROOMY,
-        ports: 2,
-        ..JournalConfig::default()
-    })
-    .unwrap();
+    } = open(JournalConfig::default().with_budget(ROOMY).with_ports(2)).unwrap();
     let (signal, trigger) = ShutdownSignal::manual();
     let taken = Arc::new(AtomicU64::new(0));
     let source = Lagging {
@@ -976,10 +960,10 @@ fn a_shutdown_delivers_every_record_the_pump_appends_after_it_to_sessions_mid_qu
         assert_eq!(stopping.ids, (0..events).collect::<Vec<_>>());
         assert_eq!(
             stopping.close,
-            Some(Close {
-                reason: Reason::Shutdown,
-                resume: Some((events - 1) / SLOT_RECORDS),
-            })
+            Some(Close::new(
+                Reason::Shutdown,
+                Some((events - 1) / SLOT_RECORDS)
+            ))
         );
     }
 }

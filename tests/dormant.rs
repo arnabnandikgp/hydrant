@@ -29,10 +29,7 @@ const SHARDS: usize = 9;
 const CYCLES: u64 = 200;
 const PING_INTERVAL: Duration = Duration::from_secs(4);
 const PATIENCE: Duration = Duration::from_secs(10);
-const INCOMPLETE: Close = Close {
-    reason: Reason::Incomplete,
-    resume: None,
-};
+const INCOMPLETE: Close = Close::new(Reason::Incomplete, None);
 
 struct Rig {
     writer: Writer<Item>,
@@ -74,12 +71,8 @@ fn rig(budget: usize) -> Rig {
         writer,
         mut ports,
         observer,
-    } = open(JournalConfig {
-        budget,
-        ports: 1,
-        ..JournalConfig::default()
-    })
-    .unwrap();
+        ..
+    } = open(JournalConfig::default().with_budget(budget).with_ports(1)).unwrap();
     let (shard, opener) = Shard::new(ports.remove(0), Everyone::default());
     Rig {
         writer,
@@ -191,11 +184,11 @@ fn the_first_session_wakes_its_shard_which_then_parks_and_is_woken_by_appends() 
 fn an_append_wakes_only_the_shards_that_have_a_session() {
     let Opened {
         mut writer, ports, ..
-    } = open::<Item>(JournalConfig {
-        budget: ROOMY,
-        ports: SHARDS,
-        ..JournalConfig::default()
-    })
+    } = open::<Item>(
+        JournalConfig::default()
+            .with_budget(ROOMY)
+            .with_ports(SHARDS),
+    )
     .unwrap();
     let mut shards: Vec<_> = ports
         .into_iter()
@@ -349,10 +342,7 @@ fn a_replay_that_meets_a_gap_closes_on_a_dormant_shard_as_on_one_that_never_slep
     assert_eq!(closes[1].0, [11, 12, 13]);
     assert_eq!(
         closes[1].1,
-        Pulled::Closed(Close {
-            reason: Reason::Gap(Cause::Reconnected),
-            resume: Some(14),
-        })
+        Pulled::Closed(Close::new(Reason::Gap(Cause::Reconnected), Some(14)))
     );
 }
 
@@ -375,10 +365,7 @@ fn a_replay_refused_on_a_dormant_shard_is_refused_as_on_one_that_never_slept() {
     );
     assert_eq!(
         below_the_floor,
-        Some(Close {
-            resume: Some(11),
-            ..INCOMPLETE
-        })
+        Some(Close::new(Reason::Incomplete, Some(11)))
     );
     assert!(poll(&mut slept.shard).is_pending());
     assert_eq!(slept.opener.report().delivered, 0);
@@ -456,11 +443,11 @@ fn run_to_the_end(mut shard: Shard<Everyone>, asleep: mpsc::Sender<()>) -> Shard
 fn a_shutdown_with_every_shard_dormant_ends_every_shard_thread() {
     let Opened {
         mut writer, ports, ..
-    } = open::<Item>(JournalConfig {
-        budget: ROOMY,
-        ports: SHARDS,
-        ..JournalConfig::default()
-    })
+    } = open::<Item>(
+        JournalConfig::default()
+            .with_budget(ROOMY)
+            .with_ports(SHARDS),
+    )
     .unwrap();
     let (asleep, slept) = mpsc::channel();
     let (finished, reports) = mpsc::channel();
@@ -514,12 +501,8 @@ async fn a_tick_on_a_dormant_shard_reads_nothing() {
                 mut writer,
                 mut ports,
                 observer,
-            } = open::<Item>(JournalConfig {
-                budget: TIGHT,
-                ports: 1,
-                ..JournalConfig::default()
-            })
-            .unwrap();
+                ..
+            } = open::<Item>(JournalConfig::default().with_budget(TIGHT).with_ports(1)).unwrap();
             let (shard, opener) = Shard::ticking(
                 ports.remove(0),
                 Everyone::default(),

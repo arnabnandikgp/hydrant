@@ -21,7 +21,9 @@ use {
 
 const ATTACH_ATTEMPTS: usize = 3;
 
+/// A later version may add a variant: match it with a wildcard arm.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum ConnectError {
     NotPublished,
     SubscriberSlotsExhausted,

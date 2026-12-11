@@ -33,7 +33,9 @@ pub use {
 
 type Cell<R> = Rc<RefCell<SessionCell<R>>>;
 
+/// A later version may add a field: it is read by field and never built or matched in full outside this crate.
 #[derive(Debug, Default, Clone, Copy)]
+#[non_exhaustive]
 pub struct ShardReport {
     pub delivered: u64,
     pub overruns: u64,

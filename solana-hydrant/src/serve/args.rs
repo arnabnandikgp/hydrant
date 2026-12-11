@@ -356,10 +356,7 @@ mod tests {
         assert_eq!(private.config.journal.share, None);
         assert_eq!(
             shared.config.journal.share,
-            Some(Share {
-                dir: "/run/hydrant".into(),
-                schema: SCHEMA,
-            })
+            Some(Share::new("/run/hydrant", SCHEMA))
         );
     }
 

@@ -108,10 +108,7 @@ mod tests {
     use super::*;
 
     fn report() -> ServeReport {
-        ServeReport {
-            pump: Default::default(),
-            shards: Vec::new(),
-        }
+        ServeReport::new(Default::default(), Vec::new())
     }
 
     #[test]

@@ -371,15 +371,15 @@ async fn a_client_that_never_reads_is_closed_as_lagged_while_another_is_unaffect
     const BATCHES: u64 = 200;
     const BATCH: u64 = 20;
     const DATA: usize = 16_000;
-    let (server, feed) = steered(ServeConfig {
-        journal: JournalConfig {
-            budget: support::EVICTING_BUDGET,
-            ports: 2,
-            ..JournalConfig::default()
-        },
-        ping_interval: SLOW_PING,
-        ..config(2, 2)
-    });
+    let (server, feed) = steered(
+        config(2, 2)
+            .with_journal(
+                JournalConfig::default()
+                    .with_budget(support::EVICTING_BUDGET)
+                    .with_ports(2),
+            )
+            .with_ping_interval(SLOW_PING),
+    );
     let (mut stalled, mut healthy) = (connect(&server).await, connect(&server).await);
     let mut stalled_stream = subscribe(&mut stalled, everything()).await;
     let mut healthy_stream = subscribe(&mut healthy, everything()).await;
@@ -417,15 +417,15 @@ async fn a_client_that_never_reads_is_reset_once_the_journal_passes_it_and_the_o
     const BATCHES: u64 = 200;
     const BATCH: u64 = 20;
     const DATA: usize = 16_000;
-    let (server, feed) = steered(ServeConfig {
-        journal: JournalConfig {
-            budget: support::EVICTING_BUDGET,
-            ports: 1,
-            ..JournalConfig::default()
-        },
-        ping_interval: STALL_PING,
-        ..config(1, 2)
-    });
+    let (server, feed) = steered(
+        config(1, 2)
+            .with_journal(
+                JournalConfig::default()
+                    .with_budget(support::EVICTING_BUDGET)
+                    .with_ports(1),
+            )
+            .with_ping_interval(STALL_PING),
+    );
     let (mut stalled, mut healthy) = (connect(&server).await, connect(&server).await);
     let mut stalled_stream = subscribe(&mut stalled, everything()).await;
     let mut healthy_stream = subscribe(&mut healthy, everything()).await;
@@ -471,15 +471,15 @@ async fn a_stream_that_never_reads_is_reset_alone_and_its_sibling_on_the_same_co
     const BATCH: u64 = 20;
     const DATA: usize = 16_000;
     const UPDATES: u64 = BATCHES * BATCH + 1;
-    let (server, feed) = steered(ServeConfig {
-        journal: JournalConfig {
-            budget: support::EVICTING_BUDGET,
-            ports: 1,
-            ..JournalConfig::default()
-        },
-        ping_interval: STALL_PING,
-        ..config(1, 2)
-    });
+    let (server, feed) = steered(
+        config(1, 2)
+            .with_journal(
+                JournalConfig::default()
+                    .with_budget(support::EVICTING_BUDGET)
+                    .with_ports(1),
+            )
+            .with_ping_interval(STALL_PING),
+    );
     let mut client = connect(&server).await;
     let mut stalled_stream = subscribe(&mut client.clone(), everything()).await;
     let mut healthy_stream = subscribe(&mut client, everything()).await;
@@ -651,14 +651,13 @@ async fn a_later_request_on_a_live_stream_ignores_from_slot() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn from_slot_older_than_the_journal_retains_is_out_of_range() {
-    let (server, feed) = steered(ServeConfig {
-        journal: JournalConfig {
-            budget: support::EVICTING_BUDGET,
-            ports: 1,
-            ..JournalConfig::default()
-        },
-        ..config(1, 1)
-    });
+    let (server, feed) = steered(
+        config(1, 1).with_journal(
+            JournalConfig::default()
+                .with_budget(support::EVICTING_BUDGET)
+                .with_ports(1),
+        ),
+    );
     let mut client = connect(&server).await;
     let mut first = subscribe(&mut client, everything()).await;
     for slot in 1..=support::EVICTING_UPDATES {
@@ -717,14 +716,13 @@ async fn from_slot_on_an_empty_journal_is_out_of_range_without_a_resume_slot() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn subscribe_replay_info_reports_the_complete_floor_and_u64_max_before_the_first_record() {
-    let (server, feed) = steered(ServeConfig {
-        journal: JournalConfig {
-            budget: support::EVICTING_BUDGET,
-            ports: 1,
-            ..JournalConfig::default()
-        },
-        ..config(1, 1)
-    });
+    let (server, feed) = steered(
+        config(1, 1).with_journal(
+            JournalConfig::default()
+                .with_budget(support::EVICTING_BUDGET)
+                .with_ports(1),
+        ),
+    );
     let mut client = connect(&server).await;
     let mut stream = subscribe(&mut client, everything()).await;
     let before = client
@@ -918,11 +916,11 @@ async fn subscribe_refusal(client: &mut Client, token: Option<&str>) -> Option<S
 async fn a_configured_x_token_is_required_on_every_served_method() {
     const TOKEN: &str = "secret";
     let metrics = support::free_address();
-    let (server, feed) = steered(ServeConfig {
-        x_token: Some(TOKEN.parse().unwrap()),
-        metrics: Some(metrics),
-        ..config(1, 0)
-    });
+    let (server, feed) = steered(
+        config(1, 0)
+            .with_x_token(Some(TOKEN.parse().unwrap()))
+            .with_metrics(Some(metrics)),
+    );
     let mut client = connect(&server).await;
 
     for presented in [None, Some("wrong"), Some("")] {
@@ -1010,10 +1008,7 @@ fn health_codec() -> tonic_prost::ProstCodec<HealthCheckRequest, HealthCheckResp
 #[tokio::test(flavor = "multi_thread")]
 async fn the_health_service_checks_the_overall_and_geyser_names_even_behind_a_token() {
     const SERVING: i32 = 1;
-    let (server, feed) = steered(ServeConfig {
-        x_token: Some("secret".parse().unwrap()),
-        ..config(1, 0)
-    });
+    let (server, feed) = steered(config(1, 0).with_x_token(Some("secret".parse().unwrap())));
     let mut client = health_client(&server).await;
     let path = PathAndQuery::from_static("/grpc.health.v1.Health/Check");
 
@@ -1102,15 +1097,12 @@ impl Service<Uri> for SmallReceiveBuffer {
 }
 
 fn limited(subscriptions: usize, enforcement: Enforcement) -> ServeConfig {
-    ServeConfig {
-        quotas: QuotaConfig {
-            subscriptions,
-            enforcement,
-            trust_subscription_id: true,
-            ..QuotaConfig::default()
-        },
-        ..config(1, 0)
-    }
+    config(1, 0).with_quotas(
+        QuotaConfig::default()
+            .with_subscriptions(subscriptions)
+            .with_enforcement(enforcement)
+            .with_trust_subscription_id(true),
+    )
 }
 
 async fn subscribe_as(
@@ -1174,14 +1166,13 @@ async fn without_the_header_the_peer_address_is_the_subscriber() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_untrusted_subscription_id_is_ignored_and_the_peer_address_is_the_subscriber() {
-    let (server, feed) = steered(ServeConfig {
-        quotas: QuotaConfig {
-            subscriptions: 1,
-            enforcement: Enforcement::Refuse,
-            ..QuotaConfig::default()
-        },
-        ..config(1, 0)
-    });
+    let (server, feed) = steered(
+        config(1, 0).with_quotas(
+            QuotaConfig::default()
+                .with_subscriptions(1)
+                .with_enforcement(Enforcement::Refuse),
+        ),
+    );
     let mut client = connect(&server).await;
     let _held = subscribe_as(&mut client, Some("alpha")).await.unwrap();
 
@@ -1208,10 +1199,8 @@ async fn over_the_limit_without_enforcement_the_subscription_is_admitted() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_unix_client_without_the_header_has_no_subscriber_to_count() {
     let path = socket_path("anonymous");
-    let (server, feed) = steered(ServeConfig {
-        listen: vec![Listen::Unix(path.clone())],
-        ..limited(1, Enforcement::Refuse)
-    });
+    let (server, feed) =
+        steered(limited(1, Enforcement::Refuse).with_listen(vec![Listen::Unix(path.clone())]));
     let mut client = connect_unix(&path).await;
     let _first = subscribe_as(&mut client, None).await.unwrap();
 
@@ -1227,13 +1216,8 @@ async fn a_unix_client_without_the_header_has_no_subscriber_to_count() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_connection_over_the_per_address_limit_is_closed_and_the_slot_is_released_on_close() {
-    let (server, feed) = steered(ServeConfig {
-        quotas: QuotaConfig {
-            connections_per_ip: 1,
-            ..QuotaConfig::default()
-        },
-        ..config(1, 0)
-    });
+    let (server, feed) =
+        steered(config(1, 0).with_quotas(QuotaConfig::default().with_connections_per_ip(1)));
     let mut first = connect(&server).await;
     first.ping(PingRequest { count: 1 }).await.unwrap();
 
@@ -1295,10 +1279,7 @@ fn expected_everything() -> Vec<Received> {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_client_over_a_unix_socket_receives_every_account() {
     let path = socket_path("alone");
-    let server = replay_capture(ServeConfig {
-        listen: vec![Listen::Unix(path.clone())],
-        ..config(1, 1)
-    });
+    let server = replay_capture(config(1, 1).with_listen(vec![Listen::Unix(path.clone())]));
     let mut client = connect_unix(&path).await;
     let mut stream = subscribe(&mut client, everything()).await;
 
@@ -1312,13 +1293,10 @@ async fn a_client_over_a_unix_socket_receives_every_account() {
 #[tokio::test(flavor = "multi_thread")]
 async fn two_listeners_serve_at_once_into_the_same_shards() {
     let path = socket_path("pair");
-    let server = replay_capture(ServeConfig {
-        listen: vec![
-            Listen::Tcp(([127, 0, 0, 1], 0).into()),
-            Listen::Unix(path.clone()),
-        ],
-        ..config(2, 2)
-    });
+    let server = replay_capture(config(2, 2).with_listen(vec![
+        Listen::Tcp(([127, 0, 0, 1], 0).into()),
+        Listen::Unix(path.clone()),
+    ]));
     let (mut tcp, mut unix) = (connect(&server).await, connect_unix(&path).await);
     let mut tcp_stream = subscribe(&mut tcp, everything()).await;
     let mut unix_stream = subscribe(&mut unix, everything()).await;
@@ -1538,23 +1516,15 @@ async fn a_client_that_never_reads_cannot_hold_the_server_past_drain() {
     const MARGIN: Duration = Duration::from_millis(500);
     const UPDATES: u64 = 160;
     const UPDATE_DATA: usize = 128 << 10;
-    const RETAINS_ALL_IT_OWES_BEYOND_THE_CLIENT_WINDOW: JournalConfig = JournalConfig {
-        budget: 256 << 20,
-        ports: 1,
-        largest_update: 0,
-        open_drafts: 0,
-        share: None,
-    };
+    const RETAINS_ALL_IT_OWES_BEYOND_THE_CLIENT_WINDOW: usize = 256 << 20;
     let (shutdown, trigger) = ShutdownSignal::manual();
     let (feed, rx) = mpsc::sync_channel(0);
     let server = start(
         Steered { rx },
         shutdown,
-        ServeConfig {
-            drain: DRAIN,
-            journal: RETAINS_ALL_IT_OWES_BEYOND_THE_CLIENT_WINDOW,
-            ..config(1, 1)
-        },
+        config(1, 1).with_drain(DRAIN).with_journal(
+            JournalConfig::default().with_budget(RETAINS_ALL_IT_OWES_BEYOND_THE_CLIENT_WINDOW),
+        ),
     )
     .unwrap();
     let mut stalled = connect_slowly(&server).await;
@@ -1740,14 +1710,13 @@ async fn sliced_and_replayed_streams_complete_for_a_from_slot_replay_of_large_ac
 
 #[tokio::test(flavor = "multi_thread")]
 async fn every_close_status_carries_the_resume_trailer() {
-    let (server, feed) = steered(ServeConfig {
-        journal: JournalConfig {
-            budget: support::EVICTING_BUDGET,
-            ports: 1,
-            ..JournalConfig::default()
-        },
-        ..config(1, 1)
-    });
+    let (server, feed) = steered(
+        config(1, 1).with_journal(
+            JournalConfig::default()
+                .with_budget(support::EVICTING_BUDGET)
+                .with_ports(1),
+        ),
+    );
     let mut client = connect(&server).await;
     let mut watcher = subscribe(&mut client, everything()).await;
     for slot in 1..=support::EVICTING_UPDATES {

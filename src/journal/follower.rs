@@ -98,7 +98,9 @@ impl fmt::Display for AttachError {
     }
 }
 
+/// A later version may add a variant: match it with a wildcard arm.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Why {
     Magic,
     Version,

@@ -254,11 +254,9 @@ fn from_slot_replays_the_journal_from_that_slot_and_then_continues_live_without_
 #[test]
 fn from_slot_older_than_the_journal_retains_is_refused_with_the_first_complete_slot() {
     let mut rig = rig_with(
-        JournalConfig {
-            budget: support::EVICTING_BUDGET,
-            ports: 1,
-            ..JournalConfig::default()
-        },
+        JournalConfig::default()
+            .with_budget(support::EVICTING_BUDGET)
+            .with_ports(1),
         ENTRY_QUEUE_BOUND,
     );
     for slot in 1..=support::EVICTING_UPDATES {
@@ -271,6 +269,7 @@ fn from_slot_older_than_the_journal_retains_is_refused_with_the_first_complete_s
     let Some(Close {
         reason: Reason::Incomplete,
         resume: Some(first_complete),
+        ..
     }) = refused
     else {
         panic!("the open should be refused as incomplete, got {refused:?}");

@@ -111,8 +111,12 @@ fn a_loss_gap_lands_between_the_updates_it_was_reported_between_and_is_counted_i
         writer,
         mut ports,
         observer,
+        ..
     } = opened();
     let lost = Cause::Dropped { lane: 5, events: 3 };
+    let mut stats = SourceStats::default();
+    stats.cells = 12;
+    stats.rejected_cells = 45;
     let source = CountingScript {
         script: Script(VecDeque::from([
             item(1, 10, 8),
@@ -120,10 +124,7 @@ fn a_loss_gap_lands_between_the_updates_it_was_reported_between_and_is_counted_i
             Step::Gap(lost, Lost::Unknown),
             item(2, 20, 8),
         ])),
-        stats: SourceStats {
-            cells: 12,
-            rejected_cells: 45,
-        },
+        stats,
     };
 
     let report = Pump::new(source, writer, ShutdownSignal::process())
@@ -167,6 +168,7 @@ fn an_empty_poll_ends_the_sweep_and_a_requested_shutdown_closes_the_journal() {
         writer,
         mut ports,
         observer,
+        ..
     } = opened();
     let (signal, trigger) = ShutdownSignal::manual();
     trigger.request();
@@ -276,6 +278,7 @@ fn a_publisher_death_is_appended_once_per_transition_into_the_dead_state() {
         writer,
         mut ports,
         observer,
+        ..
     } = opened();
     let source = Watched {
         script: Script(VecDeque::from([

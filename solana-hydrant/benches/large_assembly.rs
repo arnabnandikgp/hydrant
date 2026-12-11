@@ -35,12 +35,7 @@ fn main() {
         mut writer,
         observer,
         ..
-    } = open::<AccountMeta>(JournalConfig {
-        budget: BUDGET,
-        ports: 1,
-        ..JournalConfig::default()
-    })
-    .unwrap();
+    } = open::<AccountMeta>(JournalConfig::default().with_budget(BUDGET).with_ports(1)).unwrap();
 
     let mut assemble = || {
         let mut lanes = AccountLanes::default();

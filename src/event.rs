@@ -55,7 +55,9 @@ impl<E: Event + Plain> Schema for E {
     const SCHEMA: u64 = <E as Event>::SCHEMA;
 }
 
+/// A later version may add a variant: match it with a wildcard arm.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum StartError {
     Stream(PublishError),
     NoFreeLane,
