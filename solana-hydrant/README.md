@@ -6,22 +6,26 @@ The validator writes each update once into a shared-memory ring. The daemon read
 
 ## Against the geyser plugin
 
-The daemon serves the validator's account updates in three ways:
+A client reads the validator's account updates in one of three ways:
 
-- **shared ring**: the reader is on the validator's machine.
-- **RDMA**: the reader is on another machine with an RDMA NIC.
-- **gRPC**: the reader is anywhere.
+| Way | Where the client runs |
+|---|---|
+| shared ring | on the validator's machine |
+| RDMA | on another machine with an RDMA NIC |
+| gRPC | anywhere |
 
-Time from the validator publishing an update to the client holding it, p50 / p99. Every client receives every update.
+### Latency
 
-Mainnet-shaped load (9,300 updates a second, 6 KB on average, some near 1 MB):
+From publish to the client holding the update, p50 / p99. Every client gets every update.
+
+Mainnet-shaped load: 9,300 updates a second, 6 KB on average.
 
 | Clients | geyser plugin | hydrant gRPC | hydrant shared ring | hydrant RDMA |
 |---|---|---|---|---|
 | 2 | 18 µs / 372 µs | 19 µs / 184 µs | **7 µs / 106 µs** | 12 µs / 263 µs (1 reader) |
 | 16 | 39 µs / 5.2 ms | 26 µs / 1.8 ms | **7 µs / 125 µs** | 30 µs / 4.2 ms |
 
-Light load (940 updates a second, 2.2 KB on average):
+Light load: 940 updates a second, 2.2 KB on average.
 
 | Clients | geyser plugin | hydrant gRPC | hydrant shared ring | hydrant RDMA |
 |---|---|---|---|---|
@@ -30,12 +34,23 @@ Light load (940 updates a second, 2.2 KB on average):
 | 256 | 268 µs / 730 µs | 184 µs / 485 µs | | 227 µs / 957 µs |
 | 1,000 | 1.3 ms / 5.9 ms | 0.7 ms / 4.5 ms | | 0.8 ms / 3.8 ms |
 
-- **Shared ring**: 2.6x faster than the plugin at the median with 2 clients, and no slower with 16. Its readers run on the validator's machine, each on a core of its own, so there are a few of them and the table stops at 16.
-- **gRPC**: level with the plugin at 2 clients, with half the p99 on the mainnet-shaped load. 1.3x to 1.5x faster at 16, 1.5x at 256 and 1.9x at 1,000.
-- **RDMA**: 1.5x faster than the plugin with one reader and 1.3x at 2 and 16. With 1,000 readers one exporter thread serves them all in 1.6x less time than the plugin. Both ends were on one machine, through one NIC's loopback, so every reader's bytes cross that one NIC, which gRPC on the same machine never touches: that is why gRPC is ahead of RDMA here at 256 readers and at the median at 1,000.
-- **Load on the validator**: publishing costs the validator 216 ns per update against 826 ns for the plugin. Serving 1,000 clients takes 2.9 cores outside the validator for gRPC and 1 core for the RDMA exporter, against 4.9 cores inside the validator for the plugin.
+### Against the plugin
 
-All figures are from one machine, one run of 330 s per cell. A mainnet-rate stream to 256 or more clients (14 GB/s and up) is more than that machine moves, so the mainnet-shaped load stops at 16. Every figure and how it was measured: [measurements](docs/benchmarks.md).
+| | Median latency | |
+|---|---|---|
+| shared ring | 2.6x faster | for the few readers on the validator's machine |
+| gRPC | level at 2 clients, 1.3x to 1.5x faster at 16, 1.9x at 1,000 | |
+| RDMA | 1.5x faster with one reader, 1.3x at 16, 1.6x at 1,000 | one thread serves every reader |
+
+Publishing costs the validator 216 ns per update, against 826 ns for the plugin. hydrant serves clients outside the validator; the plugin serves them inside it.
+
+### How it was measured
+
+- One machine, one run of 330 s per cell.
+- RDMA ran through one NIC's loopback, so every reader's bytes cross that NIC. gRPC on the same machine never touches a NIC. That is why gRPC is ahead of RDMA at 256 readers here.
+- The mainnet-shaped load stops at 16 clients. At 256 it is 14 GB/s, more than the machine moves.
+- The shared ring stops at 16 readers. Each reader holds a core on the validator's machine.
+- Every figure: [measurements](docs/benchmarks.md).
 
 ## Features
 
