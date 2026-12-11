@@ -40,7 +40,7 @@ const HALF: usize = size_of::<u32>();
 const PAYLOAD_AT: usize = offset_of!(Record<u64>, payload);
 const PAYLOAD_TAG_AT: usize = PAYLOAD_AT + offset_of!(Payload, tag);
 const PAYLOAD_LEN_AT: usize = PAYLOAD_AT + offset_of!(Payload, len);
-const PAYLOAD_WORD_AT: usize = PAYLOAD_AT + offset_of!(Payload, word);
+const PAYLOAD_PLACE_AT: usize = PAYLOAD_AT + offset_of!(Payload, at);
 
 /// What the journal behind an image held when its bytes were taken.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -148,7 +148,7 @@ fn with_a_large_payload(bytes: &mut Vec<u8>) {
     let record = whole(bytes, SEGMENTS_AT_AT) as usize + slot * SEGMENT;
     bytes[record + PAYLOAD_TAG_AT..][..HALF].copy_from_slice(&LARGE.to_le_bytes());
     bytes[record + PAYLOAD_LEN_AT..][..HALF].copy_from_slice(&(LARGE_LEN as u32).to_le_bytes());
-    bytes[record + PAYLOAD_WORD_AT..][..WHOLE].copy_from_slice(&(end as u64).to_le_bytes());
+    bytes[record + PAYLOAD_PLACE_AT..][..WHOLE].copy_from_slice(&(end as u64).to_le_bytes());
 }
 
 fn areas(bytes: &[u8]) -> Vec<Range<usize>> {
