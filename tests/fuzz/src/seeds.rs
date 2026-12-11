@@ -78,6 +78,36 @@ fn main() {
         write(root, "lane_assembly", name, ops);
     }
 
+    let largest = [0, 0, 1, 255, 0, 1, 0, 255, 0, 0, 1, 4, 5];
+    let next_to_largest = [0, 0, 1, 254, 0, 1, 0, 254, 0, 0, 1, 4, 5];
+    let (tear, reconnect, flood) = ([3, 0, 5], [6, 1, 5], [2, 0, 1, 255, 200]);
+    let horizon_ops: [(&str, Vec<u8>); 6] = [
+        (
+            "generation-started-at-the-largest-position",
+            [&largest[..], &reconnect].concat(),
+        ),
+        (
+            "first-event-after-a-tear-at-the-largest-position",
+            [&tear[..], &largest].concat(),
+        ),
+        (
+            "tear-at-the-largest-position",
+            [&largest[..], &tear].concat(),
+        ),
+        ("evicted-at-the-largest-position", flood.to_vec()),
+        (
+            "generation-started-next-to-the-largest-position",
+            [&next_to_largest[..], &reconnect, &tear, &reconnect].concat(),
+        ),
+        (
+            "anchored-in-the-middle",
+            [&[7, 0, 0, 0, 0, 128, 0, 0, 0, 0][..], &largest, &flood].concat(),
+        ),
+    ];
+    for (name, ops) in horizon_ops {
+        write(root, "lane_horizon", name, &ops);
+    }
+
     let one = &cells(1, 1, 1, 1)[0];
     write(
         root,
