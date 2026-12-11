@@ -16,7 +16,7 @@ A client reads the validator's account updates in one of three ways:
 
 ### Latency
 
-From publish to the client holding the update, p50 / p99. Every client gets every update.
+From publish to the client holding the update, p50 / p99. Every client gets every update. The shared ring column is a reader that spins on its own core. A gRPC figure is that of the first client to connect.
 
 Mainnet-shaped load: 9,300 updates a second, 6 KB on average.
 
@@ -40,16 +40,18 @@ Light load: 940 updates a second, 2.2 KB on average.
 |---|---|---|
 | shared ring | 2.6x faster | for the few readers on the validator's machine |
 | gRPC | level at 2 clients, 1.3x to 1.5x faster at 16, 1.9x at 1,000 | |
-| RDMA | 1.5x faster with one reader, 1.3x at 16, 1.6x at 1,000 | one thread serves every reader |
+| RDMA | 1.5x faster with one reader against the plugin's two clients, 1.3x at 16, 1.6x at 1,000 | one thread serves every reader |
 
-Publishing costs the validator 216 ns per update, against 826 ns for the plugin. hydrant serves clients outside the validator; the plugin serves them inside it.
+Publishing costs the validator 216 ns per update with one client. The plugin costs it 826 ns with one client and 528 ns with 16. hydrant serves clients outside the validator; the plugin serves them inside it.
 
 ### How it was measured
 
 - One machine, one run of 330 s per cell.
 - RDMA ran through one NIC's loopback, so every reader's bytes cross that NIC. gRPC on the same machine never touches a NIC. That is why gRPC is ahead of RDMA at 256 readers here.
 - The mainnet-shaped load stops at 16 clients. At 256 it is 14 GB/s, more than the machine moves.
-- The shared ring stops at 16 readers. Each reader holds a core on the validator's machine.
+- The shared ring column is a spinning reader, which holds a core. A sleeping reader holds none and reads 9 µs / 124 µs at 2 clients on the mainnet-shaped load, and 237 µs / 325 µs among 1,000 on the light load. The measurements carry both to 1,000 readers.
+- These runs predate serving gRPC clients in rotation. Then the first client to connect was always served first: at 1,000 clients it read 680 µs at the median and the last to connect 1,894 µs. The daemon now starts each update one client later. The figures have not been measured again.
+- The RDMA row at 2 clients is one remote reader, beside a shared-ring reader.
 - Every figure: [measurements](docs/benchmarks.md).
 
 ## Features
