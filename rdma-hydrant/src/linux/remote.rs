@@ -9,7 +9,7 @@ use {
         verbs::{Access, AckTimeout, Admits, Block, Domain, QueuePair, Region},
     },
     crate::{
-        ConnectError, Secret,
+        ConnectError, Secret, SeekError,
         landing::{CONTROL_BYTES, Key, LandingReader, Liveness, Payloads, Shape},
     },
     hydrant::journal::{Copied, Incomplete, Next, Parked, Schema, Source},
@@ -101,6 +101,17 @@ impl<M: Schema> Remote<M> {
         unsafe { Self::dialing(addr).trusting() }.connect()
     }
 
+    /// Moves to `slot` as `seek` does, and says why when it could not: `SeekError::Busy` is worth another try, since a seat frees when a reader that started from a slot leaves.
+    pub fn seek_to(&mut self, slot: u64) -> Result<(), SeekError> {
+        *self = Self::start(
+            self.addr,
+            Start::Slot(slot),
+            self.reader.payloads(),
+            self.secret.clone(),
+        )?;
+        Ok(())
+    }
+
     fn start(
         addr: impl ToSocketAddrs,
         start: Start,
@@ -172,13 +183,7 @@ impl<M: Schema> Source<M> for Remote<M> {
     }
 
     fn seek(&mut self, slot: u64) -> Result<(), Incomplete> {
-        *self = Self::start(
-            self.addr,
-            Start::Slot(slot),
-            self.reader.payloads(),
-            self.secret.clone(),
-        )?;
-        Ok(())
+        Ok(self.seek_to(slot)?)
     }
 }
 
@@ -261,13 +266,12 @@ impl From<Refusal> for Unstarted {
     }
 }
 
-impl From<Unstarted> for Incomplete {
+impl From<Unstarted> for SeekError {
     fn from(unstarted: Unstarted) -> Self {
         match unstarted {
-            Unstarted::Incomplete(incomplete) => incomplete,
-            Unstarted::Failed(_) => Self {
-                complete_from: None,
-            },
+            Unstarted::Incomplete(incomplete) => Self::Incomplete(incomplete),
+            Unstarted::Failed(ConnectError::Busy) => Self::Busy,
+            Unstarted::Failed(error) => Self::Failed(error),
         }
     }
 }

@@ -42,7 +42,7 @@ loop {
 }
 ```
 
-`Message` is a `#[repr(C)]` `hydrant::Event` that is also `Plain`. `seek`, from `hydrant::journal::Source`, moves a `Remote` to a slot as it moves a same-machine follower. It opens a new connection at the slot and switches to it only once that connection is up. When the journal no longer holds the slot, or the new connection fails, `seek` returns `Incomplete` and the `Remote` reads on where it was, with no event skipped. `solana_hydrant::Receiver::over(Remote::connect(addr)?)` reads accounts the same way, and its `seek` works as on the same machine.
+`Message` is a `#[repr(C)]` `hydrant::Event` that is also `Plain`. `seek`, from `hydrant::journal::Source`, moves a `Remote` to a slot as it moves a same-machine follower. It opens a new connection at the slot and switches to it only once that connection is up. When the journal no longer holds the slot, or the new connection fails, `seek` returns `Incomplete` and the `Remote` reads on where it was, with no event skipped. `Remote::seek_to` does the same and says why it failed: `SeekError::Incomplete` when the slot is no longer held, `SeekError::Busy` when the exporter has no seat free for one more reader that starts from a slot, and `SeekError::Failed` for anything else. A busy exporter is worth another try, because a seat frees when such a reader leaves. `solana_hydrant::Receiver::over(Remote::connect(addr)?)` reads accounts the same way, and its `seek` works as on the same machine.
 
 The reader `connect` returns copies each payload out of its ring. `unsafe { Remote::connect_trusting(addr) }` lends the payload straight from the ring instead, with no copy. It is `unsafe` because the payload stays intact only while the exporter keeps its promise never to write over bytes the reader has not consumed.
 
@@ -85,9 +85,9 @@ A matching tail seal means the exporter sent the whole frame. If the checksum do
 
 The reader keeps its consumed count at the start of the ring's memory. The exporter reads it with an RDMA read only when its own count says the ring may be full, so a reader that keeps up costs it nothing. A reader that falls a whole ring behind is lapped: it is skipped while it catches up, then told it was lapped and the journal position of the first event it receives next, and from there it follows the stream again. A reader that wants every event can `seek` back to where it was. The exporter never waits for a slow reader. It waits only for the NIC to finish a write it already posted before it reuses the staging that write reads. A reader that stops acknowledging is dropped after one acknowledgement timeout, and the others carry on.
 
-All queue pairs share one completion queue that grows in blocks as readers arrive, and the consumed counts land in one array that also grows in blocks. Nothing else is kept per reader, and readers that start at the head are not capped. At most 32 readers that started from a slot are served at once, and one more is refused. At most 256 handshakes run at once, and a caller past that waits.
+All queue pairs share one completion queue that grows in blocks as readers arrive, and the consumed counts land in one array that also grows in blocks. Nothing else is kept per reader, and readers that start at the head are not capped. At most 32 readers that started from a slot are served at once, and one more is refused as busy; `Exporter::binding(dir).slot_readers(n)` sets another number. Each of them pins one staging buffer the size of its ring, which is the smallest power of two that holds two of the journal's largest events and at least 1 MiB: 32 seats pin 32 MiB for events up to 256 KiB and 512 MiB for events up to 4 MiB. A reader that already started from a slot takes a second seat while it seeks again, until its old connection is closed. At most 256 handshakes run at once, and a caller past that waits; `handshakes(n)` sets another number.
 
-The TCP connection stays open for liveness: the reader treats its close as the exporter's end, and the exporter drops a reader whose connection closed. A stopped exporter sends every reader the end before it returns.
+The TCP connection stays open for liveness: the reader treats its close as the exporter's end, and the exporter drops a reader whose connection closed. A stopped exporter sends every reader the end before it returns. It gives a reader that does not take the end about a second, then waits for the device to destroy every queue pair before it frees the memory they used. If the device has destroyed none for two seconds, it returns an error and leaves that memory mapped.
 
 [`benches/latency`](benches/latency) measures the time from a publish to the end of the payload copy, same box and over RDMA. The daemon stamps an event before it writes it into the journal, and takes payloads in rotation from 512 MiB of memory (`--source-mib`) so the write copies bytes that are not cached. `follow-many` attaches many readers to one exporter on a few threads. Its readers copy every payload out, or read metadata only with `--metadata-only`, and its output line says which.
 
@@ -137,6 +137,10 @@ With a secret, each side sends a fresh random nonce, and each proves it holds th
 The event data on the wire is never encrypted. RoCE carries it in clear and anyone who can watch the data path can read it, so keep the data path on a trusted network.
 
 Neither reader trusts anything it reads from its ring before both seals and the checksum of a frame match. The default reader then copies the payload out. `connect_trusting` lends the bytes in the ring instead, after the same check, so it also trusts the exporter, and the network between them, never to write over a frame the reader has not released. If that happens the lent bytes change under the caller, which is undefined behaviour in Rust, and that is why it is `unsafe`.
+
+## Tests
+
+`cargo test -p rdma-hydrant -- --include-ignored --test-threads=1` also runs the tests that need an RDMA device. They reach it through loopback, which picks the first active RoCE v2 port with an IPv4 address, in the order of the device names. Set `RDMA_HYDRANT_TEST_ADDR` to an address of this machine to run them on the device that carries it, for example a soft-RoCE one.
 
 ## License
 

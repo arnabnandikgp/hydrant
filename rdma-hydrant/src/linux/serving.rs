@@ -23,6 +23,14 @@ const SPIN_BEFORE_PARK: Duration = Duration::from_micros(12);
 const REST: Duration = Duration::from_millis(20);
 const STOP_GRACE: Duration = Duration::from_secs(1);
 const PARTING_NAP: Duration = Duration::from_micros(100);
+const PARTING_STALL: Duration = Duration::from_secs(2);
+
+/// Whether every reader was released before the exporter returned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Parted {
+    Whole,
+    Stuck,
+}
 
 type Forwarding<M> = Fanout<M, Follower<M>, Push>;
 
@@ -97,10 +105,10 @@ impl<M: Plain> Serving<M> {
         }
     }
 
-    pub(super) fn run(mut self, pace: Pace) -> io::Result<()> {
+    pub(super) fn run(mut self, pace: Pace) -> (io::Result<()>, Parted) {
         let served = self.serve(pace);
-        self.part();
-        served
+        let parted = self.part();
+        (served, parted)
     }
 
     fn serve(&mut self, pace: Pace) -> io::Result<()> {
@@ -373,21 +381,62 @@ impl<M: Plain> Serving<M> {
         shared.chain(own).all(|turned| turned == Turned::Ended)
     }
 
-    fn part(&mut self) {
+    fn part(&mut self) -> Parted {
+        self.waiting.clear();
         for fanout in self.fanouts() {
             fanout.part();
         }
-        while self.fanouts().any(|fanout| fanout.has_fences()) {
-            for fanout in self.fanouts() {
-                let _ = fanout.reap();
+        let parted = outlast(PARTING_STALL, || {
+            let fenced = self.fenced();
+            if fenced > 0 {
+                thread::sleep(PARTING_NAP);
             }
-            thread::sleep(PARTING_NAP);
+            fenced
+        });
+        if parted == Parted::Stuck {
+            self.abandon();
         }
+        parted
+    }
+
+    fn fenced(&mut self) -> usize {
+        let reaped = self.fanouts().map(|fanout| {
+            let _ = fanout.reap();
+            fanout.fences()
+        });
+        reaped.sum()
+    }
+
+    fn abandon(&mut self) {
+        eprintln!(
+            "error: the device did not destroy a reader's queue pair; the exporter returns and leaves its staging mapped"
+        );
+        if let Some(shared) = self.shared.take_if(|shared| shared.fanout.has_fences()) {
+            mem::forget(shared);
+        }
+        let (fenced, released): (Vec<_>, Vec<_>) = mem::take(&mut self.own)
+            .into_iter()
+            .partition(|own| own.fanout.has_fences());
+        self.own = released;
+        mem::forget(fenced);
     }
 
     fn fanouts(&mut self) -> impl Iterator<Item = &mut Forwarding<M>> {
         let shared = self.shared.iter_mut().map(|shared| &mut shared.fanout);
         shared.chain(self.own.iter_mut().map(|own| &mut own.fanout))
+    }
+}
+
+/// Waits until `fenced` counts none, or gives up once the count has not fallen for `stall`.
+fn outlast(stall: Duration, mut fenced: impl FnMut() -> usize) -> Parted {
+    let (mut least, mut since) = (usize::MAX, Instant::now());
+    loop {
+        match fenced() {
+            0 => return Parted::Whole,
+            left if left < least => (least, since) = (left, Instant::now()),
+            _ if since.elapsed() >= stall => return Parted::Stuck,
+            _ => {}
+        }
     }
 }
 
@@ -433,5 +482,39 @@ impl Pacer {
             }
             false => Rest::Spin,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const STALL: Duration = Duration::from_millis(20);
+    const SLOW: Duration = Duration::from_millis(5);
+    const READERS: usize = 12;
+
+    #[test]
+    fn parting_waits_for_readers_released_one_by_one_however_long_they_take_together() {
+        let mut left = READERS;
+        let started = Instant::now();
+
+        let parted = outlast(STALL, || {
+            thread::sleep(SLOW);
+            left -= 1;
+            left
+        });
+
+        assert_eq!(parted, Parted::Whole);
+        assert!(started.elapsed() > STALL);
+    }
+
+    #[test]
+    fn parting_gives_up_once_no_reader_was_released_for_the_stall() {
+        let started = Instant::now();
+
+        let parted = outlast(STALL, || READERS);
+
+        assert_eq!(parted, Parted::Stuck);
+        assert!(started.elapsed() >= STALL);
     }
 }

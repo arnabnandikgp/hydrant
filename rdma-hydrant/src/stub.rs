@@ -1,5 +1,5 @@
 use {
-    super::{ConnectError, Counters, Pace, Secret, Stop},
+    super::{ConnectError, Counters, Pace, Secret, SeekError, Stop},
     hydrant::journal::{Copied, Incomplete, Next, Parked, Plain, Schema, Source},
     std::{
         io,
@@ -20,6 +20,14 @@ pub struct Binding<M: Plain>(PhantomData<fn() -> M>);
 
 impl<M: Plain> Binding<M> {
     pub fn secret(self, _secret: &Secret) -> Self {
+        self
+    }
+
+    pub fn slot_readers(self, _most: usize) -> Self {
+        self
+    }
+
+    pub fn handshakes(self, _most: usize) -> Self {
         self
     }
 
@@ -101,6 +109,10 @@ impl<M: Schema> Remote<M> {
     pub unsafe fn connect_trusting(addr: impl ToSocketAddrs) -> Result<Self, ConnectError> {
         // SAFETY: the caller upholds `trusting`'s contract, which is this function's
         unsafe { Self::dialing(addr).trusting() }.connect()
+    }
+
+    pub fn seek_to(&mut self, _slot: u64) -> Result<(), SeekError> {
+        match self.0 {}
     }
 }
 

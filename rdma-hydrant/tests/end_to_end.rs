@@ -5,11 +5,13 @@ use {
         Copied, Ended, Follower, Incomplete, JournalConfig, Next, Opened, Plain, Schema, Source,
         SweepStats, open,
     },
-    rdma_hydrant::{ConnectError, Counters, Exporter, Pace, Remote, Secret, Snapshot, Stop},
+    rdma_hydrant::{
+        ConnectError, Counters, Exporter, Pace, Remote, Secret, SeekError, Snapshot, Stop,
+    },
     std::{
         env, fs, io,
         io::{BufRead, BufReader, Read, Write},
-        net::{Ipv4Addr, SocketAddr},
+        net::{IpAddr, Ipv4Addr, SocketAddr},
         path::{Path, PathBuf},
         process::{self, Child, ChildStdout, Command, Stdio},
         slice,
@@ -24,7 +26,7 @@ const PACE: &str = "RDMA_HYDRANT_PACE";
 const DAEMON_TEST: &str = "daemon";
 const EXPORTER_TEST: &str = "exporter";
 const LISTENING: &str = "exporter listening on ";
-const LOOPBACK: &str = "127.0.0.1:0";
+const TEST_ADDR: &str = "RDMA_HYDRANT_TEST_ADDR";
 const WILDCARD: &str = "0.0.0.0:0";
 const SCHEMA: u64 = 0x5EED;
 const BUDGET: usize = 16 << 20;
@@ -81,6 +83,17 @@ const STOPPED: &str = "stopped";
 const STEADY: &str = "steady";
 const GUARDED: &str = "guarded";
 const REPLACED: &str = "replaced";
+const SEATED: &str = "seated";
+const BOUNDED: &str = "bounded";
+const HUGE: &str = "huge";
+const SEATS: usize = 2;
+const READING: usize = 12;
+const NO_LONGER_READING: usize = 4;
+const STOP_BOUND: Duration = Duration::from_secs(2);
+const HUGE_BUDGET: usize = 256 << 20;
+const HUGE_LARGEST_UPDATE: usize = 16 << 20;
+const HUGE_EVENTS: u64 = 4;
+const HUGE_BYTES: usize = 12 << 20;
 const SECRET_BYTE: u8 = 0x5a;
 const WRONG_BYTE: u8 = 0xa5;
 
@@ -475,6 +488,101 @@ fn a_reader_arriving_after_the_journal_ended_is_served_the_journal_that_replaced
 }
 
 #[test]
+#[ignore = "needs an RDMA device"]
+fn a_slot_reader_past_the_seats_is_told_busy_reads_on_and_gets_in_once_a_seat_is_free() {
+    let dir = scratch(SEATED);
+    let mut daemon = Spawned::daemon(&dir, FLEET);
+    let _same_box = Follower::<Id>::attach_when_serving(&dir, SCHEMA).unwrap();
+    let exporter = Exporter::<Id>::binding(&dir)
+        .slot_readers(SEATS)
+        .bind(WILDCARD)
+        .unwrap();
+    let mut exporter = Serving::over(exporter, Pace::Parking);
+    let remotes = exporter.connect(SEATS + 1);
+
+    daemon.go();
+    let mut seated = follow_on_threads(tracked(remotes), FLEET_EVENTS - 1, fleet_payload);
+    let mut past = seated.pop().unwrap().remote;
+    for reader in &mut seated {
+        reader.remote.seek_to(SLOT).unwrap();
+    }
+    let refused = past.seek_to(SLOT);
+    let through_the_trait = past.seek(SLOT);
+    let reads_on = matches!(past.next(), Next::Idle);
+    drop(seated.pop());
+    let started = Instant::now();
+    let mut retried = past.seek_to(SLOT);
+    while matches!(retried, Err(SeekError::Busy)) && started.elapsed() < PATIENCE {
+        thread::sleep(SETTLE);
+        retried = past.seek_to(SLOT);
+    }
+    let mut past = Tracked::new(past);
+    round_robin(slice::from_mut(&mut past), FLEET_EVENTS - 1, fleet_payload);
+
+    assert!(matches!(refused, Err(SeekError::Busy)), "{refused:?}");
+    assert_eq!(
+        through_the_trait,
+        Err(Incomplete {
+            complete_from: None
+        })
+    );
+    assert!(reads_on);
+    assert!(retried.is_ok(), "{retried:?}");
+    assert!(past.intact && past.ids.contains(&SLOT));
+    assert_eq!(past.ids.last(), Some(&(FLEET_EVENTS - 1)));
+    exporter.stop().unwrap();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[ignore = "needs an RDMA device"]
+fn a_stop_with_sixteen_readers_four_of_them_no_longer_reading_returns_within_two_seconds() {
+    let dir = scratch(BOUNDED);
+    let mut daemon = Spawned::daemon(&dir, STEADY);
+    let _same_box = Follower::<Id>::attach_when_serving(&dir, SCHEMA).unwrap();
+    let mut exporter = Serving::start(&dir, Pace::Parking);
+    let mut reading = exporter.connect(READING + NO_LONGER_READING);
+    let no_longer_reading = reading.split_off(READING);
+
+    daemon.go();
+    let mut reading = follow_on_threads(tracked(reading), STEADY_EVENTS - 1, steady_payload);
+    exporter.snapshot_when(|snapshot| snapshot.events == STEADY_EVENTS);
+    let stopped = Instant::now();
+    exporter.stop().unwrap();
+    let returned_after = stopped.elapsed();
+    eprintln!("stopped sixteen readers in {returned_after:?}");
+
+    assert!(returned_after < STOP_BOUND, "{returned_after:?}");
+    for reader in &mut reading {
+        assert_eq!(finish(&mut reader.remote), Finished::Ended(Ended::Shutdown));
+    }
+    drop(no_longer_reading);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[ignore = "needs an RDMA device"]
+fn events_larger_than_a_software_device_carries_in_one_write_arrive_whole() {
+    let dir = scratch(HUGE);
+    let mut daemon = Spawned::daemon(&dir, HUGE);
+    let _same_box = Follower::<Id>::attach_when_serving(&dir, SCHEMA).unwrap();
+    let mut exporter = Serving::start(&dir, Pace::Spinning);
+    let remotes = exporter.connect(2);
+
+    daemon.go();
+    let followed = follow_on_threads(tracked(remotes), HUGE_EVENTS - 1, huge_payload);
+    let snapshot = exporter.snapshot();
+
+    for reader in &followed {
+        assert_eq!(reader.ids, (0..HUGE_EVENTS).collect::<Vec<_>>());
+        assert!(reader.intact);
+    }
+    assert_eq!(snapshot.dropped, 0);
+    exporter.stop().unwrap();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 #[ignore = "spawned as the daemon of the end-to-end tests"]
 fn daemon() {
     let (Ok(dir), Ok(plan)) = (env::var(DIR), env::var(PLAN)) else {
@@ -482,6 +590,7 @@ fn daemon() {
     };
     let (budget, largest_update) = match plan.as_str() {
         MIXED => (BUDGET, LARGEST_UPDATE),
+        HUGE => (HUGE_BUDGET, HUGE_LARGEST_UPDATE),
         _ => (STALL_BUDGET, STALL_LARGEST_UPDATE),
     };
     let config = JournalConfig {
@@ -496,6 +605,7 @@ fn daemon() {
         FLEET => (FLEET_EVENTS, fleet_payload),
         LAG => (LAG_EVENTS, lag_payload),
         STEADY => (STEADY_EVENTS, steady_payload),
+        HUGE => (HUGE_EVENTS, huge_payload),
         _ => (EVENTS, mixed_payload),
     };
     for first in (0..events).step_by(BURST as usize) {
@@ -515,7 +625,7 @@ fn exporter() {
         return;
     };
     let pace: Pace = pace.parse().unwrap();
-    let exporter = Exporter::<Id>::bind(Path::new(&dir), LOOPBACK).unwrap();
+    let exporter = Exporter::<Id>::bind(Path::new(&dir), (test_address(), 0)).unwrap();
     println!("{LISTENING}{}", exporter.local_addr().unwrap());
     std::io::stdout().flush().unwrap();
     exporter.serve(pace).unwrap();
@@ -543,7 +653,7 @@ impl Serving {
 
     fn over(exporter: Exporter<Id>, pace: Pace) -> Self {
         let port = exporter.local_addr().unwrap().port();
-        let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+        let addr = SocketAddr::from((test_address(), port));
         let (stop, counters) = (exporter.stopper(), exporter.counters());
         let serving = thread::spawn(move || exporter.serve(pace));
         Self {
@@ -666,6 +776,14 @@ impl Drop for Spawned {
     }
 }
 
+/// The address the tests reach their RDMA device through: `RDMA_HYDRANT_TEST_ADDR` when set, which picks the device that carries it, and otherwise loopback, which picks the first active RoCE v2 port with an IPv4 address.
+fn test_address() -> IpAddr {
+    match env::var(TEST_ADDR) {
+        Ok(address) => address.parse().expect("an IP address to test through"),
+        Err(_) => Ipv4Addr::LOCALHOST.into(),
+    }
+}
+
 fn scratch(name: &str) -> PathBuf {
     let dir = env::temp_dir().join(format!("rdma-hydrant-{name}-{}", process::id()));
     let _ = fs::remove_dir_all(&dir);
@@ -691,6 +809,10 @@ fn fleet_payload(id: u64) -> Vec<u8> {
 
 fn steady_payload(id: u64) -> Vec<u8> {
     pattern(id, STEADY_BYTES)
+}
+
+fn huge_payload(id: u64) -> Vec<u8> {
+    pattern(id, HUGE_BYTES)
 }
 
 fn lag_payload(id: u64) -> Vec<u8> {
