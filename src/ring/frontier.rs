@@ -36,6 +36,7 @@ impl Frontier {
         }
     }
 
+    #[inline]
     pub(super) fn receive(&mut self, lane: usize, stamp: Option<u64>) -> Reading {
         self.step += 1;
         let mark = self.mark(lane);
@@ -47,14 +48,17 @@ impl Frontier {
         }
     }
 
+    #[inline]
     pub(super) fn empty(&mut self) {
         self.all_drained_at = self.step;
     }
 
+    #[inline]
     pub(super) fn drained(&mut self, lane: usize) {
         self.mark(lane).drained_at = self.step;
     }
 
+    #[inline]
     fn blocks(&self, reading: Reading, lane: usize) -> bool {
         let mark = self.marks.get(lane).copied().unwrap_or_default();
         lane != reading.lane
@@ -63,15 +67,24 @@ impl Frontier {
             && !mark.last_stamp.is_some_and(|stamp| stamp > reading.stamp)
     }
 
+    #[inline]
     pub(super) fn blocker(&self, reading: Reading, from: usize) -> Option<usize> {
         (from..self.marks.len()).find(|lane| self.blocks(reading, *lane))
     }
 
+    #[inline]
     fn mark(&mut self, lane: usize) -> &mut Mark {
         if self.marks.len() <= lane {
-            self.marks.resize(lane + 1, Mark::default());
+            self.grow(lane);
         }
         &mut self.marks[lane]
+    }
+
+    // a lane past the count the frontier was made for is met once, and its growth is kept out of the loop that marks every lane of every update
+    #[cold]
+    #[inline(never)]
+    fn grow(&mut self, lane: usize) {
+        self.marks.resize(lane + 1, Mark::default());
     }
 }
 

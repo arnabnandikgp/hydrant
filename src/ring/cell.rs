@@ -51,11 +51,12 @@ pub struct Cell<'m, E: Assembled> {
 unsafe impl<'de, E: Assembled> SchemaRead<'de, DefaultConfig> for Cell<'de, E> {
     type Dst = Self;
 
-    fn read(mut reader: impl Reader<'de>, dst: &mut MaybeUninit<Self>) -> ReadResult<()> {
-        let (header, tail, len) = Self::head(reader.by_ref())?;
-        let data = reader.take_borrowed(len)?;
-        dst.write(Self { header, tail, data });
-        Ok(())
+    fn read(reader: impl Reader<'de>, dst: &mut MaybeUninit<Self>) -> ReadResult<()> {
+        Self::head(reader, |mut reader, header, tail, len| {
+            let data = reader.take_borrowed(len)?;
+            dst.write(Self { header, tail, data });
+            Ok(())
+        })
     }
 }
 
@@ -121,7 +122,10 @@ impl<'m, E: Assembled> Cell<'m, E> {
         unsafe { copy.fetch(shared, 0..head) };
         // SAFETY: the head was just fetched
         let mut reader = unsafe { copy.fetched(0..head) };
-        let parsed = Self::head(&mut reader).ok();
+        let parsed = Self::head(&mut reader, |_, header, tail, data| {
+            Ok((header, tail, data))
+        })
+        .ok();
         let data_at = head - reader.len();
         let placed = parsed.and_then(|(header, tail, data)| {
             let data_end = data_at.checked_add(data).filter(|end| *end <= len)?;
@@ -140,8 +144,13 @@ impl<'m, E: Assembled> Cell<'m, E> {
         Ok(Self { header, tail, data })
     }
 
+    /// Reads what precedes the data and hands it to `then` with the reader, left at the data, and the length of the data.
+    /// The parts go on as arguments, so a caller that builds the cell where it is wanted moves the header there once.
     #[inline(always)]
-    fn head<'de>(mut reader: impl Reader<'de>) -> ReadResult<(E::Header, CellTail, usize)> {
+    fn head<'de, R: Reader<'de>, T>(
+        mut reader: R,
+        then: impl FnOnce(R, E::Header, CellTail, usize) -> ReadResult<T>,
+    ) -> ReadResult<T> {
         let wire = <E::Wire as SchemaRead<'de, DefaultConfig>>::get(reader.by_ref())?;
         let tail = <CellTail as SchemaRead<'de, DefaultConfig>>::get(reader.by_ref())?.check()?;
         let header = E::unwire(wire, tail.stamp);
@@ -149,7 +158,7 @@ impl<'m, E: Assembled> Cell<'m, E> {
         if len > E::CHUNK_CAPACITY {
             return Err(read_size_limit(len).into());
         }
-        Ok((header, tail, len))
+        then(reader, header, tail, len)
     }
 
     pub fn header(&self) -> &E::Header {

@@ -9,6 +9,11 @@ use {
     std::sync::atomic::Ordering::Release,
 };
 
+/// How far below a reservation the lines it asks the processor for end: the arena fills downwards, so they are the lines of the drafts to come, asked for a draft or more before one is written to them.
+const WARMED_AHEAD: usize = 512;
+/// The most of the arena one reservation asks for. Below it a reservation asks for as much as it took, so a run of equal drafts asks for every line once.
+const WARMED_SPAN: usize = 1024;
+
 impl<M: Meta> Writer<M> {
     pub(super) fn has_room(&self, arena: usize) -> bool {
         let geometry = &self.geometry;
@@ -34,6 +39,9 @@ impl<M: Meta> Writer<M> {
         open.back -= bound;
         open.reserved += 1;
         let (slot, start) = (open.slot(), open.back);
+        let ahead = start.saturating_sub(WARMED_AHEAD);
+        self.journal.layout.pool[slot]
+            .expect_writes(ahead.saturating_sub(bound.min(WARMED_SPAN))..ahead);
         let tracked = &mut self.drafts[slot];
         tracked.open += 1;
         Home::Arena {
