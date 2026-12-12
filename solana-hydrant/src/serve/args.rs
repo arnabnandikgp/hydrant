@@ -98,10 +98,10 @@ struct GrpcOptions {
     /// most bytes of one cuckoo filter
     #[arg(long, value_name = "n")]
     max_cuckoo_bytes: Option<usize>,
-    /// most account keys in one request
+    /// most account keys in one filter
     #[arg(long, value_name = "n")]
     max_account_keys: Option<usize>,
-    /// most owner keys in one request
+    /// most owner keys in one filter
     #[arg(long, value_name = "n")]
     max_owner_keys: Option<usize>,
     /// whether a request may match every account
@@ -128,10 +128,10 @@ struct GrpcOptions {
     /// require this x-token from gRPC clients
     #[arg(long, value_name = "token")]
     x_token: Option<AsciiMetadataValue>,
-    /// TLS certificate chain, with --tls-key (tls builds)
+    /// TLS certificate chain, with --tls-key
     #[arg(long, value_name = "file", requires = "tls_key")]
     tls_cert: Option<PathBuf>,
-    /// TLS private key, with --tls-cert (tls builds)
+    /// TLS private key, with --tls-cert
     #[arg(long, value_name = "file", requires = "tls_cert")]
     tls_key: Option<PathBuf>,
 }
