@@ -67,6 +67,8 @@
 //! - [`INVARIANTS.md`](https://github.com/loocapro/hydrant/blob/main/INVARIANTS.md) lists every operation that could panic outside tests and what keeps it from panicking. The `# Panics` sections of this documentation name the panics that are deliberate.
 //! - `UPSTREAM.md` lists the patched crates the workspace builds against.
 
+#![warn(missing_docs)]
+
 #[cfg(feature = "tokio")]
 pub mod acceptor;
 mod event;
