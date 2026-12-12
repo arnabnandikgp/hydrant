@@ -399,7 +399,8 @@ impl<M: Send + Sync + 'static> Scrapes<M> {
         stats: Stats<M>,
         shutdown: ShutdownSignal,
     ) -> io::Result<Self> {
-        let listener = TcpListener::bind(address)?;
+        let listener = TcpListener::bind(address)
+            .map_err(|error| hydrant::acceptor::naming(&address, error))?;
         println!("metrics: listening on {}", listener.local_addr()?);
         listener.set_nonblocking(true)?;
         Ok(Self {

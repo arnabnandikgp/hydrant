@@ -74,7 +74,10 @@ impl<M: Plain> Binding<M> {
     }
 
     pub fn bind(self, addr: impl ToSocketAddrs) -> io::Result<Exporter<M>> {
-        let listener = TcpListener::bind(addr)?;
+        let addrs: Vec<SocketAddr> = addr.to_socket_addrs()?.collect();
+        let listener = TcpListener::bind(&addrs[..]).map_err(|error| {
+            io::Error::new(error.kind(), format!("cannot listen on {addrs:?}: {error}"))
+        })?;
         listener.set_nonblocking(true)?;
         Ok(Exporter {
             listener,
