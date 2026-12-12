@@ -21,9 +21,10 @@ pub(super) const BELL_LINK: &str = "bell";
 pub(super) const BELL_TEMPORARY_LINK: &str = "bell.tmp";
 pub(super) const BELL_BYTES: usize = 4096;
 pub(super) const BELL_MAGIC: u64 = u64::from_le_bytes(*b"HYDRBELL");
-pub(super) const BELL_VERSION: u32 = 1;
+pub(super) const BELL_VERSION: u32 = 2;
 pub(super) const MAGIC_AT: usize = 64;
 pub(super) const VERSION_AT: usize = 72;
+pub(super) const GENERATION_AT: usize = 80;
 const TAG_BIT: u32 = 0x8000_0000;
 
 pub(crate) const fn tag(head: u64) -> u32 {
@@ -42,11 +43,13 @@ pub(crate) struct Bell {
 }
 
 impl Bell {
-    pub(super) fn new(backing: Backing) -> io::Result<Self> {
+    /// A bell for the journal of `generation`, which it carries so that a follower pairs it with no other journal.
+    pub(super) fn new(backing: Backing, generation: u64) -> io::Result<Self> {
         let region = Region::new(backing, BELL_BYTES, Followers::Write)?;
-        // SAFETY: the region is page aligned, zero filled and a page long, and nothing else refers to it yet
+        // SAFETY: the region is page aligned, zero filled and a page long, so the three words lie in it at offsets aligned for them, and nothing else refers to it yet
         unsafe {
             (*region.at(MAGIC_AT).as_ptr().cast::<AtomicU64>()).store(BELL_MAGIC, Relaxed);
+            (*region.at(GENERATION_AT).as_ptr().cast::<AtomicU64>()).store(generation, Relaxed);
             (*region.at(VERSION_AT).as_ptr().cast::<AtomicU32>()).store(BELL_VERSION, Release);
         }
         Ok(Self {
@@ -170,6 +173,7 @@ mod tests {
     };
 
     const HEAD: u64 = 40;
+    const GENERATION: u64 = 0x6e65_6761_7469_6f6e;
 
     struct Recording {
         sleepers: u32,
@@ -235,17 +239,22 @@ mod tests {
     }
 
     #[test]
-    fn a_new_bell_carries_the_magic_and_the_version_a_follower_checks_before_it_parks() {
-        let bell = Bell::new(Backing::Private).unwrap();
-        // SAFETY: both words lie in the first page of the region, aligned, and live as long as `bell`
-        let (magic, version) = unsafe {
+    fn a_new_bell_carries_the_magic_the_version_and_the_generation_a_follower_checks_before_it_parks()
+     {
+        let bell = Bell::new(Backing::Private, GENERATION).unwrap();
+        // SAFETY: the three words lie in the first page of the region, aligned, and live as long as `bell`
+        let (magic, version, generation) = unsafe {
             (
                 (*bell.region.at(MAGIC_AT).as_ptr().cast::<AtomicU64>()).load(Acquire),
                 (*bell.region.at(VERSION_AT).as_ptr().cast::<AtomicU32>()).load(Acquire),
+                (*bell.region.at(GENERATION_AT).as_ptr().cast::<AtomicU64>()).load(Acquire),
             )
         };
 
-        assert_eq!((magic, version), (BELL_MAGIC, BELL_VERSION));
+        assert_eq!(
+            (magic, version, generation),
+            (BELL_MAGIC, BELL_VERSION, GENERATION)
+        );
     }
 
     #[test]

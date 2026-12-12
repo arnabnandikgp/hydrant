@@ -640,6 +640,7 @@ impl<M: Plain> Admission<M> {
                     shape: admitted.shape,
                     key: self.key,
                     token: admitted.seated.as_ref().map(|seated| seated.token),
+                    generation: admitted.follower.generation(),
                 };
                 let frame = offer.frame(pact.as_mut());
                 (
@@ -657,6 +658,12 @@ impl<M: Plain> Admission<M> {
             Start::Slot(_) => Some(self.seated(hello.replacing.as_ref(), stream)?),
         };
         let mut follower = Follower::<M>::attach(&self.share, hello.schema)?;
+        if hello
+            .continuing
+            .is_some_and(|admitted| admitted != follower.generation())
+        {
+            return Err(Refusal::Reshared);
+        }
         if let Start::Slot(slot) = hello.start {
             follower.seek(slot).map_err(Refusal::Incomplete)?;
         }
@@ -832,7 +839,7 @@ mod tests {
         },
         crate::SeekError,
         hydrant::journal::{Incomplete, JournalConfig, Opened, SweepStats, Writer, open},
-        std::{fs, net::Ipv6Addr, process, sync::mpsc},
+        std::{fs, net::Ipv6Addr, path::Path, process, sync::mpsc},
     };
 
     const SECRET_BYTE: u8 = 0x5a;
@@ -869,6 +876,7 @@ mod tests {
                 },
                 start: Start::Head,
                 replacing: None,
+                continuing: None,
                 nonce: Some(nonce),
             }
             .frame();
@@ -1038,13 +1046,7 @@ mod tests {
         fn over(name: &str) -> Self {
             let dir = std::env::temp_dir().join(format!("rdma-hydrant-{name}-{}", process::id()));
             let _ = fs::remove_dir_all(&dir);
-            let config = JournalConfig::sized_for(LARGEST_UPDATE, 1);
-            let Opened { mut writer, .. } =
-                open::<u64>(config.shared_at(&dir, SCHEMA).unwrap()).unwrap();
-            for slot in 1..=HELD_SLOT {
-                writer.put(&slot.to_le_bytes(), slot, slot);
-                writer.end_sweep(SweepStats::default());
-            }
+            let writer = Self::journal(&dir);
             let listener = TcpListener::bind((test_address(), 0)).unwrap();
             let caller = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
             let (stream, _) = listener.accept().unwrap();
@@ -1062,7 +1064,33 @@ mod tests {
             }
         }
 
+        /// A journal shared at `dir` that holds every slot up to the held one.
+        fn journal(dir: &Path) -> Writer<u64> {
+            let config = JournalConfig::sized_for(LARGEST_UPDATE, 1);
+            let Opened { mut writer, .. } =
+                open::<u64>(config.shared_at(dir, SCHEMA).unwrap()).unwrap();
+            for slot in 1..=HELD_SLOT {
+                writer.put(&slot.to_le_bytes(), slot, slot);
+                writer.end_sweep(SweepStats::default());
+            }
+            writer
+        }
+
+        /// Shares another journal of the same shape and the same slots in the directory, and returns the writer of the one it replaces.
+        fn share_again(&mut self) -> Writer<u64> {
+            mem::replace(&mut self._writer, Self::journal(&self.dir))
+        }
+
         fn admit(&mut self, slot: u64, replacing: Option<Token>) -> Result<Admitted<u64>, Refusal> {
+            self.admit_continuing(slot, replacing, None)
+        }
+
+        fn admit_continuing(
+            &mut self,
+            slot: u64,
+            replacing: Option<Token>,
+            continuing: Option<u64>,
+        ) -> Result<Admitted<u64>, Refusal> {
             let hello = Hello {
                 schema: SCHEMA,
                 endpoint: Endpoint {
@@ -1073,6 +1101,7 @@ mod tests {
                 },
                 start: Start::Slot(slot),
                 replacing,
+                continuing,
                 nonce: None,
             };
             self.admission.admit(&hello, &self.stream)
@@ -1119,6 +1148,26 @@ mod tests {
         ));
         assert!(was_seated && again);
         assert_eq!(past, Some(Refusal::Busy));
+    }
+
+    #[test]
+    #[ignore = "needs an RDMA device"]
+    fn a_caller_that_names_a_journal_is_admitted_to_that_one_and_refused_once_another_is_shared() {
+        let mut seating = OneSeat::over("reshared-seat");
+        let named = |admitted: Result<Admitted<u64>, Refusal>| {
+            admitted.map(|admitted| admitted.follower.generation())
+        };
+        let first = named(seating.admit(HELD_SLOT, None)).unwrap();
+
+        let same = named(seating.admit_continuing(HELD_SLOT, None, Some(first)));
+        let _earlier = seating.share_again();
+        let reshared = named(seating.admit_continuing(HELD_SLOT, None, Some(first)));
+        let anew = named(seating.admit(HELD_SLOT, None));
+
+        assert_eq!(same, Ok(first));
+        assert_eq!(reshared, Err(Refusal::Reshared));
+        assert!(anew.is_ok_and(|anew| anew != first));
+        assert_eq!(seating.taken(), 0);
     }
 
     #[test]

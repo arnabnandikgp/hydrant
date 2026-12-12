@@ -52,6 +52,7 @@ struct Own<M: Plain> {
 struct Shared<M: Plain> {
     fanout: Forwarding<M>,
     shape: Shape,
+    generation: u64,
     turned: Turned,
 }
 
@@ -162,7 +163,7 @@ impl<M: Plain> Serving<M> {
         begin: Begin<M>,
     ) -> io::Result<()> {
         match begin {
-            Begin::Head(follower) if self.sharing(shape) => {
+            Begin::Head(follower) if self.sharing(follower.generation()) => {
                 self.share(ticket, lane, shape, follower)?;
             }
             Begin::Head(follower) => self.wait(Waiting {
@@ -186,9 +187,10 @@ impl<M: Plain> Serving<M> {
         Ok(())
     }
 
-    /// True while the journal the readers at the head share still runs and has the shape of the one a newcomer attached to. Another shape means the directory holds another journal by now.
-    fn sharing(&self, shape: Shape) -> bool {
-        let running = |shared: &Shared<M>| !shared.fanout.finished() && shared.shape == shape;
+    /// True while the journal the readers at the head share still runs and is the one a newcomer attached to, which its generation says. Another generation means the directory holds another journal by now, whatever its shape.
+    fn sharing(&self, generation: u64) -> bool {
+        let running =
+            |shared: &Shared<M>| !shared.fanout.finished() && shared.generation == generation;
         self.shared.as_ref().is_some_and(running)
     }
 
@@ -242,17 +244,21 @@ impl<M: Plain> Serving<M> {
 
     /// The fan-out the readers at the head share, which follows through `follower` when there is none yet; the follower is dropped when there is.
     fn shared(&mut self, follower: Follower<M>, shape: Shape) -> io::Result<&mut Forwarding<M>> {
+        let generation = follower.generation();
         if self.shared.is_none() {
             self.shared = Some(Shared {
                 fanout: self.fanout(follower, shape)?,
                 shape,
+                generation,
                 turned: Turned::Moved,
             });
         }
         match self.shared.as_mut() {
-            Some(shared) if shared.shape == shape => Ok(&mut shared.fanout),
+            Some(shared) if shared.generation == generation && shared.shape == shape => {
+                Ok(&mut shared.fanout)
+            }
             _ => Err(io::Error::other(
-                "the journal changed shape since it was shared",
+                "another journal was shared since this one was",
             )),
         }
     }

@@ -31,6 +31,7 @@ pub(super) const HEADS_AT_AT: usize = offset_of!(header::Header, heads_at);
 pub(super) const SEGMENTS_AT_AT: usize = offset_of!(header::Header, segments_at);
 pub(super) const LARGE_AT_AT: usize = offset_of!(header::Header, large_at);
 pub(super) const OCTAVES_AT: usize = offset_of!(header::Header, octaves);
+pub(super) const GENERATION_AT: usize = offset_of!(header::Header, generation);
 pub(super) const HEAD_AT: usize = offset_of!(header::Header, head);
 pub(super) const TAIL_AT: usize = offset_of!(header::Header, tail);
 pub(super) const COMPLETE_FROM_AT: usize = offset_of!(header::Header, complete_from);
@@ -54,6 +55,7 @@ pub(super) struct Geometry {
     pub(super) segments_at: u64,
     pub(super) large: Option<Range<u64>>,
     pub(super) large_slot: u64,
+    pub(super) generation: u64,
 }
 
 struct Header<'t, T> {
@@ -138,6 +140,7 @@ impl Geometry {
             segments_at,
             large: Self::large_area(header, segments_end, file_len),
             large_slot: Self::largest_slot(header),
+            generation: header.whole(GENERATION_AT),
         })
     }
 

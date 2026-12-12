@@ -77,6 +77,7 @@ The next reader:
 - It reports nothing before its first update on each lane, then exactly the attempts skipped.
 - Attempts rejected between the previous reader's last read and that first update cannot be known.
 - If the record names another queue, the validator restarted, and the reader joins the new queue at its oldest retained message.
+- The ring's slot records no owner, so a slot taken by a subscriber that is not hydrant looks like the one a killed reader joined, and the next reader takes it over. Run no other subscriber on the stream. This holds until the shaq fork records an owner in the slot.
 
 While no reader runs:
 

@@ -717,6 +717,39 @@ fn a_bell_that_its_link_no_longer_names_is_not_paired_with_the_journal() {
     let _ = fs::remove_dir_all(&served);
 }
 
+fn linking(journal: &Path, bell: &Path) -> PathBuf {
+    let dir = scratch();
+    fs::create_dir_all(&dir).unwrap();
+    symlink(journal, dir.join("journal")).unwrap();
+    symlink(bell, dir.join(BELL)).unwrap();
+    dir
+}
+
+#[test]
+fn a_journal_is_never_paired_with_the_bell_of_the_one_its_process_served_after_it() {
+    let served = scratch();
+    let _earlier = shared(&served);
+    let earlier = (
+        fs::read_link(served.join("journal")).unwrap(),
+        fs::read_link(served.join(BELL)).unwrap(),
+    );
+    let _later = shared(&served);
+    let later_bell = fs::read_link(served.join(BELL)).unwrap();
+    let still_paired = linking(&earlier.0, &earlier.1);
+    let crossed = linking(&earlier.0, &later_bell);
+
+    let (before, after) = (attach(&still_paired), attach(&served));
+    assert!(before.generation() != 0 && after.generation() != 0);
+    assert_ne!(before.generation(), after.generation());
+    assert!(matches!(
+        Follower::<Tick>::attach(&crossed, SCHEMA),
+        Err(AttachError::NotServing)
+    ));
+    for dir in [&still_paired, &crossed, &served] {
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
 #[test]
 fn a_wrong_schema_is_a_mismatch_and_a_missing_directory_is_not_serving() {
     let dir = scratch();

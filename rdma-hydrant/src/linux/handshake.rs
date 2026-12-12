@@ -15,7 +15,7 @@ use {
 pub(super) const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(5);
 
 const MAGIC: [u8; 8] = *b"HYDRRDMA";
-const VERSION: u32 = 11;
+const VERSION: u32 = 12;
 const HALF: usize = size_of::<u32>();
 const WORD: usize = size_of::<u64>();
 const GID: usize = size_of::<Ipv6Addr>();
@@ -28,6 +28,7 @@ const KEY: usize = WORD;
 const LANDING: usize = 2 * WORD + 2 * HALF;
 const PROOF: usize = HALF + NONCE;
 const TOKEN: usize = size_of::<Token>();
+const GENERATION: usize = WORD;
 const FROM_HEAD: u32 = 0;
 const FROM_SLOT: u32 = 1;
 const NO_SLOT: u64 = 0;
@@ -41,10 +42,13 @@ const CHALLENGED: u32 = 6;
 const BUSY: u32 = 7;
 const SETTLING: u32 = 8;
 const CONTESTED: u32 = 9;
+const RESHARED: u32 = 10;
 const PLAIN: u32 = 0;
 const PROVEN: u32 = 1;
 const NO_NONCE: Nonce = [0; NONCE];
 const NO_TOKEN: Token = [0; TOKEN];
+/// No journal has it: a generation is never zero.
+const NO_GENERATION: u64 = 0;
 const NO_PAD: u64 = 0;
 const NO_DETAIL: u64 = 0;
 const NO_FLOOR: u64 = 0;
@@ -80,6 +84,8 @@ pub(super) struct Hello {
     pub(super) start: Start,
     /// The token of the seat this caller already holds, when it is moving to another slot.
     pub(super) replacing: Option<Token>,
+    /// The generation of the journal this caller was admitted to, when it moves from a connection it has: it is admitted only to that journal.
+    pub(super) continuing: Option<u64>,
     pub(super) nonce: Option<Nonce>,
 }
 
@@ -94,6 +100,8 @@ pub(super) enum Refusal {
     Settling,
     /// Another connection is already replacing the reader whose token the caller showed; the same hello is refused for as long as that one lasts.
     Contested,
+    /// The exporter no longer follows the journal the caller named: another one was shared in its place, and a position in the one says nothing of the other.
+    Reshared,
     Failed,
 }
 
@@ -104,6 +112,8 @@ pub(super) enum Offer {
         key: Key,
         /// What the reader shows to move to another slot on the seat it was given, when it was given one.
         token: Option<Token>,
+        /// The generation of the journal the reader is admitted to, which it names when it moves.
+        generation: u64,
     },
     Refused(Refusal),
 }
@@ -117,7 +127,7 @@ pub(super) struct Landing {
 }
 
 impl Hello {
-    pub(super) const FRAME: usize = PREAMBLE + WORD + ENDPOINT + START + TOKEN + PROOF;
+    pub(super) const FRAME: usize = PREAMBLE + WORD + ENDPOINT + START + TOKEN + GENERATION + PROOF;
 
     pub(super) fn frame(&self) -> Vec<u8> {
         let mut frame = Frame::new();
@@ -130,6 +140,7 @@ impl Hello {
         frame.word(kind);
         frame.wide(slot);
         frame.token(&self.replacing);
+        frame.wide(self.continuing.unwrap_or(NO_GENERATION));
         let (proof, nonce) = match &self.nonce {
             None => (PLAIN, &NO_NONCE),
             Some(nonce) => (PROVEN, nonce),
@@ -146,13 +157,14 @@ impl Hello {
             endpoint: fields.endpoint()?,
             start: fields.start()?,
             replacing: fields.token()?,
+            continuing: fields.generation()?,
             nonce: fields.proof()?,
         })
     }
 }
 
 impl Offer {
-    const HEAD: usize = PREAMBLE + VERDICT + ENDPOINT + SHAPE + KEY + TOKEN;
+    const HEAD: usize = PREAMBLE + VERDICT + ENDPOINT + SHAPE + KEY + TOKEN + GENERATION;
     pub(super) const FRAME: usize = Self::HEAD + NONCE + TAG;
 
     pub(super) fn frame(&self, pact: Option<&mut Pact>) -> Vec<u8> {
@@ -194,6 +206,7 @@ impl Offer {
                 shape,
                 key,
                 token,
+                generation,
             } => {
                 frame.word(ADMITTED);
                 frame.wide(NO_DETAIL);
@@ -202,6 +215,7 @@ impl Offer {
                 frame.wide(shape.largest_frame() as u64);
                 frame.wide(key.bits() ^ pad);
                 frame.token(token);
+                frame.wide(*generation);
             }
             Self::Refused(refusal) => {
                 let (verdict, detail) = refusal.code();
@@ -222,6 +236,9 @@ impl Offer {
                 shape: fields.shape()?,
                 key: fields.key(pad)?,
                 token: fields.token()?,
+                generation: fields
+                    .generation()?
+                    .ok_or_else(|| malformed("a journal of no generation"))?,
             }),
             refused => Refusal::of(refused, detail).map(Self::Refused),
         }
@@ -289,6 +306,7 @@ impl Refusal {
             Self::Busy => (BUSY, NO_DETAIL),
             Self::Settling => (SETTLING, NO_DETAIL),
             Self::Contested => (CONTESTED, NO_DETAIL),
+            Self::Reshared => (RESHARED, NO_DETAIL),
             Self::Failed => (FAILED, NO_DETAIL),
         }
     }
@@ -308,6 +326,7 @@ impl Refusal {
             BUSY => Ok(Self::Busy),
             SETTLING => Ok(Self::Settling),
             CONTESTED => Ok(Self::Contested),
+            RESHARED => Ok(Self::Reshared),
             FAILED => Ok(Self::Failed),
             _ => Err(malformed("an unknown verdict")),
         }
@@ -337,7 +356,7 @@ impl From<Refusal> for ConnectError {
             Refusal::Mismatch(why) => Self::Mismatch(why),
             Refusal::Unauthenticated => Self::Unauthenticated,
             Refusal::Busy | Refusal::Settling => Self::Busy,
-            Refusal::Incomplete(_) | Refusal::Contested | Refusal::Failed => {
+            Refusal::Incomplete(_) | Refusal::Contested | Refusal::Reshared | Refusal::Failed => {
                 Self::Io(io::Error::other("the exporter could not attach"))
             }
         }
@@ -486,6 +505,10 @@ impl<'f> Fields<'f> {
         Ok(Some(self.take::<TOKEN>()?).filter(|token| *token != NO_TOKEN))
     }
 
+    fn generation(&mut self) -> io::Result<Option<u64>> {
+        Ok(Some(self.wide()?).filter(|generation| *generation != NO_GENERATION))
+    }
+
     fn proof(&mut self) -> io::Result<Option<Nonce>> {
         match (self.word()?, self.take::<NONCE>()?) {
             (PLAIN, NO_NONCE) => Ok(None),
@@ -536,6 +559,7 @@ mod tests {
     const WRONG_BYTE: u8 = 0xa5;
     const FLIPPED_BIT: u8 = 1;
     const SEAT_TOKEN: Token = [0x3c; TOKEN];
+    const JOURNAL: u64 = 0x6a6f_7572_6e61_6c31;
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum Message {
@@ -580,6 +604,7 @@ mod tests {
             endpoint: endpoint(),
             start: Start::Slot(SLOT),
             replacing: Some(SEAT_TOKEN),
+            continuing: Some(JOURNAL),
             nonce,
         }
         .frame();
@@ -635,6 +660,7 @@ mod tests {
             shape: shape(),
             key,
             token: Some(SEAT_TOKEN),
+            generation: JOURNAL,
         }
     }
 
@@ -673,7 +699,7 @@ mod tests {
 
     fn offer_with_capacity(capacity: u64) -> io::Result<Offer> {
         let mut wire = admitting(Key::random()).frame(None);
-        let capacity_at = Offer::HEAD - TOKEN - KEY - SHAPE;
+        let capacity_at = Offer::HEAD - GENERATION - TOKEN - KEY - SHAPE;
         wire[capacity_at..][..WORD].copy_from_slice(&capacity.to_le_bytes());
         Offer::read(wire.as_slice().try_into().unwrap(), None)
     }
@@ -684,6 +710,7 @@ mod tests {
             endpoint,
             start,
             replacing: None,
+            continuing: None,
             nonce: None,
         }
         .frame()
@@ -733,6 +760,7 @@ mod tests {
             endpoint,
             key: got_key,
             token,
+            generation,
         } = offer_round_trip(&admitting(key)).unwrap()
         else {
             panic!("an admission");
@@ -741,6 +769,26 @@ mod tests {
         assert_eq!(endpoint.mtu, MTU);
         assert_eq!(got_key, key);
         assert_eq!(token, Some(SEAT_TOKEN));
+        assert_eq!(generation, JOURNAL);
+    }
+
+    #[test]
+    fn a_hello_names_the_generation_it_continues_or_none_and_an_offer_always_names_its_own() {
+        let continuing = |continuing| {
+            let hello = Hello {
+                continuing,
+                ..hello_decoded(&hello_wire(endpoint(), Start::Slot(SLOT))).unwrap()
+            };
+            hello_decoded(&hello.frame()).unwrap().continuing
+        };
+        let mut unnamed = admitting(Key::random()).frame(None);
+        unnamed[Offer::HEAD - GENERATION..][..GENERATION]
+            .copy_from_slice(&NO_GENERATION.to_le_bytes());
+
+        assert_eq!(continuing(Some(JOURNAL)), Some(JOURNAL));
+        assert_eq!(continuing(None), None);
+        let refused = Offer::read(unnamed.as_slice().try_into().unwrap(), None);
+        assert_eq!(refused.err().unwrap().kind(), io::ErrorKind::InvalidData);
     }
 
     #[test]
@@ -757,6 +805,7 @@ mod tests {
             shape: shape(),
             key: Key::random(),
             token: None,
+            generation: JOURNAL,
         };
 
         assert_eq!(replacing(Some(SEAT_TOKEN)), Some(SEAT_TOKEN));
@@ -782,6 +831,7 @@ mod tests {
             Refusal::Busy,
             Refusal::Settling,
             Refusal::Contested,
+            Refusal::Reshared,
             Refusal::Failed,
         ];
         for refusal in refusals {
@@ -841,6 +891,7 @@ mod tests {
             Refusal::Busy => Refusal::Busy,
             Refusal::Settling => Refusal::Settling,
             Refusal::Contested => Refusal::Contested,
+            Refusal::Reshared => Refusal::Reshared,
             Refusal::Failed => Refusal::Failed,
         }
     }
@@ -918,6 +969,7 @@ mod tests {
             endpoint: endpoint(),
             start: Start::Head,
             replacing: None,
+            continuing: None,
             nonce: proof::claim(Some(&shared)).unwrap(),
         }
         .frame();

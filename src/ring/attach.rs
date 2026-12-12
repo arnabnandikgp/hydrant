@@ -4,6 +4,7 @@ use {
         plan::{ONLY_SUBSCRIBER_SLOT, SUBSCRIBER_SLOTS},
         publishable::Assembled,
         reader_lock::{Inheritance, LockError, ReaderLock},
+        slot_claim::SlotClaim,
         watcher::{StreamWatcher, Watch},
     },
     crate::pump::SourceState,
@@ -33,7 +34,7 @@ pub enum ConnectError {
     SubscriberSlotsExhausted,
     /// The stream's schema is not the one of this reader's event.
     SchemaMismatch,
-    /// Another reader of the stream, in this process or another, holds the reader lock.
+    /// Another reader of the stream, in this process or another, holds the reader lock of this state directory or the claim on the stream's queue, which a reader that keeps its state in another directory takes too.
     ReaderRunning,
     /// The reader lock could not be opened, locked or written.
     Lock(io::Error),
@@ -50,9 +51,9 @@ impl fmt::Display for ConnectError {
             Self::SchemaMismatch => {
                 out.write_str("the stream has a different schema than this reader")
             }
-            Self::ReaderRunning => {
-                out.write_str("another reader of this stream holds the reader lock")
-            }
+            Self::ReaderRunning => out.write_str(
+                "another reader of this stream holds the reader lock or the claim on the queue",
+            ),
             Self::Lock(error) => write!(out, "the reader lock cannot be taken: {error}"),
         }
     }
@@ -107,10 +108,22 @@ pub(super) enum Joined {
     Recovered,
 }
 
+/// What a reader holds against every other reader: the lock of its state directory, and its claim to the slot of the queue it attached to last.
+struct Hold {
+    lock: ReaderLock,
+    claim: Option<SlotClaim>,
+}
+
+impl Hold {
+    fn of(lock: ReaderLock) -> Self {
+        Self { lock, claim: None }
+    }
+}
+
 pub(super) struct Attacher {
     events_dir: PathBuf,
     watcher: StreamWatcher,
-    lock: ReaderLock,
+    hold: Hold,
     queues: Queues,
 }
 
@@ -125,7 +138,7 @@ impl Attacher {
         Ok(Self {
             events_dir: dirs.events().to_path_buf(),
             watcher,
-            lock,
+            hold: Hold::of(lock),
             queues: Queues::default(),
         })
     }
@@ -156,7 +169,7 @@ impl Attacher {
                 watcher: &self.watcher,
                 queue: &queue,
             };
-            let Some((subscriber, joined)) = connect::<E>(published, &mut self.lock)? else {
+            let Some((subscriber, joined)) = connect::<E>(published, &mut self.hold)? else {
                 match attempt == ATTACH_ATTEMPTS {
                     true => return Err(ConnectError::NotPublished),
                     false => continue,
@@ -166,7 +179,8 @@ impl Attacher {
             crash_point::stop_after_connect();
             let after = self.watcher.refresh();
             if before.generation == after.generation || attempt == ATTACH_ATTEMPTS {
-                self.lock
+                self.hold
+                    .lock
                     .record_attached(&queue)
                     .map_err(ConnectError::Lock)?;
                 self.queues.attached = Some(queue);
@@ -207,18 +221,38 @@ impl Published<'_> {
 
 type Connected<E> = Option<(Subscriber<Typed<E>>, Joined)>;
 
-/// An attach that makes no subscriber leaves the lock as it found it.
-/// Its intent says a slot may have been taken, and the next holder recovers the only slot on that word: an intent kept after a join that was refused would hand it the slot of the subscriber that refused this one.
+/// A reader claims the slot of the queue before it writes its intent, and keeps the claim with the subscriber it makes.
+/// An intent says a slot may have been taken, and the next holder of the reader lock recovers the only slot on that word. A reader killed between its intent and its join leaves the word behind for a slot it never took, which a reader that keeps its state elsewhere may hold by then: the claim is refused for as long as that reader lives, so no slot is recovered from under it, and can be taken once it is dead, when the slot is recovered as its owner left it.
+///
+/// An attach that makes no subscriber leaves the lock as it found it, and lays no claim: an intent kept after a join that was refused would hand the next holder the slot of the subscriber that refused this one.
 fn connect<E: Assembled>(
     published: Published<'_>,
-    lock: &mut ReaderLock,
+    hold: &mut Hold,
 ) -> Result<Connected<E>, ConnectError> {
-    let inheritance = lock
+    let claimed = hold
+        .claim
+        .as_ref()
+        .is_some_and(|claim| claim.is_to(published.queue));
+    let laid = match claimed {
+        true => None,
+        false => {
+            let link = published.watcher.queue_link(published.queue);
+            match SlotClaim::lay(&link, published.queue)? {
+                Some(claim) => Some(claim),
+                None => return Ok(None),
+            }
+        }
+    };
+    let inheritance = hold
+        .lock
         .begin_attach(published.queue)
         .map_err(ConnectError::Lock)?;
+    #[cfg(test)]
+    crash_point::stop_before_join();
     let connected = connect_as::<E>(published, inheritance);
-    if !matches!(connected, Ok(Some(_))) {
-        lock.abandon_attach().map_err(ConnectError::Lock)?;
+    match connected {
+        Ok(Some(_)) => hold.claim = laid.or(hold.claim.take()),
+        _ => hold.lock.abandon_attach().map_err(ConnectError::Lock)?,
     }
     connected
 }
@@ -250,7 +284,7 @@ pub(super) fn published<E: Assembled>(events_dir: &Path) -> Result<AvailableStre
 }
 
 fn recover<E: Assembled>(stream: AvailableStream) -> Result<Subscriber<Typed<E>>, ConnectError> {
-    // SAFETY: the stream was opened as the queue the reader lock recorded, checked after the open, so the slot is the one the lock speaks for; the held lock proves every earlier reader has exited or forgotten its subscriber without releasing it, and hydrant is the stream's only kind of subscriber, so the only slot, which a join found taken, belongs to no live handle
+    // SAFETY: the stream was opened as the queue the reader lock recorded, checked after the open, so the slot is the one the lock speaks for; the held lock proves every earlier reader of this state directory has exited or forgotten its subscriber without releasing it, and the claim this reader holds on the queue's own file, which every reader lays before it joins and keeps while it may hold the slot, proves the same of the readers of every other one; a subscriber that is not hydrant lays no claim, and shaq's slot word is only free, joining or active, with no owner, so its slot cannot be told from one a killed reader joined: hydrant must be the stream's only kind of subscriber, and then the only slot, which a join found taken, belongs to no live handle
     Ok(unsafe { stream.try_recover_typed::<E>(ONLY_SUBSCRIBER_SLOT) }?)
 }
 
@@ -265,10 +299,20 @@ pub(super) mod crash_point {
     use std::{fs, thread};
 
     pub(in crate::ring) const STOP_MARKER: &str = "HYDRANT_TEST_STOP_AFTER_CONNECT";
+    pub(in crate::ring) const STOP_BEFORE_JOIN: &str = "HYDRANT_TEST_STOP_BEFORE_JOIN";
 
     pub(super) fn stop_after_connect() {
-        if let Some(marker) = std::env::var_os(STOP_MARKER) {
-            fs::write(marker, b"connected").unwrap();
+        stop_at(STOP_MARKER, b"connected");
+    }
+
+    /// Stops a reader that has laid its claim and written its intent and has not joined.
+    pub(super) fn stop_before_join() {
+        stop_at(STOP_BEFORE_JOIN, b"intends");
+    }
+
+    fn stop_at(point: &str, reached: &[u8]) {
+        if let Some(marker) = std::env::var_os(point) {
+            fs::write(marker, reached).unwrap();
             loop {
                 thread::park();
             }
@@ -339,7 +383,7 @@ mod tests {
             let (watcher, queue) = watcher_of(&scratch);
             let dirs = RingDirs::from(&scratch.path);
             without_forks(|| {
-                let mut lock = ReaderLock::acquire(dirs.state(), Toy::STREAM.as_str()).unwrap();
+                let mut lock = hold(&dirs);
                 let published = Published {
                     events_dir: &scratch.path,
                     watcher: &watcher,
@@ -356,9 +400,12 @@ mod tests {
             });
         }
 
+        fn hold(dirs: &RingDirs) -> Hold {
+            Hold::of(ReaderLock::acquire(dirs.state(), Toy::STREAM.as_str()).unwrap())
+        }
+
         fn refused(scratch: &ScratchDir, published: Published<'_>) -> bool {
-            let dirs = RingDirs::from(&scratch.path);
-            let mut lock = ReaderLock::acquire(dirs.state(), Toy::STREAM.as_str()).unwrap();
+            let mut lock = hold(&RingDirs::from(&scratch.path));
             matches!(
                 connect::<Toy>(published, &mut lock),
                 Err(ConnectError::SubscriberSlotsExhausted)
@@ -400,16 +447,65 @@ mod tests {
                 ..published
             };
             without_forks(|| {
-                let acquire = || ReaderLock::acquire(dirs.state(), Toy::STREAM.as_str()).unwrap();
-                let mut interrupted = acquire();
-                interrupted.begin_attach(&queue).unwrap();
+                let mut interrupted = hold(&dirs);
+                interrupted.lock.begin_attach(&queue).unwrap();
                 std::mem::forget(join::<Toy>(published.open::<Toy>().unwrap().unwrap()).unwrap());
                 drop(interrupted);
-                let mut lock = acquire();
+                let mut lock = hold(&dirs);
 
                 assert!(connect::<Toy>(replaced, &mut lock).unwrap().is_none());
                 let joined = connect::<Toy>(published, &mut lock).unwrap();
                 assert!(matches!(joined, Some((_, Joined::Fresh))));
+            });
+        }
+
+        #[test]
+        fn a_slot_is_not_recovered_on_an_intent_while_a_reader_with_its_state_elsewhere_holds_it_and_is_once_that_reader_is_gone()
+         {
+            let scratch = ScratchDir::new("attach-claimed");
+            let _stream = toy_stream(&scratch.path);
+            let (watcher, queue) = watcher_of(&scratch);
+            let published = Published {
+                events_dir: &scratch.path,
+                watcher: &watcher,
+                queue: &queue,
+            };
+            let state = |name: &str| RingDirs::from(scratch.path.join(name));
+            without_forks(|| {
+                let mut elsewhere = hold(&state("elsewhere"));
+                let live = connect::<Toy>(published, &mut elsewhere).unwrap();
+                let mut killed = hold(&state("interrupted"));
+                killed.lock.begin_attach(&queue).unwrap();
+                drop(killed);
+                let mut successor = hold(&state("interrupted"));
+
+                let while_held = connect::<Toy>(published, &mut successor);
+                std::mem::forget(live);
+                drop(elsewhere);
+                let once_gone = connect::<Toy>(published, &mut successor);
+
+                assert!(matches!(while_held, Err(ConnectError::ReaderRunning)));
+                assert!(matches!(once_gone, Ok(Some((_, Joined::Fresh)))));
+            });
+        }
+
+        #[test]
+        fn a_reader_that_attaches_again_to_the_queue_it_claimed_is_not_refused_by_its_own_claim() {
+            let scratch = ScratchDir::new("attach-claimed-twice");
+            let _stream = toy_stream(&scratch.path);
+            let (watcher, queue) = watcher_of(&scratch);
+            let published = Published {
+                events_dir: &scratch.path,
+                watcher: &watcher,
+                queue: &queue,
+            };
+            without_forks(|| {
+                let mut lock = hold(&RingDirs::from(&scratch.path));
+                drop(connect::<Toy>(published, &mut lock).unwrap());
+
+                let again = connect::<Toy>(published, &mut lock);
+
+                assert!(matches!(again, Ok(Some((_, Joined::Fresh)))));
             });
         }
 
