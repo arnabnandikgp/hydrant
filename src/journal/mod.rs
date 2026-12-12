@@ -1,3 +1,20 @@
+//! The log a pump writes and every reader follows.
+//!
+//! A journal is a sequence of records. Each is an event, with metadata of type `M`, a position and a payload of bytes, or a gap that says events were lost. One [`Writer`] appends them, and the journal has three kinds of reader:
+//!
+//! - a [`Port`], in the writer's process, reads records in place;
+//! - a [`Follower`], in another process, maps the journal read-only and copies each record out before it trusts it (Linux only);
+//! - an [`Observer`] reads the counters.
+//!
+//! The records live in segments inside a byte budget. When the budget is full the oldest segment is evicted, whoever still reads it: a reader that was behind is answered `Lapped` and goes on at the oldest record kept.
+//!
+//! # Terms
+//!
+//! - The sequence of a record is its index in the journal. Sequences only grow, and a segment closed before it is full leaves the rest of its sequences unused.
+//! - The head is one past the sequence of the last record published to readers, and the tail is the sequence of the oldest record kept. The writer publishes the head once every 16 records, at the end of every sweep, and with every record while a port is parked.
+//! - The position of an event is its place in replay order, given by its publisher. The horizon of a record is the highest position appended up to it.
+//! - The replay floor, `complete_from`, is the lowest position a replay can start from without missing an event the journal no longer holds or never received. It rises with every eviction and every loss, and at `u64::MAX` no replay is complete.
+
 mod area;
 mod bell;
 mod config;
@@ -51,6 +68,7 @@ pub use {
 };
 use {record::Record, stats::PumpCells};
 
+/// The size in bytes of a record whose metadata is at most 80 bytes with an alignment of at most 8: two cache lines.
 pub const RECORD_BYTES: usize = 128;
 pub(crate) const SEGMENTS_TARGET: usize = 256;
 pub(crate) const INLINE_RESERVATION_MAX: usize = 16 * 1024;
@@ -61,6 +79,7 @@ pub(crate) const MIN_SEGMENT_BYTES: usize = 16 * INLINE_RESERVATION_MAX;
 pub(crate) const LARGEST_SEGMENT_BYTES: usize = 1 << 31;
 pub(crate) const LARGEST_UPDATES_RESIDENT: usize = 4;
 
+/// The size in bytes of a record with metadata `M`, a multiple of 64. A follower attaches only to a journal whose records have the size of its own.
 pub const fn record_bytes<M>() -> usize {
     size_of::<Record<M>>()
 }
@@ -73,14 +92,26 @@ pub(crate) const DRAFT_SLACK: usize = INLINE_RESERVATION_MAX;
 
 static JOURNALS: AtomicU64 = AtomicU64::new(0);
 
+/// The ends of one journal, as [`open`] returns them. The journal's memory is released when all of them have dropped.
+///
 /// A later version may add a field: it is read by field and never built or matched in full outside this crate.
 #[non_exhaustive]
 pub struct Opened<M: Meta> {
+    /// The writer, which a [`Pump`](crate::pump::Pump) takes.
     pub writer: Writer<M>,
+    /// The reading ports, as many as [`JournalConfig::ports`] asked for.
     pub ports: Vec<Port<M>>,
+    /// The view of the counters. It can be cloned.
     pub observer: Observer<M>,
 }
 
+/// Opens a journal and, when the config shares it, publishes it in the share's directory as two links, `journal` and `bell`, that name the memory of this process.
+///
+/// # Errors
+///
+/// - [`ConfigError::TooManyPorts`], [`ConfigError::BudgetTooSmall`] and [`ConfigError::BudgetTooLarge`] for a budget and ports that do not fit each other or the machine.
+/// - [`ConfigError::SharedWithoutLargestUpdate`] and [`ConfigError::SharedWithoutOpenDrafts`] for a shared config built without [`JournalConfig::shared_at`].
+/// - [`ConfigError::Share`] when the memory cannot be mapped or the links cannot be made. Off Linux a shared journal always fails with it, of kind `Unsupported`.
 pub fn open<M: Meta>(config: JournalConfig) -> Result<Opened<M>, ConfigError> {
     let layout = Layout::for_config::<M>(&config)?;
     let backing = match config.share {
