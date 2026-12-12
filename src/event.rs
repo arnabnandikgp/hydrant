@@ -284,8 +284,8 @@ impl<E: Event> Receiver<E> {
         })
     }
 
-    #[expect(clippy::should_implement_trait, reason = "next borrows the receiver")]
     /// The next event, gap or other answer. It never blocks.
+    #[expect(clippy::should_implement_trait, reason = "next borrows the receiver")]
     pub fn next(&mut self) -> Received<'_, E> {
         match self.port.read(&mut self.cursor) {
             Read::Record(record) => match record.kind() {

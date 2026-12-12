@@ -51,14 +51,14 @@ impl Shared {
 
 static PROCESS: LazyLock<Arc<Shared>> = LazyLock::new(Arc::default);
 
-#[derive(Clone)]
 /// A flag that is requested once and never cleared, with the time of the request and hooks that run on it. Clones share the flag.
+#[derive(Clone)]
 pub struct ShutdownSignal {
     shared: Arc<Shared>,
 }
 
-#[derive(Clone)]
 /// The handle that requests a signal made by [`ShutdownSignal::manual`].
+#[derive(Clone)]
 pub struct Trigger(ShutdownSignal);
 
 impl Trigger {
@@ -99,8 +99,8 @@ impl ShutdownSignal {
         self.shared.on_request(Box::new(hook));
     }
 
-    #[cfg(feature = "tokio")]
     /// A receiver that resolves when the signal is requested, for a task to await.
+    #[cfg(feature = "tokio")]
     pub fn notified(&self) -> tokio::sync::oneshot::Receiver<()> {
         let (notify, notified) = tokio::sync::oneshot::channel();
         self.on_request(move || {

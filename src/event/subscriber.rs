@@ -41,10 +41,10 @@ impl<E: Event + Plain, S: Source<E>> Subscriber<E, S> {
         }
     }
 
-    #[expect(clippy::should_implement_trait, reason = "next borrows the subscriber")]
     /// The next event, gap or other answer. It never blocks.
     ///
     /// The payload is lent by the source when it can lend, and otherwise copied into a buffer the subscriber keeps. An event whose payload was evicted before it could be copied whole is not returned.
+    #[expect(clippy::should_implement_trait, reason = "next borrows the subscriber")]
     pub fn next(&mut self) -> Received<'_, E> {
         loop {
             let (header, len) = match self.source.next() {
