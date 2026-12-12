@@ -6,18 +6,26 @@ const STRIDE: u64 = 0x9E37_79B9_7F4A_7C15;
 const MIXERS: [u64; 2] = [0xBF58_476D_1CE4_E5B9, 0x94D0_49BB_1331_11EB];
 const SHIFTS: [u32; 3] = [30, 27, 31];
 
+/// The 64-bit key of one exporter's stream, drawn when the exporter starts to serve and given to each reader in the handshake.
+///
+/// The two seals of every frame and its checksum are derived from the key and the frame's sequence, so a reader takes bytes in its ring for a frame only when they were written under its stream's key, for the sequence it expects next. The key keeps frames apart and tells a whole frame from a half-landed one. It does not authenticate them: a seal can be undone to the key by whoever knows the frame's sequence, and the key then gives seals and checksums.
+///
+/// The top bit of a key is always set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Key(u64);
 
 impl Key {
+    /// A fresh key from the standard library's `RandomState`, which the operating system seeds. It is not drawn from a cryptographic generator.
     pub fn random() -> Self {
         Self(random_word() | MARK)
     }
 
+    /// The key with these bits, or `None` when the top bit is clear, which it is in no key.
     pub fn from_bits(bits: u64) -> Option<Self> {
         (bits & MARK != 0).then_some(Self(bits))
     }
 
+    /// The key as a word, with its top bit set.
     pub fn bits(self) -> u64 {
         self.0
     }
