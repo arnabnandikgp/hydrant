@@ -165,7 +165,7 @@ impl<'m, E: Assembled> Cell<'m, E> {
     ) -> ReadResult<T> {
         let wire = <E::Wire as SchemaRead<'de, DefaultConfig>>::get(reader.by_ref())?;
         let tail = <CellTail as SchemaRead<'de, DefaultConfig>>::get(reader.by_ref())?.check()?;
-        let header = E::unwire(wire, tail.stamp);
+        let header = E::unwire(wire);
         let len = <u64 as SeqLen<DefaultConfig>>::read(reader.by_ref())?;
         if len > E::CHUNK_CAPACITY {
             return Err(read_size_limit(len).into());

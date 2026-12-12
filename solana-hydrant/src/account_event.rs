@@ -116,13 +116,11 @@ pub struct AccountWire {
     pub txn_signature: [u8; 64],
 }
 
-/// Everything of one account update but its data: what a publisher passes to [`AccountPublisher::publish`], and what the daemon rebuilds from the cells it reads.
+/// Everything of one account update but its data and its publish time: what a publisher passes to [`AccountPublisher::publish`], and what the daemon rebuilds from the cells it reads.
+///
+/// It has no publish time, because a publisher does not choose one: the lane stamps every cell of an update with its monotonic clock at publish, as [`AccountUpdate::published_at_ns`], and the daemon derives [`Account::created_at_ns`](crate::Account::created_at_ns) from that stamp.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AccountHeader {
-    /// The monotonic clock when the update was published, in nanoseconds.
-    ///
-    /// [`AccountPublisher::publish`] ignores it and stamps the cells itself. The daemon fills it from that stamp.
-    pub published_at_ns: u64,
     /// The slot the account was written in. It is also the update's position in replay order.
     pub slot: u64,
     /// The id of the bank that wrote the account. Write versions order the writes of one account within one bank id.
@@ -204,7 +202,7 @@ impl AccountPublisher {
 
     /// Publishes one update: the data is cut into cells of [`CHUNK_CAPACITY`] bytes, which become visible to the reader together.
     ///
-    /// It never waits for the reader. `header.published_at_ns` is ignored. While the stream is disabled in the event system the call succeeds and publishes nothing.
+    /// It never waits for the reader. The lane stamps the cells with its monotonic clock, which a publisher cannot set. While the stream is disabled in the event system the call succeeds and publishes nothing.
     ///
     /// # Errors
     ///

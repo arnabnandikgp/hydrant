@@ -429,8 +429,25 @@ impl<M: Send + Sync + 'static> Scrapes<M> {
         })
     }
 
-    /// Starts the thread that answers scrapes until the shutdown signal is requested, which it notices within 100 ms. The thread drops `open` when it ends: pass `None` unless something waits for that.
-    pub fn spawn(self, open: Option<Open>) -> io::Result<()> {
+    /// Starts the thread that answers scrapes until the shutdown signal is requested, which it notices within 100 ms.
+    ///
+    /// ```no_run
+    /// use grpc_hydrant::metrics::Scrapes;
+    ///
+    /// fn answer(scrapes: Scrapes<()>) -> std::io::Result<()> {
+    ///     scrapes.spawn()
+    /// }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// When the thread cannot be started.
+    pub fn spawn(self) -> io::Result<()> {
+        self.spawn_holding(None)
+    }
+
+    /// As [`spawn`](Self::spawn), with a thread that drops `open` when it ends, for the server's listeners, which wait for that before they close.
+    pub(crate) fn spawn_holding(self, open: Option<Open>) -> io::Result<()> {
         thread::Builder::new()
             .name("hydrant-metrics".into())
             .spawn(move || {
@@ -542,7 +559,7 @@ mod tests {
         let address = free_address();
         let shutdown = ShutdownSignal::manual().0;
         let scrapes = Scrapes::bind(address, stats.clone(), shutdown).unwrap();
-        scrapes.spawn(None).unwrap();
+        scrapes.spawn().unwrap();
         Rig {
             stats,
             quotas,
@@ -574,6 +591,18 @@ mod tests {
             .unwrap()
             .parse()
             .unwrap()
+    }
+
+    #[test]
+    fn the_scrape_thread_lets_go_of_what_the_server_gave_it_to_hold_once_it_is_stopped() {
+        let rig = rig();
+        let (shutdown, stop) = ShutdownSignal::manual();
+        let (listeners, open) = crate::drain::Listeners::stopped_by(stop);
+        let scrapes = Scrapes::bind(free_address(), rig.stats.clone(), shutdown).unwrap();
+
+        scrapes.spawn_holding(Some(open)).unwrap();
+
+        listeners.close();
     }
 
     #[test]

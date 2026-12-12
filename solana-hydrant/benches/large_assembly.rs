@@ -73,7 +73,7 @@ fn main() {
             writer.write(&mut draft, chunk);
         }
         let meta =
-            <AccountUpdate as Assembled>::seal(&header(), &mut writer.frame(&mut draft), &clock);
+            <AccountUpdate as Assembled>::seal(&header(), 0, &mut writer.frame(&mut draft), &clock);
         writer.commit(Sealed::new(draft, meta, 7));
         writer.end_sweep(SweepStats::default());
     };
@@ -145,7 +145,6 @@ fn main() {
 
 fn header() -> AccountHeader {
     AccountHeader {
-        published_at_ns: 0,
         slot: 7,
         bank_id: 1,
         write_version: 1,

@@ -63,7 +63,7 @@ The two bench programs run in `solana-hydrant/`, so a relative capture path star
 | `--match-all allow\|forbid` | `allow` | `forbid` refuses a filter with no `account`, `owner` or `cuckoo_accounts_filter` (plugin: `any: false`). |
 | `--max-account-keys N`, `--max-owner-keys N` | unlimited | Pubkeys per filter (plugin: `account_max`, `owner_max`). |
 | `--reject-accounts k,...`, `--reject-owners k,...` | none | Refuse a filter naming one of these pubkeys. `--reject-accounts` also refuses every `cuckoo_accounts_filter`. |
-| `--max-subscriptions N` | 1000 | Concurrent `Subscribe` streams per subscriber. |
+| `--max-subscriptions N` | 1000 | Concurrent `Subscribe` streams per subscriber before `--subscription-limit` applies. By default one over it is logged and served, not refused. |
 | `--subscription-limit log\|enforce` | `log` | Over the limit: `log` prints a line and admits. `enforce` answers `RESOURCE_EXHAUSTED`, "max subscription limit exceeded". |
 | `--max-ip-connections N` | unlimited | Open TCP connections per peer IP. Extra ones are closed at once. |
 | `--trust-subscription-id` | off | Key subscribers by the client's `x-subscription-id` header instead of the peer IP. Only behind a proxy that sets the header, since a client can send any value. |

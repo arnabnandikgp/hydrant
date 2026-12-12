@@ -96,3 +96,4 @@ jobs:
           sudo prlimit --pid $$ --memlock=unlimited:unlimited
           ulimit -l
           cargo test -p rdma-hydrant --locked -- --include-ignored --test-threads=1
+          cargo test -p solana-hydrant --locked --lib a_receiver_over_rdma -- --include-ignored --test-threads=1

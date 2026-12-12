@@ -13,6 +13,9 @@ use {
     std::{ops::Range, path::Path},
 };
 
+/// The floor word of a journal that names no slot to replay from, as a lap carries it.
+const NO_FLOOR: u64 = 0;
+
 /// One account update, borrowed from the [`Receiver`] until its next call.
 /// A later version may add a field: it is read by field and never built or matched in full outside this crate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,8 +57,9 @@ pub enum Received<'r> {
     },
     /// The journal evicted updates this receiver had not read yet. It reads on from the oldest update the journal still holds.
     Lapped {
-        /// The lowest slot from which the journal still holds every update, or 0 when it names none.
-        resume: u64,
+        /// The lowest slot from which the journal still holds every update, the slot [`Receiver::seek`] can replay from, or `None` when the journal names none.
+        /// It is the `complete_from` of an [`Incomplete`], read at the lap.
+        resume: Option<u64>,
     },
     /// Nothing new yet. Call [`Receiver::next`] again to spin, or [`Receiver::park`] to sleep until there may be.
     Idle,
@@ -102,12 +106,12 @@ impl<S: Source<AccountMeta>> Receiver<S> {
 
     /// Moves back to replay from `slot`, if the journal still holds every update from that slot on.
     ///
-    /// On `Incomplete` the receiver reads on from where it stood, and `complete_from` is the lowest slot a replay can start at, if there is one.
-    /// On either outcome the slot stays a floor.
-    /// Updates below the slot are skipped until the first gap.
+    /// On `Ok` the slot becomes the floor, in place of the floor of an earlier seek: updates below it are skipped until the first gap.
+    /// On `Incomplete` nothing changes. The receiver reads on from where it stood, skips what it skipped before and no more, and `complete_from` is the lowest slot a replay can start at, if there is one.
     pub fn seek(&mut self, slot: u64) -> Result<(), Incomplete> {
+        self.source.seek(slot)?;
         self.floor = slot;
-        self.source.seek(slot)
+        Ok(())
     }
 
     /// The next update, or why there is none. It never blocks.
@@ -125,7 +129,11 @@ impl<S: Source<AccountMeta>> Receiver<S> {
                     self.floor = 0;
                     return Received::Gap { cause, resume };
                 }
-                Next::Lapped { resume } => return Received::Lapped { resume },
+                Next::Lapped { resume } => {
+                    return Received::Lapped {
+                        resume: Some(resume).filter(|floor| *floor != NO_FLOOR),
+                    };
+                }
                 Next::Idle => return Received::Idle,
                 Next::Ended(_) | Next::Gone => return Received::Ended,
             };
@@ -213,8 +221,7 @@ impl From<&Followed<'_, AccountMeta>> for Stored {
 
 impl Stored {
     pub(crate) fn data_range(&self) -> Option<Range<usize>> {
-        let framing = self.meta.prefix_len().checked_add(self.meta.suffix_len())?;
-        (framing <= self.len).then(|| self.meta.data_range(self.len))
+        self.meta.data_range(self.len)
     }
 }
 
@@ -370,6 +377,66 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_receiver_whose_seek_is_refused_skips_no_update_below_the_slot_it_asked_for() {
+        for hands in [Hands::Lent, Hands::Copied] {
+            let mut receiver = Receiver::over(Handing::of(hands));
+
+            let refused = receiver.seek(SECOND_SLOT);
+
+            assert!(refused.is_err());
+            assert_eq!(slot_of(receiver.next()), Some(FIRST_SLOT));
+            assert_eq!(slot_of(receiver.next()), Some(SECOND_SLOT));
+        }
+    }
+
+    struct Lapping(Vec<u64>);
+
+    impl Source<AccountMeta> for Lapping {
+        fn next(&mut self) -> Next<'_, AccountMeta> {
+            match self.0.pop() {
+                Some(resume) => Next::Lapped { resume },
+                None => Next::Idle,
+            }
+        }
+
+        fn copy(&mut self, _range: Range<usize>, _out: &mut [u8]) -> Copied {
+            Copied::Refused
+        }
+
+        fn copy_into(&mut self, _range: Range<usize>, _out: &mut Vec<u8>) -> Copied {
+            Copied::Refused
+        }
+
+        fn park(&mut self) -> Parked {
+            Parked::TimedOut
+        }
+
+        fn seek(&mut self, _slot: u64) -> Result<(), Incomplete> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_lap_names_the_slot_to_resume_from_and_none_when_the_journal_names_no_floor() {
+        let mut receiver = Receiver::over(Lapping(vec![NO_FLOOR, FIRST_SLOT]));
+
+        assert_eq!(
+            receiver.next(),
+            Received::Lapped {
+                resume: Some(FIRST_SLOT)
+            }
+        );
+        assert_eq!(receiver.next(), Received::Lapped { resume: None });
+    }
+
+    fn slot_of(received: Received<'_>) -> Option<u64> {
+        match received {
+            Received::Account(account) => Some(account.slot),
+            _ => None,
+        }
+    }
+
     const ABANDONED_FIRST: Received<'static> = Received::Gap {
         cause: Cause::Abandoned,
         resume: FIRST_SLOT + 1,
@@ -421,13 +488,20 @@ mod tests {
             hydrant::journal::{
                 Ended, JournalConfig, Lost, Observer, Opened, Port, SweepStats, Writer, open,
             },
+            rdma_hydrant::{Exporter, Pace, Remote},
             std::{
-                fs,
+                env, fs,
+                net::{IpAddr, Ipv4Addr, SocketAddr},
                 path::PathBuf,
                 process,
                 sync::atomic::{AtomicU32, Ordering::Relaxed},
+                thread,
+                time::{Duration, Instant},
             },
         };
+
+        const RDMA_TEST_ADDR: &str = "RDMA_HYDRANT_TEST_ADDR";
+        const DELIVERED_WITHIN: Duration = Duration::from_secs(10);
 
         const BUDGET: usize = 2 << 20;
         const LARGEST_UPDATE: usize = 256 << 10;
@@ -507,13 +581,6 @@ mod tests {
             }
         }
 
-        fn slot_of(received: Received<'_>) -> Option<u64> {
-            match received {
-                Received::Account(account) => Some(account.slot),
-                _ => None,
-            }
-        }
-
         #[test]
         fn a_receiver_reads_the_account_data_and_the_suffix_fields_and_then_the_next_update() {
             let mut served = Served::start();
@@ -587,6 +654,115 @@ mod tests {
             );
             assert_eq!(slot_of(receiver.next()), Some(2));
             assert_eq!(receiver.next(), Received::Idle);
+        }
+
+        #[test]
+        fn a_seek_refused_by_an_empty_journal_leaves_the_receiver_reading_every_update() {
+            let mut served = Served::start();
+            let mut receiver = Receiver::attach(&served.dir).unwrap();
+
+            let refused = receiver.seek(7);
+            served.put(&DATA, 5);
+            served.put(&DATA, 9);
+
+            assert_eq!(
+                refused,
+                Err(Incomplete {
+                    complete_from: None
+                })
+            );
+            assert_eq!(slot_of(receiver.next()), Some(5));
+            assert_eq!(slot_of(receiver.next()), Some(9));
+        }
+
+        #[test]
+        fn a_seek_refused_after_one_that_moved_keeps_the_place_and_the_floor_of_the_first() {
+            let mut served = Served::start();
+            served.restart();
+            for slot in [5, 9, 6, 7] {
+                served.put(&DATA, slot);
+            }
+            let mut receiver = Receiver::attach(&served.dir).unwrap();
+            receiver.seek(7).unwrap();
+
+            let refused = receiver.seek(1);
+
+            assert_eq!(
+                refused,
+                Err(Incomplete {
+                    complete_from: Some(6)
+                })
+            );
+            assert_eq!(slot_of(receiver.next()), Some(9));
+            assert_eq!(slot_of(receiver.next()), Some(7));
+            assert_eq!(receiver.next(), Received::Idle);
+        }
+
+        #[test]
+        fn a_second_seek_that_moves_replaces_the_floor_of_the_first() {
+            let mut served = Served::start();
+            served.restart();
+            for slot in [5, 9, 6, 7] {
+                served.put(&DATA, slot);
+            }
+            let mut receiver = Receiver::attach(&served.dir).unwrap();
+            receiver.seek(7).unwrap();
+
+            receiver.seek(6).unwrap();
+
+            assert_eq!(slot_of(receiver.next()), Some(9));
+            assert_eq!(slot_of(receiver.next()), Some(6));
+            assert_eq!(slot_of(receiver.next()), Some(7));
+        }
+
+        /// The address the test reaches its RDMA device through, as the tests of `rdma-hydrant` choose it.
+        fn rdma_address() -> IpAddr {
+            match env::var(RDMA_TEST_ADDR) {
+                Ok(address) => address.parse().expect("an IP address to test through"),
+                Err(_) => Ipv4Addr::LOCALHOST.into(),
+            }
+        }
+
+        fn slot_when_delivered<S: Source<AccountMeta>>(receiver: &mut Receiver<S>) -> Option<u64> {
+            let started = Instant::now();
+            while started.elapsed() < DELIVERED_WITHIN {
+                match receiver.next() {
+                    Received::Account(account) => return Some(account.slot),
+                    Received::Idle => receiver.park(),
+                    _ => return None,
+                }
+            }
+            None
+        }
+
+        #[test]
+        #[ignore = "needs an RDMA device"]
+        fn a_receiver_over_rdma_whose_seek_is_refused_skips_no_update_below_the_slot() {
+            let mut served = Served::start();
+            served.restart();
+            served.put(&DATA, 5);
+            let exporter = Exporter::<AccountMeta>::bind(&served.dir, "0.0.0.0:0").unwrap();
+            let addr = SocketAddr::from((rdma_address(), exporter.local_addr().unwrap().port()));
+            let stop = exporter.stopper();
+            let serving = thread::spawn(move || exporter.serve(Pace::Parking));
+            let mut receiver = Receiver::over(Remote::<AccountMeta>::connect(addr).unwrap());
+
+            let refused = receiver.seek(3);
+            served.put(&DATA, 2);
+            served.put(&DATA, 9);
+            let first = slot_when_delivered(&mut receiver);
+            let second = slot_when_delivered(&mut receiver);
+            drop(receiver);
+            stop.stop();
+            serving.join().unwrap().unwrap();
+
+            assert_eq!(
+                refused,
+                Err(Incomplete {
+                    complete_from: Some(6)
+                })
+            );
+            assert_eq!((first, second), (Some(2), Some(9)));
         }
     }
 }
