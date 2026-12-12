@@ -27,5 +27,9 @@ tonic = { version = "0.14", default-features = false, features = ["codegen", "gz
 tonic-prost = "0.14"
 zstd = "0.14"
 
+[features]
+# the test certificate under tests/fixtures/tls and a client that trusts it, for the tests of crates that serve through this one
+fixtures = []
+
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "test-util"] }
