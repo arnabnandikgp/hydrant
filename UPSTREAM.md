@@ -3,11 +3,19 @@
 hydrant builds against three patched crates. Each patch is pinned by commit in
 `Cargo.toml` under `[patch.crates-io]`:
 
-| Crate | Fork | Commit | Based on |
-|---|---|---|---|
-| `agave-event-system` | [loocapro/agave-sdk](https://github.com/loocapro/agave-sdk) | `377d3ccf35cf58c04defae64e6bed711370d60f4` | 0.3.1 |
-| `shaq` | [loocapro/shaq](https://github.com/loocapro/shaq) | `b0191ecb560eedf48ba75a410ab9b0d6b780ae3c` | 5.1.1 |
-| `h2` | [loocapro/h2](https://github.com/loocapro/h2) | `9007b2c58ac9014dc5f3a841fac862990ed21074` | 0.4.21 |
+| Crate | Fork | Branch | Commit | Based on |
+|---|---|---|---|---|
+| `agave-event-system` | [loocapro/agave-sdk](https://github.com/loocapro/agave-sdk) | `hydrant` | `377d3ccf35cf58c04defae64e6bed711370d60f4` | 0.3.1 |
+| `shaq` | [loocapro/shaq](https://github.com/loocapro/shaq) | `hydrant` | `b0191ecb560eedf48ba75a410ab9b0d6b780ae3c` | 5.1.1 |
+| `h2` | [loocapro/h2](https://github.com/loocapro/h2) | `hydrant` | `9007b2c58ac9014dc5f3a841fac862990ed21074` | 0.4.21 |
+
+The pin is the commit, not the branch. The `hydrant` branches of the agave-sdk
+and shaq forks go on past the pinned commits with changes hydrant does not use
+(`try_recv_batch`, `StreamMessage::defer` and `lane_position` in the event
+system, `SliceReadGuard::defer` and `lane_cursor` in shaq), and none of that is
+required. Each patch is also on a branch of its own, rebased on the upstream
+default branch, which is the one to review. The tables below link each to its
+comparison with upstream.
 
 hydrant's ring is the event system of
 [anza-xyz/agave-sdk](https://github.com/anza-xyz/agave-sdk), which is built on
@@ -34,29 +42,31 @@ under [Validator](#validator).
 
 ## Required to build
 
-| Upstream | Patch | Why hydrant needs it | Upstream status |
-|---|---|---|---|
-| [anza-xyz/shaq](https://github.com/anza-xyz/shaq) | A query for "this lane is drained", and a consumer that joins each lane at the oldest cell the ring still retains | The two event-system patches below that carry the same names are built on them | Not proposed yet |
-| [anza-xyz/shaq](https://github.com/anza-xyz/shaq) | Wake a parked consumer once per park, not once per publish | Without it every publish pays a wake syscall while the pump sleeps, and forever after a parked reader is killed | [Issue #249](https://github.com/anza-xyz/shaq/issues/249) |
-| [anza-xyz/agave-sdk](https://github.com/anza-xyz/agave-sdk) event system | Recover the slot of a subscriber that died | A restarted daemon resumes where the dead one stopped, with no gap | Not proposed yet |
-| same | Expose the raw payload of a message | The pump copies bytes to the journal without decoding them | Not proposed yet |
-| same | `is_lane_drained` | Clean shutdown: the pump stops only when every lane is empty | Not proposed yet |
-| same | Connect at the oldest retained message | A reader that starts after the publisher still sees what the ring holds | Related: [issue #293](https://github.com/anza-xyz/agave-sdk/issues/293) |
+| Upstream | Patch | Review branch | Why hydrant needs it | Upstream status |
+|---|---|---|---|---|
+| [anza-xyz/shaq](https://github.com/anza-xyz/shaq) | A query for "this lane is drained", and a consumer that joins each lane at the oldest cell the ring still retains | [`loocapro/broadcast-lane-is-drained`](https://github.com/anza-xyz/shaq/compare/main...loocapro:shaq:loocapro/broadcast-lane-is-drained), [`loocapro/broadcast-retained-join`](https://github.com/anza-xyz/shaq/compare/main...loocapro:shaq:loocapro/broadcast-retained-join) | The two event-system patches below that carry the same names are built on them | Not proposed yet |
+| [anza-xyz/shaq](https://github.com/anza-xyz/shaq) | Wake a parked consumer once per park, not once per publish | [`loocapro/broadcast-park-flag`](https://github.com/anza-xyz/shaq/compare/main...loocapro:shaq:loocapro/broadcast-park-flag) | Without it every publish pays a wake syscall while the pump sleeps, and forever after a parked reader is killed | [Issue #249](https://github.com/anza-xyz/shaq/issues/249) |
+| [anza-xyz/agave-sdk](https://github.com/anza-xyz/agave-sdk) event system | Recover the slot of a subscriber that died | [`loocapro/event-system-recover-dead-subscriber`](https://github.com/anza-xyz/agave-sdk/compare/master...loocapro:agave-sdk:loocapro/event-system-recover-dead-subscriber) | A restarted daemon resumes where the dead one stopped, with no gap | Not proposed yet |
+| same | Expose the raw payload of a message | [`loocapro/event-system-raw-payload`](https://github.com/anza-xyz/agave-sdk/compare/master...loocapro:agave-sdk:loocapro/event-system-raw-payload) | The pump copies bytes to the journal without decoding them | Not proposed yet |
+| same | `is_lane_drained` | [`loocapro/event-system-lane-is-drained`](https://github.com/anza-xyz/agave-sdk/compare/master...loocapro:agave-sdk:loocapro/event-system-lane-is-drained) | Clean shutdown: the pump stops only when every lane is empty | Not proposed yet |
+| same | Connect at the oldest retained message | [`loocapro/event-system-connect-retained`](https://github.com/anza-xyz/agave-sdk/compare/master...loocapro:agave-sdk:loocapro/event-system-connect-retained) | A reader that starts after the publisher still sees what the ring holds | Related: [issue #293](https://github.com/anza-xyz/agave-sdk/issues/293) |
 
 Two of the event-system patches call the shaq additions, so shaq has to be released first.
 
 ## Optional
 
-| Upstream | Patch | Effect | Upstream status |
-|---|---|---|---|
-| [hyperium/h2](https://github.com/hyperium/h2) | Send the DATA frames of one large message in a single vectored write | hydrant builds and serves on stock h2. The two tests that count the writes of a message, `tests::writes` in `solana-hydrant`, fail without the patch, and every other test passes. Measured with one gRPC client: p99 221 to 234 µs with the patch, 290 to 319 µs without | Not proposed yet |
+| Upstream | Patch | Review branch | Effect | Upstream status |
+|---|---|---|---|---|
+| [hyperium/h2](https://github.com/hyperium/h2) | Send the DATA frames of one large message in a single vectored write | [`loocapro/multi-frame-flush`](https://github.com/hyperium/h2/compare/master...loocapro:h2:loocapro/multi-frame-flush) | hydrant builds and serves on stock h2. The two tests that count the writes of a message, `tests::writes` in `solana-hydrant`, fail without the patch, and every other test passes. Measured with one gRPC client: p99 221 to 234 µs with the patch, 290 to 319 µs without | Not proposed yet |
 
 ## Validator
 
 A validator publishes account updates into the ring through one hook,
 `--account-update-stream`. It lives on the branch
 [`loocapro/hydrant-account-publisher`](https://github.com/loocapro/agave/tree/loocapro/hydrant-account-publisher)
-of a fork of [anza-xyz/agave](https://github.com/anza-xyz/agave). The branch
+of a fork of [anza-xyz/agave](https://github.com/anza-xyz/agave), at commit
+`bdf5749eac07444aa7e76e9c3ee919e8f2dbc1df` when this page was written, with
+Agave at version 5.0.0-alpha.1. The branch
 depends on hydrant by git and carries the shaq and event-system pins above in
 its own `[patch.crates-io]`.
 
