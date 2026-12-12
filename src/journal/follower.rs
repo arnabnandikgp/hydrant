@@ -268,7 +268,6 @@ enum Located {
     Idle,
     Ended(Ended),
     Lapped,
-    Unreadable,
 }
 
 enum Advance {
@@ -349,7 +348,7 @@ impl<M: Plain, T: Transport> Follower<M, T> {
         match self.advance() {
             Advance::Record(place) => self.deliver(place),
             Advance::Idle => self.idle(),
-            Advance::Ended(ended) => Next::Ended(ended),
+            Advance::Ended(ended) => self.ended_unless_unreadable(ended),
             Advance::Lapped => self.lapped(),
             Advance::Failed => self.fail(),
         }
@@ -423,7 +422,7 @@ impl<M: Plain, T: Transport> Follower<M, T> {
         Copied::Lapped
     }
 
-    // the cursor goes past any head, so the `next` that follows answers `Gone` and never the event after the one whose payload could not be read
+    // the cursor goes past any head, so the `next` that follows answers `Gone` and never the event after the one whose payload could not be read: `idle` answers it for a gone follower, and `ended_unless_unreadable` once the journal is closed
     #[cold]
     fn unreadable(&mut self) -> Copied {
         self.gone = true;
@@ -507,7 +506,6 @@ impl<M: Plain, T: Transport> Follower<M, T> {
                 Located::Idle => return Advance::Idle,
                 Located::Ended(ended) => return Advance::Ended(ended),
                 Located::Lapped => return Advance::Lapped,
-                Located::Unreadable => return Advance::Failed,
             }
         }
     }
@@ -517,7 +515,6 @@ impl<M: Plain, T: Transport> Follower<M, T> {
         let head = word & SEQ_MASK;
         if self.cursor >= head {
             return match word & CLOSED {
-                _ if self.cursor == UNREADABLE => Located::Unreadable,
                 0 => Located::Idle,
                 _ => Located::Ended(self.ended()),
             };
@@ -615,6 +612,14 @@ impl<M: Plain, T: Transport> Follower<M, T> {
         self.cursor = self.word(TAIL_AT);
         Next::Lapped {
             resume: self.word(COMPLETE_FROM_AT),
+        }
+    }
+
+    #[cold]
+    fn ended_unless_unreadable(&self, ended: Ended) -> Next<'_, M> {
+        match self.cursor {
+            UNREADABLE => Next::Gone,
+            _ => Next::Ended(ended),
         }
     }
 
