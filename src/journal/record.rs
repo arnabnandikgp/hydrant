@@ -38,7 +38,7 @@ pub enum Cause {
     } = 3,
     /// The process that published has exited. What it had not published is unknown.
     PublisherGone = 4,
-    /// A draft was committed after the journal had evicted the segment it was written in, so the update was lost inside the journal.
+    /// An update was lost after the publisher sent it: a draft was committed after the journal had evicted the segment it was written in, or a reader found an event in the journal whose payload it could not read.
     Abandoned = 5,
 }
 

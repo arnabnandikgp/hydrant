@@ -1,8 +1,8 @@
 use {
     super::*,
     crate::journal::{
-        Cause, Ended, Followed, Incomplete, Lost, Memory, Observer, Op, Opened, Parked, SweepStats,
-        Writer, open_tiny, record_bytes,
+        Cause, Ended, Followed, INLINE_RESERVATION_MAX, Incomplete, Lost, Memory, Observer, Op,
+        Opened, Parked, SweepStats, Writer, open_tiny, record_bytes,
     },
     agave_event_system::wincode::{SchemaRead, SchemaWrite},
     std::{cell::RefCell, ops::Range, rc::Rc},
@@ -15,6 +15,11 @@ const FLOOD: usize = 2 * POOL * SEGMENT / record_bytes::<Tick>();
 const PAYLOAD: usize = 20;
 const EVENTS: u64 = 3;
 const PRIVATE_SCHEMA: u64 = 0;
+// a private journal keeps a payload above the inline reservation on the heap, outside the journal a follower reads
+const ON_THE_HEAP: usize = INLINE_RESERVATION_MAX + 1;
+// a segment that holds the record of a payload on the heap without being evicted for it
+const ROOMY_SEGMENT: usize = 1 << 20;
+const HORIZON: u64 = 9;
 
 type MemorySubscriber = Subscriber<Tick, Follower<Tick, Memory<Tick>>>;
 
@@ -46,9 +51,13 @@ struct Rig {
 
 impl Rig {
     fn new() -> Self {
+        Self::of_segments(SEGMENT)
+    }
+
+    fn of_segments(bytes: usize) -> Self {
         let Opened {
             writer, observer, ..
-        } = open_tiny::<Tick>(SEGMENT, POOL, PORTS);
+        } = open_tiny::<Tick>(bytes, POOL, PORTS);
         Self {
             writer: Rc::new(RefCell::new(writer)),
             observer: Rc::new(observer),
@@ -167,6 +176,7 @@ struct Handing {
     events: Vec<(Tick, Vec<u8>)>,
     held: Option<(Tick, Vec<u8>)>,
     hands: Hands,
+    cannot_grow_for: Option<u64>,
 }
 
 impl Handing {
@@ -178,6 +188,14 @@ impl Handing {
                 .collect(),
             held: None,
             hands,
+            cannot_grow_for: None,
+        }
+    }
+
+    fn whose_vector_cannot_grow_for(id: u64) -> Self {
+        Self {
+            cannot_grow_for: Some(id),
+            ..Self::of(Hands::Copied)
         }
     }
 
@@ -213,6 +231,9 @@ impl Source<Tick> for Handing {
     }
 
     fn copy_into(&mut self, range: Range<usize>, out: &mut Vec<u8>) -> Copied {
+        if self.held.as_ref().map(|(tick, _)| tick.id) == self.cannot_grow_for {
+            return Copied::Refused;
+        }
         out.resize(range.len(), 0);
         self.copy(range, out)
     }
@@ -246,6 +267,47 @@ fn a_subscriber_receives_the_same_events_whether_its_source_lends_or_copies_the_
     let expected: Vec<_> = (0..EVENTS).map(|id| (Tick { id }, bytes_of(id))).collect();
     assert_eq!(received(Hands::Lent), expected);
     assert_eq!(received(Hands::Copied), expected);
+}
+
+#[test]
+fn an_event_whose_payload_the_buffer_cannot_grow_for_is_received_as_a_gap_past_its_horizon() {
+    const REFUSED: u64 = 1;
+    let mut subscriber = Subscriber::over(Handing::whose_vector_cannot_grow_for(REFUSED));
+    let mut got = Vec::new();
+    loop {
+        match subscriber.next() {
+            Received::Event { header, .. } => got.push(Ok(header.id)),
+            Received::Gap { cause, resume } => got.push(Err((cause, resume))),
+            Received::Idle => break,
+            other => panic!("an event or a gap expected, got {other:?}"),
+        }
+    }
+
+    assert_eq!(got, [Ok(0), Err((Cause::Abandoned, REFUSED + 1)), Ok(2)]);
+}
+
+#[test]
+fn an_event_whose_payload_lies_outside_the_journal_is_received_as_a_gap_past_its_horizon() {
+    let rig = Rig::of_segments(ROOMY_SEGMENT);
+    let mut subscriber = rig.subscriber();
+    rig.put(HORIZON, &[7; ON_THE_HEAP]);
+    rig.put(1, &bytes_of(1));
+
+    let unreadable = subscriber.next();
+    assert!(
+        matches!(
+            unreadable,
+            Received::Gap {
+                cause: Cause::Abandoned,
+                resume
+            } if resume == HORIZON + 1
+        ),
+        "{unreadable:?}"
+    );
+    assert!(matches!(
+        subscriber.next(),
+        Received::Event { header: Tick { id: 1 }, payload } if payload == &bytes_of(1)[..]
+    ));
 }
 
 #[cfg(not(target_os = "linux"))]

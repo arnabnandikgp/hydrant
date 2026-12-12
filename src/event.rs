@@ -161,7 +161,7 @@ pub enum Received<'r, E> {
         /// The payload as it was published, borrowed from the journal or from the reader's buffer until the next call.
         payload: &'r [u8],
     },
-    /// Events were lost before they reached the journal. `cause` says how and, when the publisher counted them, how many.
+    /// Events were lost before they reached the journal, or, with the cause `Abandoned`, inside it or between it and this reader: a [`Subscriber`] answers so for an event whose payload it could not copy. `cause` says how and, when the publisher counted them, how many.
     Gap {
         /// Why the events were lost.
         cause: Cause,
