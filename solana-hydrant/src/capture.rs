@@ -21,14 +21,19 @@ const RECEIVED_AT_NS: Range<usize> = 0..8;
 const LANE: Range<usize> = 8..12;
 const LEN: Range<usize> = 12..16;
 
+/// One ring cell as a capture file recorded it. Public only for the workspace's benches.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CaptureRecord {
+    /// The monotonic clock when the capturing reader took the cell, in nanoseconds: the clock of the cell's publish stamp.
     pub received_at_ns: u64,
+    /// The ring lane the cell was read from, below the publishing threads of `ACCOUNT_RING`.
     pub lane: u32,
+    /// The cell's encoding without its padding, at most a cell long.
     pub encoded: Vec<u8>,
 }
 
 impl CaptureRecord {
+    /// Decodes the cell, or fails when the bytes are not a well-formed cell of the account ring.
     pub fn decode(&self) -> ReadResult<Cell<'_, AccountUpdate>> {
         Cell::decode(&self.encoded)
     }
@@ -36,12 +41,16 @@ impl CaptureRecord {
 
 // File header: magic, u32 cell capacity, u32 reserved. Record: u64 received_at_ns, u32 lane,
 // u32 len, then the chunk's wincode encoding (the cell minus its padding). Little-endian.
+/// Iterates over the records of a capture file. Public only for the workspace's benches.
+///
+/// A record that names a lane the ring does not have or is longer than a cell yields an `InvalidData` error, and one cut short an `UnexpectedEof` error, before any allocation of the claimed length.
 pub struct CaptureReader<R> {
     reader: R,
     cell_capacity: u32,
 }
 
 impl<R: Read> CaptureReader<R> {
+    /// Reads the file header. Fails with `InvalidData` when it is not that of an account-update capture, or with the error of the read.
     pub fn new(mut reader: R) -> io::Result<Self> {
         let mut header = [0; FILE_HEADER_SIZE];
         reader.read_exact(&mut header)?;
@@ -104,6 +113,9 @@ fn invalid_data(message: &str) -> io::Error {
 }
 
 impl AccountHeader {
+    /// Rebuilds a header from the payload the daemon journaled for an update, with `position` as its slot and `published_at_ns` as its stamp.
+    ///
+    /// `None` when `wire` is not one encoded `SubscribeUpdate` holding an account, or its pubkey, owner or signature has the wrong length. Public only for the workspace's own use.
     pub fn from_wire(wire: &[u8], position: u64, published_at_ns: u64) -> Option<Self> {
         let decoded = SubscribeUpdate::decode(wire).ok()?;
         let Some(UpdateOneof::Account(account)) = decoded.update_oneof else {

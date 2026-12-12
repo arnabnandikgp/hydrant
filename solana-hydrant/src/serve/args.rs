@@ -31,6 +31,8 @@ const CAPTURE_WAIT_FOR: usize = 1;
 #[derive(Debug, Parser)]
 #[command(name = "solana-hydrant", override_usage = USAGE)]
 #[command(group = ArgGroup::new("origin").required(true).args(["events_dir", "capture"]))]
+// clap takes a doc comment on the struct as the text `--help` opens with, and reads only literal doc strings: this one is built by a macro, so the help stays as it was
+#[doc = concat!("The daemon's command line, parsed. Public only for the workspace's benches.")]
 pub struct Args {
     /// directory of the validator's event ring
     #[arg(long, value_name = "dir")]
@@ -229,6 +231,7 @@ impl Launch {
 }
 
 impl Args {
+    /// Parses `argv`, program name first. Fails with clap's error for arguments clap refuses, and for a gRPC flag given to a daemon that serves the shared journal only.
     pub fn from_argv<I>(argv: I) -> Result<Self, clap::Error>
     where
         I: IntoIterator,
@@ -239,6 +242,7 @@ impl Args {
         Ok(args)
     }
 
+    /// Serves as the arguments say and blocks until the daemon stops, as `run` at the crate root does without printing the report.
     pub fn run(self) -> io::Result<ServeReport> {
         self.launch().run()
     }
