@@ -72,6 +72,8 @@ Build from the repository root (Rust 1.98.1 or later):
 cargo build --release -p solana-hydrant --bins --examples
 ```
 
+On Linux the `solana-rdma` example links `libibverbs.so.1` (package `libibverbs1` on Debian and Ubuntu). The daemon and the other examples do not need it.
+
 Serve the bundled capture and read it. This works on any platform:
 
 ```
@@ -79,7 +81,7 @@ cargo run --release -p solana-hydrant -- --capture solana-hydrant/tests/fixtures
 cargo run --release -p solana-hydrant --example solana-grpc
 ```
 
-Serve live updates on Linux. `publish` stands in for a validator:
+Serve live updates on Linux. `publish` stands in for a validator. It creates the stream and refuses a directory that already holds one, so remove `/tmp/events` before publishing again:
 
 ```
 cargo run --release -p solana-hydrant --example publish -- /tmp/events
