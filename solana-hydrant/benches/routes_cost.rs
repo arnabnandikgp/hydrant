@@ -482,6 +482,8 @@ fn named_subscription(count: usize, build: fn(usize) -> AccountFilter) -> Subscr
     Subscription::new(filters, DataSlice::whole())
 }
 
+// kept out of line so the loop it times is laid out the same whatever else `main` measures
+#[inline(never)]
 fn named_cost(subscription: &Subscription, updates: &[Update]) -> (f64, f64) {
     let masks: Vec<u64> = updates
         .iter()
