@@ -1,3 +1,5 @@
+//! A stop request, set once and read by the threads that poll it.
+
 use std::{
     io,
     process::exit,
@@ -50,26 +52,31 @@ impl Shared {
 static PROCESS: LazyLock<Arc<Shared>> = LazyLock::new(Arc::default);
 
 #[derive(Clone)]
+/// A flag that is requested once and never cleared, with the time of the request and hooks that run on it. Clones share the flag.
 pub struct ShutdownSignal {
     shared: Arc<Shared>,
 }
 
 #[derive(Clone)]
+/// The handle that requests a signal made by [`ShutdownSignal::manual`].
 pub struct Trigger(ShutdownSignal);
 
 impl Trigger {
+    /// Requests the signal and runs its hooks on the calling thread. Later calls do nothing.
     pub fn request(&self) {
         self.0.shared.request();
     }
 }
 
 impl ShutdownSignal {
+    /// The signal of the whole process, which [`Signals`] requests on `SIGINT` and `SIGTERM`. Every call returns the same flag.
     pub fn process() -> Self {
         Self {
             shared: Arc::clone(&PROCESS),
         }
     }
 
+    /// A signal of its own, requested only through the trigger returned with it.
     pub fn manual() -> (Self, Trigger) {
         let signal = Self {
             shared: Arc::default(),
@@ -77,19 +84,23 @@ impl ShutdownSignal {
         (signal.clone(), Trigger(signal))
     }
 
+    /// Whether the signal was requested. One atomic load.
     pub fn requested(&self) -> bool {
         self.shared.requested_at.get().is_some()
     }
 
+    /// When the signal was first requested.
     pub fn requested_at(&self) -> Option<Instant> {
         self.shared.requested_at.get().copied()
     }
 
+    /// Runs `hook` once, on the thread that requests the signal, or at once on the calling thread if the signal was already requested. A hook must not block: a signal handler thread or a caller of [`Trigger::request`] waits for it.
     pub fn on_request(&self, hook: impl FnOnce() + Send + 'static) {
         self.shared.on_request(Box::new(hook));
     }
 
     #[cfg(feature = "tokio")]
+    /// A receiver that resolves when the signal is requested, for a task to await.
     pub fn notified(&self) -> tokio::sync::oneshot::Receiver<()> {
         let (notify, notified) = tokio::sync::oneshot::channel();
         self.on_request(move || {
@@ -99,6 +110,7 @@ impl ShutdownSignal {
     }
 }
 
+/// The thread that turns `SIGINT` and `SIGTERM` into a request of the process signal.
 pub struct Signals {
     signal: ShutdownSignal,
 }
@@ -141,6 +153,13 @@ fn await_signals(shared: &Shared) {
 
 impl Signals {
     // threads spawned after this call inherit the blocked mask, so only the signals thread ever sees SIGINT and SIGTERM
+    /// Blocks `SIGINT` and `SIGTERM` in the calling thread and spawns a thread named `hydrant-signals` that waits for them. Call it before any other thread is spawned: a thread spawned earlier keeps the signals unblocked and may take them with their default action.
+    ///
+    /// The first signal requests [`ShutdownSignal::process`]. A second one ends the process with status 1, for a shutdown that hangs.
+    ///
+    /// # Errors
+    ///
+    /// The error of `pthread_sigmask` or of spawning the thread.
     pub fn spawn() -> io::Result<Self> {
         block_in_this_thread()?;
         let signal = ShutdownSignal::process();
@@ -151,6 +170,7 @@ impl Signals {
         Ok(Self { signal })
     }
 
+    /// The process signal, as [`ShutdownSignal::process`] returns it.
     pub fn signal(&self) -> ShutdownSignal {
         self.signal.clone()
     }
