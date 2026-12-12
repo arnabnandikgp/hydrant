@@ -31,10 +31,13 @@ fn a_missing_state_directory_is_created_and_one_that_cannot_be_is_an_io_error() 
     assert!(matches!(result, Err(LockError::Io(_))));
 }
 
+const OWNER: NonZeroU32 = NonZeroU32::new(0x5eed).unwrap();
+
 fn attaching(queue: u64) -> Record {
     Record {
         queue,
         stage: Stage::Attaching,
+        owner: Some(OWNER),
     }
 }
 
@@ -42,7 +45,30 @@ fn attached(queue: u64) -> Record {
     Record {
         queue,
         stage: Stage::Attached,
+        owner: Some(OWNER),
     }
+}
+
+fn unowned(record: Record) -> Record {
+    Record {
+        owner: None,
+        ..record
+    }
+}
+
+/// The record on disk with the owner it names set to [`OWNER`], for a record a reader wrote with an owner it drew.
+fn on_disk_drawn(directory: &ScratchDir) -> Option<Record> {
+    on_disk(directory).map(|record| {
+        assert!(record.owner.is_some(), "a drawn owner is recorded");
+        Record {
+            owner: Some(OWNER),
+            ..record
+        }
+    })
+}
+
+fn begin_intent(lock: &mut ReaderLock, queue: &str) -> Intent {
+    lock.begin_attach(OsStr::new(queue)).unwrap()
 }
 
 fn leave(directory: &ScratchDir, record: &Record) {
@@ -62,7 +88,7 @@ fn on_disk(directory: &ScratchDir) -> Option<Record> {
 }
 
 fn begin(lock: &mut ReaderLock, queue: &str) -> Inheritance {
-    lock.begin_attach(OsStr::new(queue)).unwrap()
+    begin_intent(lock, queue).inheritance
 }
 
 #[test]
@@ -72,7 +98,7 @@ fn a_fresh_lock_inherits_nothing_and_writes_its_intent_before_it_connects() {
 
     assert_eq!(begin(&mut lock, QUEUE), Inheritance::Nothing);
 
-    assert_eq!(on_disk(&directory), Some(attaching(1)));
+    assert_eq!(on_disk_drawn(&directory), Some(attaching(1)));
 }
 
 #[test]
@@ -94,7 +120,7 @@ fn an_attached_record_of_another_queue_is_nothing_to_inherit_and_is_replaced_by_
 
     assert_eq!(begin(&mut next, "queue-2"), Inheritance::Nothing);
 
-    assert_eq!(on_disk(&directory), Some(attaching(2)));
+    assert_eq!(on_disk_drawn(&directory), Some(attaching(2)));
 }
 
 #[test]
@@ -125,7 +151,7 @@ fn the_intent_is_rewritten_by_every_attempt_of_one_attach() {
 
     assert_eq!(begin(&mut lock, "queue-2"), Inheritance::Nothing);
 
-    assert_eq!(on_disk(&directory), Some(attaching(2)));
+    assert_eq!(on_disk_drawn(&directory), Some(attaching(2)));
 }
 
 #[test]
@@ -138,7 +164,7 @@ fn an_attached_record_replaces_the_intent_and_survives_the_release_for_the_next_
 
         drop(first);
 
-        assert_eq!(on_disk(&directory), Some(attached(1)));
+        assert_eq!(on_disk_drawn(&directory), Some(attached(1)));
         let mut next = acquire(&directory).unwrap();
         assert_eq!(begin(&mut next, QUEUE), Inheritance::Attached);
     });
@@ -196,7 +222,8 @@ fn an_attach_abandoned_after_one_that_was_not_removes_its_intent() {
 #[test]
 fn every_record_has_the_same_width() {
     for record in [attaching(0), attached(0), attached(u64::MAX)] {
-        assert_eq!(record.encode_over(0).len(), RECORD_LEN);
+        assert_eq!(record.encode_over(0).len(), OWNED_RECORD_LEN);
+        assert_eq!(unowned(record).encode_over(0).len(), RECORD_LEN);
     }
 }
 
@@ -208,7 +235,7 @@ fn a_later_record_replaces_the_earlier_one_in_a_single_write_without_truncating(
 
     lock.record_attached(OsStr::new("queue-2")).unwrap();
 
-    assert_eq!(raw(&directory), attached(2).encode_over(0));
+    assert_eq!(raw(&directory), unowned(attached(2)).encode_over(0));
 }
 
 #[test]
@@ -220,7 +247,7 @@ fn a_record_overwrites_every_byte_of_a_longer_earlier_one() {
     lock.record_attached(OsStr::new(QUEUE)).unwrap();
 
     assert_eq!(raw(&directory).len(), 3 * RECORD_LEN);
-    assert_eq!(on_disk(&directory), Some(attached(1)));
+    assert_eq!(on_disk(&directory), Some(unowned(attached(1))));
 }
 
 #[test]
@@ -236,7 +263,7 @@ fn an_unreadable_record_is_nothing_to_inherit_and_is_replaced_by_the_intent() {
 
         assert_eq!(begin(&mut lock, QUEUE), Inheritance::Nothing);
 
-        assert_eq!(on_disk(&directory), Some(attaching(1)));
+        assert_eq!(on_disk_drawn(&directory), Some(attaching(1)));
     }
 }
 
@@ -270,5 +297,101 @@ fn a_record_padded_by_an_overwrite_decodes_to_the_same_record() {
     assert_eq!(
         Record::decode(&attaching(1).encode_over(0)),
         Some(attaching(1))
+    );
+}
+
+#[test]
+fn an_intent_without_a_record_of_its_queue_draws_an_owner_and_the_attach_records_it() {
+    let directory = ScratchDir::new("lock-owner-drawn");
+    let mut lock = acquire(&directory).unwrap();
+
+    let intent = begin_intent(&mut lock, QUEUE);
+    let written = on_disk(&directory).unwrap().owner;
+    lock.record_attached(OsStr::new(QUEUE)).unwrap();
+
+    assert_eq!(intent.inheritance, Inheritance::Nothing);
+    assert!(intent.owner.is_some());
+    assert_eq!(written, intent.owner);
+    assert_eq!(on_disk(&directory).unwrap().owner, intent.owner);
+}
+
+#[test]
+fn a_record_of_the_same_queue_hands_its_owner_down_and_one_of_another_queue_does_not() {
+    for (left, queue, inheritance, owner) in [
+        (attached(1), QUEUE, Inheritance::Attached, Some(OWNER)),
+        (attaching(1), QUEUE, Inheritance::Interrupted, Some(OWNER)),
+        (attached(1), "queue-2", Inheritance::Nothing, None),
+    ] {
+        let directory = ScratchDir::new("lock-owner-inherited");
+        leave(&directory, &left);
+        let mut lock = acquire(&directory).unwrap();
+
+        let intent = begin_intent(&mut lock, queue);
+        lock.record_attached(OsStr::new(queue)).unwrap();
+
+        assert_eq!(intent.inheritance, inheritance);
+        match owner {
+            Some(owner) => assert_eq!(intent.owner, Some(owner)),
+            None => assert_ne!(intent.owner, Some(OWNER)),
+        }
+        assert_eq!(on_disk(&directory).unwrap().owner, intent.owner);
+    }
+}
+
+#[test]
+fn a_record_of_the_first_format_is_inherited_with_no_owner_which_its_successors_keep() {
+    for (left, inheritance) in [
+        (unowned(attached(1)), Inheritance::Attached),
+        (unowned(attaching(1)), Inheritance::Interrupted),
+    ] {
+        let directory = ScratchDir::new("lock-owner-first-format");
+        leave(&directory, &left);
+        let mut lock = acquire(&directory).unwrap();
+
+        let intent = begin_intent(&mut lock, QUEUE);
+        lock.record_attached(OsStr::new(QUEUE)).unwrap();
+
+        assert_eq!(
+            intent,
+            Intent {
+                inheritance,
+                owner: None
+            }
+        );
+        assert_eq!(raw(&directory).len(), RECORD_LEN);
+        assert_eq!(on_disk(&directory), Some(unowned(attached(1))));
+    }
+}
+
+#[test]
+fn a_record_of_the_first_format_padded_by_an_overwrite_names_no_owner() {
+    assert_eq!(
+        Record::decode(&unowned(attached(1)).encode_over(OWNED_RECORD_LEN + 8)),
+        Some(unowned(attached(1)))
+    );
+}
+
+#[test]
+fn an_owner_word_of_another_format_or_with_no_tag_is_an_unreadable_record() {
+    for word in [
+        u64::from(OWNED_FORMAT + 1) << 32 | 7,
+        u64::from(OWNED_FORMAT) << 32,
+        7,
+    ] {
+        let mut bytes = unowned(attached(1)).encode_over(0);
+        bytes.extend_from_slice(&word.to_le_bytes());
+
+        assert_eq!(Record::decode(&bytes), None, "{word:#x}");
+    }
+}
+
+#[test]
+fn an_owned_record_written_over_a_longer_one_still_decodes_and_a_first_format_reader_refuses_it() {
+    let bytes = attached(1).encode_over(5 * WORD);
+
+    assert_eq!(Record::decode(&bytes), Some(attached(1)));
+    assert!(
+        bytes[RECORD_LEN..].iter().any(|byte| *byte != 0),
+        "a reader of the first format, which wants zeros past the stage, reads no record"
     );
 }

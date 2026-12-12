@@ -857,7 +857,7 @@ mod linux {
     }
 
     #[test]
-    fn a_hydrant_killed_between_its_intent_and_the_join_leaves_an_intent_that_recovers_no_slot_of_a_live_reader()
+    fn a_hydrant_killed_between_its_intent_and_the_join_leaves_an_intent_that_recovers_no_slot_of_a_live_reader_nor_of_a_dead_one_of_another_state()
      {
         let scratch = ScratchDir::new("kill-before-join");
         let (events, elsewhere) = (scratch.path.join("events"), scratch.path.join("elsewhere"));
@@ -877,13 +877,19 @@ mod linux {
         child.kill().unwrap();
         child.wait().unwrap();
         let left = lock_stage(&events);
-        let (on_the_intent, kept, recovered) = without_forks(|| {
+        let (on_the_intent, kept, once_dead, recovered) = without_forks(|| {
             let live = Reader::<Toy>::connect(&elsewhere).unwrap();
             let on_the_intent = Reader::<Toy>::connect(&events).err();
             let kept = lock_stage(&events);
             drop(live);
-            let successor = Reader::<Toy>::connect(&events).unwrap();
-            (on_the_intent, kept, successor.subscriber.slot_index())
+            let once_dead = Reader::<Toy>::connect(&events).err();
+            let successor = Reader::<Toy>::connect(&elsewhere).unwrap();
+            (
+                on_the_intent,
+                kept,
+                once_dead,
+                successor.subscriber.slot_index(),
+            )
         });
 
         assert!(matches!(
@@ -892,8 +898,55 @@ mod linux {
         ));
         assert_eq!((left, kept), (ATTACHING_STAGE, ATTACHING_STAGE));
         assert!(matches!(on_the_intent, Some(ConnectError::ReaderRunning)));
+        assert!(matches!(
+            once_dead,
+            Some(ConnectError::SlotHeldByAnotherSubscriber)
+        ));
+        assert_eq!(lock_stage(&events), ATTACHING_STAGE);
         assert_eq!(recovered, ONLY_SUBSCRIBER_SLOT);
-        assert_eq!(lock_stage(&events), ONLY_SUBSCRIBER_SLOT as u64);
+    }
+
+    #[test]
+    fn a_subscriber_that_is_not_hydrant_keeps_the_slot_it_took_after_a_hydrant_was_killed_between_its_intent_and_the_join()
+     {
+        let scratch = ScratchDir::new("foreign-after-intent");
+        let (_system, stream) = toy_stream(&scratch.path);
+        let marker = scratch.path.join("child-intends");
+        let mut child = spawn_child(
+            "the_reader_that_the_attach_test_kills",
+            &[
+                (CHILD_ATTACH_EVENTS, scratch.path.as_os_str()),
+                (crash_point::STOP_BEFORE_JOIN, marker.as_os_str()),
+            ],
+        );
+        assert!(await_file(&marker), "the child did not write its intent");
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let mut foreign = published::<Toy>(&scratch.path)
+            .unwrap()
+            .try_connect_typed::<Toy>()
+            .unwrap();
+
+        let refused = Reader::<Toy>::connect(&scratch.path).err();
+        let again = Reader::<Toy>::connect(&scratch.path).err();
+
+        assert!(matches!(
+            refused,
+            Some(ConnectError::SlotHeldByAnotherSubscriber)
+        ));
+        assert!(matches!(
+            again,
+            Some(ConnectError::SlotHeldByAnotherSubscriber)
+        ));
+        assert_eq!(lock_stage(&scratch.path), ATTACHING_STAGE);
+        assert_eq!(foreign.slot_index(), ONLY_SUBSCRIBER_SLOT);
+        let mut lane = stream.try_lane().unwrap();
+        lane.publish(&ToyHeader { key: 0, version: 1 }, b"x")
+            .unwrap();
+        assert!(
+            foreign.try_recv().is_ok(),
+            "the foreign subscriber keeps reading"
+        );
     }
 
     #[test]

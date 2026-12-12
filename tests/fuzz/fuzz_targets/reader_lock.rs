@@ -9,6 +9,7 @@ use {
 const WORD: usize = 8;
 const RECORD_LEN: usize = 2 * WORD;
 const ATTACHED: u64 = 0;
+const OWNED_FORMAT: u64 = 2;
 
 static DIRECTORY: LazyLock<PathBuf> =
     LazyLock::new(|| env::temp_dir().join(format!("hydrant-fuzz-lock-{}", process::id())));
@@ -19,6 +20,16 @@ fn expected(file: &[u8], queue: u64) -> bool {
     };
     let recorded = u64::from_le_bytes(record[..WORD].try_into().unwrap());
     let stage = u64::from_le_bytes(record[WORD..].try_into().unwrap());
+    let padding = match padding.split_at_checked(WORD) {
+        Some((owner, rest)) if owner.iter().any(|byte| *byte != 0) => {
+            let owner = u64::from_le_bytes(owner.try_into().unwrap());
+            if owner >> 32 != OWNED_FORMAT || owner as u32 == 0 {
+                return false;
+            }
+            rest
+        }
+        _ => padding,
+    };
     padding.iter().all(|byte| *byte == 0) && recorded == queue && stage == ATTACHED
 }
 

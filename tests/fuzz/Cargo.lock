@@ -11,7 +11,7 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 [[package]]
 name = "agave-event-system"
 version = "0.3.1"
-source = "git+https://github.com/loocapro/agave-sdk?rev=377d3ccf35cf58c04defae64e6bed711370d60f4#377d3ccf35cf58c04defae64e6bed711370d60f4"
+source = "git+https://github.com/loocapro/agave-sdk?rev=59d71942c3be681fe857eea4617f787b1b6ca2c0#59d71942c3be681fe857eea4617f787b1b6ca2c0"
 dependencies = [
  "agave-event-system-derive",
  "getrandom 0.4.3",
@@ -26,7 +26,7 @@ dependencies = [
 [[package]]
 name = "agave-event-system-derive"
 version = "0.3.0"
-source = "git+https://github.com/loocapro/agave-sdk?rev=377d3ccf35cf58c04defae64e6bed711370d60f4#377d3ccf35cf58c04defae64e6bed711370d60f4"
+source = "git+https://github.com/loocapro/agave-sdk?rev=59d71942c3be681fe857eea4617f787b1b6ca2c0#59d71942c3be681fe857eea4617f787b1b6ca2c0"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -360,7 +360,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1215,7 +1215,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1296,7 +1296,7 @@ dependencies = [
 [[package]]
 name = "shaq"
 version = "5.1.1"
-source = "git+https://github.com/loocapro/shaq?rev=b0191ecb560eedf48ba75a410ab9b0d6b780ae3c#b0191ecb560eedf48ba75a410ab9b0d6b780ae3c"
+source = "git+https://github.com/loocapro/shaq?rev=3220997031e0871b8f6cf13a5e8572f705186f4b#3220997031e0871b8f6cf13a5e8572f705186f4b"
 dependencies = [
  "libc",
  "loom",
@@ -1467,7 +1467,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]

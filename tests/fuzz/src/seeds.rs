@@ -44,6 +44,12 @@ fn lock(queue: u64, stage: u64, padding: usize) -> Vec<u8> {
     bytes
 }
 
+fn owned_lock(queue: u64, stage: u64, owner: u64, padding: usize) -> Vec<u8> {
+    let mut bytes = [queue.to_le_bytes(), stage.to_le_bytes(), owner.to_le_bytes()].concat();
+    bytes.resize(24 + padding, 0);
+    bytes
+}
+
 fn main() {
     let root = env::args().nth(1).expect("a corpus directory");
     let root = Path::new(&root);
@@ -161,6 +167,11 @@ fn main() {
         ("unknown-stage", 1, lock(1, 3, 0)),
         ("padded", 1, lock(1, 0, 40)),
         ("short", 1, vec![1, 0, 0]),
+        ("owned-attached", 1, owned_lock(1, 0, 2 << 32 | 0x5eed, 0)),
+        ("owned-attaching", 1, owned_lock(1, u64::MAX, 2 << 32 | 0x5eed, 0)),
+        ("owned-padded", 1, owned_lock(1, 0, 2 << 32 | 0x5eed, 40)),
+        ("owned-other-format", 1, owned_lock(1, 0, 3 << 32 | 0x5eed, 0)),
+        ("owned-no-tag", 1, owned_lock(1, 0, 2 << 32, 0)),
     ] {
         let mut input = u64::to_le_bytes(queue).to_vec();
         input.extend(file);
