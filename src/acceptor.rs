@@ -1,3 +1,7 @@
+//! Listening sockets and the task that hands accepted connections to shards.
+//!
+//! An [`Acceptor`] runs on one runtime and each [`Shard`](crate::shard::Shard) on its own, so a connection crosses as a standard-library stream, an [`Incoming`], that the shard registers with its own reactor.
+
 use crate::shutdown::ShutdownSignal;
 use std::{
     fmt, fs,
@@ -28,20 +32,38 @@ const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
 const UNIX_PREFIX: &str = "unix://";
 const SOCKET_MODE: u32 = 0o660;
 
+/// Where a server listens: a TCP address or the path of a Unix socket.
+///
+/// It parses from `unix://` followed by a path that is not empty, or from a socket address, and displays in the same form.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Endpoint {
+    /// A TCP socket address. Port 0 lets the system choose, and [`Bound::local`] names the port chosen.
     Tcp(SocketAddr),
+    /// The path of a Unix stream socket.
     Unix(PathBuf),
 }
 
+/// A bound endpoint.
+///
 /// A later version may add a field: it is read by field and never built or matched in full outside this crate.
 #[non_exhaustive]
 pub struct Bound {
+    /// The endpoint the listener is bound to, with the port the system chose for port 0.
     pub local: Endpoint,
+    /// The listening socket, for an [`Acceptor`].
     pub listener: Listener,
 }
 
 impl Endpoint {
+    /// Binds and listens. A Unix path is unlinked first if it exists, its socket is given mode `0660`, and the file is removed when the [`Listener`] drops.
+    ///
+    /// # Errors
+    ///
+    /// The error of binding, of making the socket non-blocking or of setting the mode.
+    ///
+    /// # Panics
+    ///
+    /// Outside a Tokio runtime with I/O enabled, which the listener is registered with.
     pub fn bind(&self) -> io::Result<Bound> {
         match self {
             Self::Tcp(address) => bind_tcp(*address),
@@ -108,20 +130,24 @@ impl Drop for SocketFile {
     }
 }
 
+/// The number of connections a shard has open, shared between the shard, which counts, and the acceptor, which reads it to choose a shard.
 #[derive(Clone, Default)]
 pub struct Load(Arc<AtomicUsize>);
 
 impl Load {
+    /// The connections open now.
     pub fn open(&self) -> usize {
         self.0.load(Relaxed)
     }
 
+    /// Counts one connection until the value returned drops.
     pub fn occupy(&self) -> Occupancy {
         self.0.fetch_add(1, AcqRel);
         Occupancy(self.clone())
     }
 }
 
+/// One open connection in a [`Load`]: dropping it counts the connection out.
 pub struct Occupancy(Load);
 
 impl Drop for Occupancy {
@@ -130,21 +156,27 @@ impl Drop for Occupancy {
     }
 }
 
+/// A count of connections that were accepted and then dropped because no shard took them. Clones share the count.
 #[derive(Clone, Default)]
 pub struct DroppedConnections(Arc<AtomicU64>);
 
 impl DroppedConnections {
+    /// Counts one dropped connection.
     pub fn record(&self) {
         self.0.fetch_add(1, Relaxed);
     }
 
+    /// The connections dropped so far.
     pub fn count(&self) -> u64 {
         self.0.load(Relaxed)
     }
 }
 
+/// An accepted connection, taken out of the acceptor's runtime as a non-blocking standard-library stream.
 pub enum Incoming {
+    /// A TCP connection.
     Tcp(StdTcpStream),
+    /// A connection on a Unix socket.
     Unix(StdUnixStream),
 }
 
@@ -162,6 +194,7 @@ impl Accepted {
     }
 }
 
+/// A listening socket, made by [`Endpoint::bind`].
 pub struct Listener {
     accepting: Accepting,
     _file: Option<SocketFile>,
@@ -185,8 +218,11 @@ impl Listener {
     }
 }
 
+/// One shard as the acceptor sees it.
 pub struct ShardSlot {
+    /// Where the acceptor sends the connections it gives the shard. A closed channel counts the connection as dropped.
     pub connections: UnboundedSender<Incoming>,
+    /// The shard's count of open connections.
     pub load: Load,
 }
 
@@ -226,6 +262,9 @@ enum Listening {
     BackingOff(Pin<Box<Sleep>>),
 }
 
+/// A future that accepts on every listener and hands each connection to the shard with the fewest open, until the shutdown signal is requested.
+///
+/// Shards with equally few are taken in turn. An error of `accept` that is not of one connection, such as a process out of descriptors, pauses accepting for 100 ms.
 pub struct Acceptor {
     listeners: Vec<Listener>,
     shards: Vec<ShardSlot>,
@@ -236,6 +275,9 @@ pub struct Acceptor {
 }
 
 impl Acceptor {
+    /// An acceptor over `listeners` for `shards`, which counts in `dropped` each connection it accepts and cannot hand over.
+    ///
+    /// It raises the soft limit on open descriptors of the process to the hard one, and ignores a failure to.
     pub fn new(
         listeners: Vec<Listener>,
         shards: Vec<ShardSlot>,
