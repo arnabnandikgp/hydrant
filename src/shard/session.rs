@@ -339,9 +339,9 @@ impl<R: Router> SessionHandle<R> {
         if let Mode::Gone(close) = cell.mode {
             return Err(close);
         }
-        state.routing.report.replaced += 1;
         match from {
             None => {
+                state.routing.report.replaced += 1;
                 let routed_to = state.cursor.position();
                 if cell.is_routed() {
                     state.routing.router.remove(self.key, &cell.subscription);
@@ -352,6 +352,7 @@ impl<R: Router> SessionHandle<R> {
             }
             Some(position) => {
                 let cursor = state.replay_cursor(position)?;
+                state.routing.report.replaced += 1;
                 if cell.is_routed() {
                     state.routing.router.remove(self.key, &cell.subscription);
                 }

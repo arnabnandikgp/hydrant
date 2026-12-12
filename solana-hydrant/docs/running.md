@@ -267,5 +267,5 @@ Close reasons: `gap`, `lagged`, `overrun`, `incomplete`, `shutdown`, `source_exh
 On exit: `ServeReport { pump: PumpReport { .. }, shards: [ShardReport { .. }, ..] }`.
 
 - **PumpReport:** `events`, `bytes` appended. `by_cause` gap records, in `hydrant_gaps_total` order (`torn`, `reconnected`, `dropped`, `missed_before_attach`, `publisher_gone`, `abandoned`). `lost` accounts. `rejected_cells`.
-- **ShardReport:** `delivered` records. `overruns` (journal overran the cursor). `gaps` seen. `lagged` closes. `evicted` stalled-stream resets. `replaced` subscriptions (a stream's first subscribing request counts, since it opens with an empty one).
+- **ShardReport:** `delivered` records. `overruns` (journal overran the cursor). `gaps` seen. `lagged` closes. `evicted` stalled-stream resets. `replaced` subscriptions (a stream's first subscribing request counts, since it opens with an empty one; a request refused for its `from_slot` does not).
 - A dormant shard reads no record, so its `delivered`, `overruns` and `gaps` stay zero.

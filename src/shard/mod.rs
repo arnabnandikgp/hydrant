@@ -55,7 +55,7 @@ pub struct ShardReport {
     pub lagged: u64,
     /// Sessions evicted as stalled.
     pub evicted: u64,
-    /// Subscriptions replaced on open sessions.
+    /// Subscriptions replaced on open sessions. A replacement that was refused, because the session had ended or the journal could not replay from the position asked for, is not counted.
     pub replaced: u64,
 }
 

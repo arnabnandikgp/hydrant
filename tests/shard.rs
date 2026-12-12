@@ -651,6 +651,28 @@ fn a_replacement_with_a_slot_below_the_complete_floor_closes_incomplete() {
 }
 
 #[test]
+fn only_a_replacement_that_happened_is_counted_as_replaced() {
+    let Rig {
+        mut writer,
+        mut shard,
+        opener,
+        ..
+    } = roomy();
+    let mut session = opener.open(Every(1), None).unwrap();
+    put(&mut writer, 10, 0, 8);
+    publish(&mut writer);
+    let _ = poll(&mut shard);
+
+    let refused = session.replace(Every(1), Some(2)).unwrap_err();
+    assert_eq!(refused.reason, Reason::Incomplete);
+    assert_eq!(opener.report().replaced, 0);
+
+    session.replace(Every(1), Some(11)).unwrap();
+    session.replace(Every(1), None).unwrap();
+    assert_eq!(opener.report().replaced, 2);
+}
+
+#[test]
 fn an_exhausted_source_drains_every_queue_then_closes_cleanly() {
     let Rig {
         mut writer,
