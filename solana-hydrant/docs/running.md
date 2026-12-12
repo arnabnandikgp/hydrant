@@ -7,9 +7,9 @@ How to start, configure, stop and monitor the `solana-hydrant` daemon.
 Live ring (Linux). Start the publisher first. It creates the stream.
 
 ```
-EV=/tmp/hydrant-events    # must not exist or be empty
+EV=/tmp/hydrant-events    # must not hold a stream yet
 cargo run --release -p solana-hydrant --example publish -- $EV
-cargo run --release -p solana-hydrant --bin solana-hydrant -- --events-dir $EV --listen 127.0.0.1:10000 --metrics 127.0.0.1:9100
+cargo run --release -p solana-hydrant --bin solana-hydrant -- --events-dir $EV --listen 127.0.0.1:10000 --metrics 127.0.0.1:10001
 cargo run --release -p solana-hydrant --example solana-grpc
 ```
 
@@ -29,7 +29,7 @@ cargo bench -p solana-hydrant --bench publish_load -- --events-dir $EV --rate 20
 cargo bench -p solana-hydrant --bench grpc_load -- 127.0.0.1:10000 4
 ```
 
-`grpc_load <addr> <clients> [owner:<pubkey> | accounts:<pubkey>,...] [gzip | zstd]` opens that many subscriptions and prints messages, uncompressed bytes and throughput per client. With an encoding it accepts compressed responses.
+`grpc_load <addr> <clients> [owner:<pubkey> | accounts:<pubkey>,...] [gzip | zstd]` opens that many subscriptions and, once the daemon has ended every stream, prints messages, uncompressed bytes and throughput per client. With an encoding it accepts compressed responses.
 
 It also prints latency percentiles, per client and over all clients. The latency of an account update is the client's wall clock when the message is decoded, minus the update's `created_at`. `created_at` is the publisher's stamp mapped to wall time, or the daemon's wall clock when the publisher did not stamp the update. So the figure is only meaningful when the client's clock agrees with the daemon's, as it does on the same machine. Clients are numbered in the order they were started. Percentiles come from a histogram and are rounded up by at most 1.6%.
 
@@ -95,7 +95,7 @@ The two bench programs run in `solana-hydrant/`, so a relative capture path star
 - A reader maps the journal only up to its large area. It reads large updates with `pread`.
 - A reader never slows the daemon. The daemon never waits for it.
 - A reader a whole journal behind gets `Lapped` and resumes at the oldest retained update.
-- A killed daemon leaves dangling links until the next start replaces them. The `ring` example waits for that start.
+- A killed daemon leaves dangling links until the next start replaces them. The `solana-ring` example waits for that start.
 
 ## Stopping and restarting
 
@@ -148,7 +148,7 @@ Needs Linux. macOS refuses the flags at start.
 | version | encryption |
 |---|---|
 | 1.3 | Kernel TLS. Served like plain TCP. Never falls back to user space. |
-| 1.2 | rustls in user space, as in the plugin. One encryption copy per byte, about 100 KiB per connection. Kernel TLS 1.2 is not used. |
+| 1.2 | rustls in user space, as in the plugin. One encryption copy per byte, and at most 64 KiB of encrypted records held per connection. Kernel TLS 1.2 is not used. |
 
 A 1.2 client that stops reading is no longer written to past that bound, and is evicted like a plain one.
 
@@ -231,7 +231,7 @@ The default keeps at least 150 slots (the geyser plugin's replay depth) for any 
 | `hydrant_dropped_connections_total` | counter | Accepted connections dropped before being served. |
 | `hydrant_rejected_owner_updates_total` | counter | Updates dropped by `--reject-owners`. |
 | `hydrant_lagged_closes_total` | counter | Sessions closed because the journal evicted what they needed. |
-| `hydrant_stalled_resets_total` | counter | Connections reset because a stream behind the window was not polled for a tick. |
+| `hydrant_stalled_resets_total` | counter | Streams reset because they were behind the window and not polled for a tick. |
 | `hydrant_session_closes_total{reason}` | counter | Session closes by reason (below). |
 | `hydrant_authorized_total`, `hydrant_unauthorized_total` | counter | `Subscribe`, `Ping`, `SubscribeReplayInfo`, `GetVersion` requests with or without the right `--x-token`. Zero without the flag. |
 | `hydrant_version{package,version,proto,solana,git,rustc,buildts}` | gauge | Always 1. `GetVersion` values as labels. |
