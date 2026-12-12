@@ -36,7 +36,8 @@ fn receive(share_dir: &Path, slot: Option<u64>) -> Result<(), Box<dyn Error>> {
                 account.data.len()
             ),
             Received::Gap { cause, resume } => eprintln!("lost {cause:?}, resume at {resume}"),
-            Received::Lapped { resume } => eprintln!("lapped, resume at {resume}"),
+            Received::Lapped { resume: Some(slot) } => eprintln!("lapped, resume at {slot}"),
+            Received::Lapped { resume: None } => eprintln!("lapped, no slot to resume from"),
             Received::Idle => receiver.park(),
             Received::Ended => return Ok(()),
         }

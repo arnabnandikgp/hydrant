@@ -13,6 +13,9 @@ use {
     std::{ops::Range, path::Path},
 };
 
+/// The floor word of a journal that names no slot to replay from, as a lap carries it.
+const NO_FLOOR: u64 = 0;
+
 /// One account update, borrowed from the [`Receiver`] until its next call.
 /// A later version may add a field: it is read by field and never built or matched in full outside this crate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,8 +57,9 @@ pub enum Received<'r> {
     },
     /// The journal evicted updates this receiver had not read yet. It reads on from the oldest update the journal still holds.
     Lapped {
-        /// The lowest slot from which the journal still holds every update, or 0 when it names none.
-        resume: u64,
+        /// The lowest slot from which the journal still holds every update, the slot [`Receiver::seek`] can replay from, or `None` when the journal names none.
+        /// It is the `complete_from` of an [`Incomplete`], read at the lap.
+        resume: Option<u64>,
     },
     /// Nothing new yet. Call [`Receiver::next`] again to spin, or [`Receiver::park`] to sleep until there may be.
     Idle,
@@ -122,7 +126,11 @@ impl<S: Source<AccountMeta>> Receiver<S> {
                     self.floor = 0;
                     return Received::Gap { cause, resume };
                 }
-                Next::Lapped { resume } => return Received::Lapped { resume },
+                Next::Lapped { resume } => {
+                    return Received::Lapped {
+                        resume: Some(resume).filter(|floor| *floor != NO_FLOOR),
+                    };
+                }
                 Next::Idle => return Received::Idle,
                 Next::Ended(_) | Next::Gone => return Received::Ended,
             };
@@ -332,6 +340,46 @@ mod tests {
             assert_eq!(slot_of(receiver.next()), Some(FIRST_SLOT));
             assert_eq!(slot_of(receiver.next()), Some(SECOND_SLOT));
         }
+    }
+
+    struct Lapping(Vec<u64>);
+
+    impl Source<AccountMeta> for Lapping {
+        fn next(&mut self) -> Next<'_, AccountMeta> {
+            match self.0.pop() {
+                Some(resume) => Next::Lapped { resume },
+                None => Next::Idle,
+            }
+        }
+
+        fn copy(&mut self, _range: Range<usize>, _out: &mut [u8]) -> Copied {
+            Copied::Refused
+        }
+
+        fn copy_into(&mut self, _range: Range<usize>, _out: &mut Vec<u8>) -> Copied {
+            Copied::Refused
+        }
+
+        fn park(&mut self) -> Parked {
+            Parked::TimedOut
+        }
+
+        fn seek(&mut self, _slot: u64) -> Result<(), Incomplete> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_lap_names_the_slot_to_resume_from_and_none_when_the_journal_names_no_floor() {
+        let mut receiver = Receiver::over(Lapping(vec![NO_FLOOR, FIRST_SLOT]));
+
+        assert_eq!(
+            receiver.next(),
+            Received::Lapped {
+                resume: Some(FIRST_SLOT)
+            }
+        );
+        assert_eq!(receiver.next(), Received::Lapped { resume: None });
     }
 
     fn slot_of(received: Received<'_>) -> Option<u64> {
