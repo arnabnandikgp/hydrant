@@ -3,6 +3,7 @@ use {
     std::{
         ffi::{OsStr, OsString},
         fs::{self, File, Metadata, TryLockError},
+        io,
         os::unix::fs::MetadataExt,
         path::Path,
     },
@@ -11,16 +12,20 @@ use {
 /// A reader's claim to the only subscriber slot of one queue: an exclusive lock on the queue's own file, taken before the reader writes its intent and kept for as long as it may hold the slot.
 ///
 /// The reader lock excludes the readers that keep their state in one directory. The queue's file is one for every reader of the queue, wherever it keeps its state and in whatever namespace it runs, so the claim is the owner of the slot written where every reader looks for it. The kernel holds it for the reader and lets it go when the reader dies and not before: a claim that is held belongs to a live reader, one that can be taken belongs to none, and no pid is recorded that another process could come to have.
+///
+/// The lock belongs to the open file, not to the process: the file is opened close-on-exec, so a child the reader spawns lets it go at its exec, but a child it forks and that does not exec holds it on after the reader dies, and the next reader is refused as running until that child exits too. That errs towards a refusal, never towards a slot recovered from a live reader.
 pub(super) struct SlotClaim {
     queue: OsString,
     _file: File,
 }
 
 impl SlotClaim {
-    /// `None` means the queue cannot be claimed as the one its stream publishes: its file cannot be opened, or its link names another file by the time the lock is held.
+    /// `None` means the queue cannot be claimed as the one its stream publishes: its file is gone, or its link names another file by the time the lock is held.
     pub(super) fn lay(link: &Path, queue: &OsStr) -> Result<Option<Self>, LockError> {
-        let Ok(file) = File::open(link) else {
-            return Ok(None);
+        let file = match File::open(link) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(LockError::Io(error)),
         };
         file.try_lock().map_err(|error| match error {
             TryLockError::WouldBlock => LockError::Held,
@@ -41,4 +46,39 @@ impl SlotClaim {
 
 fn same_file(left: &Metadata, right: &Metadata) -> bool {
     left.dev() == right.dev() && left.ino() == right.ino()
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use {
+        super::SlotClaim,
+        crate::ring::toy::{ScratchDir, spawn, without_forks},
+        std::{ffi::OsStr, fs, process::Command},
+    };
+
+    #[test]
+    fn a_child_the_claimer_spawned_does_not_keep_its_claim_once_the_claimer_lets_it_go() {
+        let scratch = ScratchDir::new("claim-spawned");
+        let (queue, file) = (OsStr::new("queue-1"), scratch.path.join("queue-1"));
+        fs::write(&file, b"").unwrap();
+        let claim = SlotClaim::lay(&file, queue).unwrap().unwrap();
+        let mut child = spawn(Command::new("sleep").arg("60"));
+
+        let again = without_forks(|| {
+            drop(claim);
+            SlotClaim::lay(&file, queue).map(|claim| claim.is_some())
+        });
+        let _ = child.kill();
+        let _ = child.wait();
+
+        assert!(matches!(again, Ok(true)), "{again:?}");
+    }
+
+    #[test]
+    fn a_queue_whose_file_is_gone_is_not_claimed_and_is_no_error() {
+        let scratch = ScratchDir::new("claim-gone");
+        let gone = SlotClaim::lay(&scratch.path.join("queue-1"), OsStr::new("queue-1"));
+
+        assert!(matches!(gone, Ok(None)));
+    }
 }

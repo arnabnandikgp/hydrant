@@ -34,7 +34,7 @@ pub enum ConnectError {
     SubscriberSlotsExhausted,
     /// The stream's schema is not the one of this reader's event.
     SchemaMismatch,
-    /// Another reader of the stream, in this process or another, holds the reader lock.
+    /// Another reader of the stream, in this process or another, holds the reader lock of this state directory or the claim on the stream's queue, which a reader that keeps its state in another directory takes too.
     ReaderRunning,
     /// The reader lock could not be opened, locked or written.
     Lock(io::Error),
@@ -51,9 +51,9 @@ impl fmt::Display for ConnectError {
             Self::SchemaMismatch => {
                 out.write_str("the stream has a different schema than this reader")
             }
-            Self::ReaderRunning => {
-                out.write_str("another reader of this stream holds the reader lock")
-            }
+            Self::ReaderRunning => out.write_str(
+                "another reader of this stream holds the reader lock or the claim on the queue",
+            ),
             Self::Lock(error) => write!(out, "the reader lock cannot be taken: {error}"),
         }
     }
@@ -284,7 +284,7 @@ pub(super) fn published<E: Assembled>(events_dir: &Path) -> Result<AvailableStre
 }
 
 fn recover<E: Assembled>(stream: AvailableStream) -> Result<Subscriber<Typed<E>>, ConnectError> {
-    // SAFETY: the stream was opened as the queue the reader lock recorded, checked after the open, so the slot is the one the lock speaks for; the held lock proves every earlier reader of this state directory has exited or forgotten its subscriber without releasing it, and the claim this reader holds on the queue's own file, which every reader lays before it joins and keeps while it may hold the slot, proves the same of the readers of every other one; hydrant is the stream's only kind of subscriber, so the only slot, which a join found taken, belongs to no live handle
+    // SAFETY: the stream was opened as the queue the reader lock recorded, checked after the open, so the slot is the one the lock speaks for; the held lock proves every earlier reader of this state directory has exited or forgotten its subscriber without releasing it, and the claim this reader holds on the queue's own file, which every reader lays before it joins and keeps while it may hold the slot, proves the same of the readers of every other one; a subscriber that is not hydrant lays no claim, and shaq's slot word is only free, joining or active, with no owner, so its slot cannot be told from one a killed reader joined: hydrant must be the stream's only kind of subscriber, and then the only slot, which a join found taken, belongs to no live handle
     Ok(unsafe { stream.try_recover_typed::<E>(ONLY_SUBSCRIBER_SLOT) }?)
 }
 

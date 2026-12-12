@@ -105,7 +105,7 @@ SIGINT or SIGTERM starts a stop. In order, the server:
 2. Stops reading the ring, journals every update it already read, and closes the journal.
 3. Releases the reader lock.
 
-Until step 3, a new server on the same `--events-dir` exits with status 1: `another reader of this stream holds the reader lock`. After it, every old address is free.
+Until step 3, a new server on the same `--events-dir` exits with status 1: `another reader of this stream holds the reader lock or the claim on the queue`. After it, every old address is free.
 
 While it drains, the old server:
 
