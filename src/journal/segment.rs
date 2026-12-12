@@ -7,6 +7,7 @@ use {
     bytes::Bytes,
     crossbeam_utils::CachePadded,
     std::{
+        ops::Range,
         ptr::NonNull,
         slice,
         sync::atomic::{
@@ -15,6 +16,22 @@ use {
         },
     },
 };
+
+const CACHE_LINE: usize = 64;
+
+/// Asks the processor for the cache line at `line`, which is about to be written.
+/// It is a hint: nothing is read or written, and no address faults.
+#[cfg(all(target_arch = "x86_64", not(miri)))]
+#[inline(always)]
+fn expect_write(line: *const u8) {
+    // SAFETY: a prefetch faults on no address and changes no memory
+    unsafe { std::arch::x86_64::_mm_prefetch::<{ std::arch::x86_64::_MM_HINT_ET0 }>(line.cast()) };
+}
+
+/// Only x86_64 has the hint written for it: elsewhere, and under Miri, the lines are fetched when they are written.
+#[cfg(not(all(target_arch = "x86_64", not(miri))))]
+#[inline(always)]
+fn expect_write(_line: *const u8) {}
 
 pub(super) const EVICTED: u64 = u64::MAX;
 pub(super) const OPEN: u32 = u32::MAX;
@@ -81,6 +98,15 @@ impl Segment {
     pub(super) unsafe fn inline(&self, offset: usize, len: usize) -> &[u8] {
         // SAFETY: the pin excludes recycling, and the range belongs to a committed record, which is never written again
         unsafe { slice::from_raw_parts(self.at(offset), len) }
+    }
+
+    /// Asks the processor for the cache lines of `range`, which the pump is about to write and last wrote a whole journal ago.
+    /// The addresses are formed without a claim that they lie in the segment, so any range is harmless.
+    #[inline]
+    pub(super) fn expect_writes(&self, range: Range<usize>) {
+        for line in range.step_by(CACHE_LINE) {
+            expect_write(self.base.as_ptr().wrapping_add(line));
+        }
     }
 
     #[expect(
