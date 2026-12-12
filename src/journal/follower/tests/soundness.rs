@@ -56,7 +56,10 @@ fn a_gap_with_a_cause_outside_its_enum_is_corruption_too() {
 }
 
 #[test]
-#[allow(clippy::reversed_empty_ranges)]
+#[expect(
+    clippy::reversed_empty_ranges,
+    reason = "a range that ends before it starts is one of the ranges the copy refuses"
+)]
 fn a_copy_that_does_not_follow_an_event_or_leaves_its_payload_or_its_buffer_is_refused() {
     let rig = Rig::new();
     rig.put_many(1, SMALL);

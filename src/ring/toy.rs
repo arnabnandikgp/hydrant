@@ -164,8 +164,10 @@ macro_rules! toy_event {
                 }
             }
 
-            // the wide toy's version is already a `u64`
-            #[allow(clippy::useless_conversion)]
+            #[allow(
+                clippy::useless_conversion,
+                reason = "the wide toy's version is already a `u64`"
+            )]
             fn position(header: &$header) -> u64 {
                 u64::from(header.version)
             }
