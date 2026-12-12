@@ -32,7 +32,23 @@ pub(crate) trait Retire {
     fn retire(&self);
 }
 
+/// The certificate a server serves over TLS, and the limit it puts on one key.
+///
 /// A later version may add a setting: start from `default()` and change settings with the `with_` methods or by assigning the fields.
+///
+/// ```
+/// use grpc_hydrant::tls::TlsConfig;
+///
+/// let built = TlsConfig::default()
+///     .with_cert("cert.pem".into())
+///     .with_key("key.pem".into())
+///     .with_aes_gcm_records(1 << 20);
+/// let mut assigned = TlsConfig::default();
+/// assigned.cert = "cert.pem".into();
+/// assigned.key = "key.pem".into();
+/// assigned.aes_gcm_records = 1 << 20;
+/// assert_eq!(built, assigned);
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct TlsConfig {
@@ -40,7 +56,8 @@ pub struct TlsConfig {
     pub cert: PathBuf,
     /// The path of the PEM private key: PKCS#8, PKCS#1 or SEC1.
     pub key: PathBuf,
-    aes_gcm_records: u64,
+    /// How many records a kernel TLS connection may send under one AES-GCM key before it is closed. The server starts moving the client to a new connection at three quarters of it. Default 2^24. ChaCha20-Poly1305 has no limit.
+    pub aes_gcm_records: u64,
 }
 
 impl Default for TlsConfig {
@@ -64,8 +81,7 @@ impl TlsConfig {
         Self { key, ..self }
     }
 
-    /// Sets how many records a kernel TLS connection may send under one AES-GCM key before it is closed. The server starts moving the client to a new connection at three quarters of it. Default 2^24. ChaCha20-Poly1305 has no limit. Linux only.
-    #[cfg(target_os = "linux")]
+    /// Sets [`aes_gcm_records`](Self::aes_gcm_records).
     pub fn with_aes_gcm_records(self, aes_gcm_records: u64) -> Self {
         Self {
             aes_gcm_records,
