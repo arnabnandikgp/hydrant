@@ -1,3 +1,9 @@
+//! Serves one port of a journal to many sessions on one thread.
+//!
+//! A [`Shard`] is a future that reads its port and, for each event, asks its [`Router`] which sessions take it. It queues the sequence of the event for each of them, 16 bytes a session, and copies nothing. Each session is a [`SessionHandle`] that the connection's own task pulls: it looks the queued records up in the journal and hands them to a [`Sink`]. A session that is too slow is never waited for. Its queue overflows and it replays from the journal, and if the journal has evicted what it still owed, it is closed as lagged with the position to resume from.
+//!
+//! Everything of one shard, its future, its opener and its sessions, lives on one thread and is `!Send`, so its tasks are spawned locally on one current-thread runtime. Several shards, each on its own thread with its own port, serve one journal.
+
 mod close;
 mod park;
 mod router;
@@ -33,15 +39,23 @@ pub use {
 
 type Cell<R> = Rc<RefCell<SessionCell<R>>>;
 
+/// What a shard did, each a total since it started.
+///
 /// A later version may add a field: it is read by field and never built or matched in full outside this crate.
 #[derive(Debug, Default, Clone, Copy)]
 #[non_exhaustive]
 pub struct ShardReport {
+    /// Events read from the port and routed.
     pub delivered: u64,
+    /// Times the shard itself fell behind the journal and was lapped. Each closes the routed sessions as [`Reason::Overrun`].
     pub overruns: u64,
+    /// Gap records read. Each closes the routed sessions as [`Reason::Gap`].
     pub gaps: u64,
+    /// Sessions closed as [`Reason::Lagged`].
     pub lagged: u64,
+    /// Sessions evicted as stalled.
     pub evicted: u64,
+    /// Subscriptions replaced on open sessions.
     pub replaced: u64,
 }
 
@@ -348,12 +362,16 @@ impl<R: Router> ShardCore<R> {
     }
 }
 
+/// The future that reads a port and routes its events to the sessions. It resolves with its report when the journal ends, after it has told every session.
+///
+/// While it has no session it reads nothing, and sessions opened later start at the head of that moment.
 pub struct Shard<R: Router> {
     core: Rc<ShardCore<R>>,
     ticker: Option<Ticker>,
     stalled: Vec<Rc<dyn Evict>>,
 }
 
+/// Opens sessions on a shard, from the shard's thread. Clones open on the same shard.
 pub struct Opener<R: Router> {
     core: Rc<ShardCore<R>>,
     evict: Option<Rc<dyn Evict>>,
@@ -369,16 +387,23 @@ impl<R: Router> Clone for Opener<R> {
 }
 
 impl<R: Router> Shard<R> {
+    /// A shard over `port` with `router`, and its opener. A session's queue holds at most [`ENTRY_QUEUE_BOUND`] entries, and no session is pinged or evicted.
     pub fn new(port: Port<R::Meta>, router: R) -> (Self, Opener<R>) {
         Self::with_queue_bound(port, router, ENTRY_QUEUE_BOUND)
     }
 
+    /// As [`new`](Self::new), with a ticker: every session's [`Sink::ping`] is called once at its first pull and then once every `tick` interval, and a session that falls behind the journal's tail without being pulled is evicted.
+    ///
+    /// # Panics
+    ///
+    /// Outside a Tokio runtime with time enabled.
     pub fn ticking(port: Port<R::Meta>, router: R, tick: Tick) -> (Self, Opener<R>) {
         let (mut shard, opener) = Self::assemble(port, router, ENTRY_QUEUE_BOUND, Ping::Due);
         shard.ticker = Some(Ticker::start(tick));
         (shard, opener)
     }
 
+    /// As [`new`](Self::new), with at most `queue_bound` entries queued for a session before it turns to replaying from the journal.
     pub fn with_queue_bound(
         port: Port<R::Meta>,
         router: R,
@@ -387,6 +412,7 @@ impl<R: Router> Shard<R> {
         Self::assemble(port, router, queue_bound, Ping::Off)
     }
 
+    /// The shard with this policy for an idle port, in place of the default.
     pub fn parking(self, policy: ParkPolicy) -> Self {
         self.core.0.borrow_mut().park = policy;
         self
@@ -426,6 +452,11 @@ impl<R: Router> Shard<R> {
 }
 
 impl<R: Router> Opener<R> {
+    /// Opens a session with `subscription`. With `from` of `None` it receives the events routed from now on. With a position it first replays the journal from the first record whose horizon reaches the position, selecting with [`Router::select`], and turns live when it has caught up.
+    ///
+    /// # Errors
+    ///
+    /// A [`Close`] with [`Reason::Shutdown`] when the journal has ended by a shutdown, and with [`Reason::Incomplete`] when the journal cannot replay from `from` without missing events. Its `resume` is the lowest position it can replay from, if any.
     pub fn open(
         &self,
         subscription: R::Subscription,
@@ -446,6 +477,7 @@ impl<R: Router> Opener<R> {
         Ok(SessionHandle::new(Rc::clone(&self.core), cell, key))
     }
 
+    /// An opener whose sessions belong to `evict`: the shard calls it for a session of theirs that stalls, and [`drain`](Self::drain) closes them.
     pub fn evicting(&self, evict: Rc<dyn Evict>) -> Self {
         Self {
             core: Rc::clone(&self.core),
@@ -453,6 +485,7 @@ impl<R: Router> Opener<R> {
         }
     }
 
+    /// Closes, as [`Reason::Shutdown`], every open session that was opened through an opener with the same `evict` as this one, once each has been handed what was routed so far. It does nothing for an opener without one.
     pub fn drain(&self) {
         let Some(evict) = &self.evict else {
             return;
@@ -462,10 +495,12 @@ impl<R: Router> Opener<R> {
         state.routing.close_evicting(at, evict);
     }
 
+    /// What the shard did so far.
     pub fn report(&self) -> ShardReport {
         self.core.0.borrow().routing.report
     }
 
+    /// The replay floor of the journal: the lowest position a session can be opened from, or `None` until the journal has set one.
     pub fn complete_from(&self) -> Option<u64> {
         self.core.0.borrow().port.complete_from()
     }

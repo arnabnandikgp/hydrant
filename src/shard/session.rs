@@ -14,10 +14,13 @@ use {
     tokio::task::coop::poll_proceed,
 };
 
+/// Evicts the sessions of one connection, as the transport that owns the connection knows how: by closing it.
 pub trait Evict {
+    /// Called by the shard, on its thread and outside any borrow of its state, for a session that stalled: one that was not pulled between two looks of the ticker while what it is owed fell behind the journal's tail. It is called at most once for each session.
     fn evict(&self);
 }
 
+/// The most entries queued for a session by default, 16 bytes each, before the session turns to replaying from the journal.
 pub const ENTRY_QUEUE_BOUND: usize = 8_192;
 const ENTRY_QUEUE_FIRST_CAPACITY: usize = 64;
 /// How many earlier subscriptions a session keeps for records it has yet to replay. Those kept for queued records are not counted: each has a queued record, so the queue bounds them.
@@ -256,6 +259,8 @@ impl<R: Router> SessionCell<R> {
     }
 }
 
+/// Where a session's events go: the connection's write buffer.
+///
 /// Called only from `SessionHandle::pull`, on the thread of the shard that serves every one of its sessions, so no method may block.
 pub trait Sink<R: Router> {
     /// Checked before every step of a pull, so while it is true nothing is delivered, and `pull` returns `Full` without registering a waker.
@@ -264,14 +269,20 @@ pub trait Sink<R: Router> {
     /// `mask` is what the router produced for this event, and `subscription` is the one the event was matched under, an older one than the session's current if it was replaced since.
     fn record(&mut self, subscription: &R::Subscription, event: EventRef<'_, R::Meta>, mask: u64);
 
+    /// Called when a ping is due, in place of an event. The default does nothing.
     fn ping(&mut self) {}
 }
 
+/// How a pull ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pulled {
+    /// The sink is full. Pull again when it has room: no waker is registered.
     Full,
+    /// The session has nothing more for now. The waker is registered and is woken when it has.
     Idle,
+    /// The task's cooperative budget is spent. The waker was woken: pull again when polled.
     Yielded,
+    /// The session ended. Every later pull returns the same close.
     Closed(Close),
 }
 
@@ -281,6 +292,7 @@ enum Step {
     Closed(Close),
 }
 
+/// One session of a shard, held by the task of its connection on the shard's thread. Dropping it ends the session.
 pub struct SessionHandle<R: Router> {
     core: Rc<ShardCore<R>>,
     cell: Cell<R>,
@@ -292,22 +304,31 @@ impl<R: Router> SessionHandle<R> {
         Self { core, cell, key }
     }
 
+    /// The session's key in its shard.
     pub fn key(&self) -> SessionKey {
         self.key
     }
 
+    /// The subscription the session matches under now.
     pub fn subscription(&self) -> Rc<R::Subscription> {
         Rc::clone(&self.cell.borrow().subscription)
     }
 
+    /// The entries queued for the session and not yet pulled.
     pub fn queued(&self) -> usize {
         self.cell.borrow().queue.len()
     }
 
+    /// The entries the session's queue has allocated room for: none until the first entry, then 64, and more as the queue grows.
     pub fn queue_capacity(&self) -> usize {
         self.cell.borrow().queue.capacity()
     }
 
+    /// Replaces the session's subscription. With `from` of `None` the events routed from now on are matched under the new one, and those already queued keep the one they were matched under. With a position the queue is dropped and the session replays from there under the new one, as [`Opener::open`](super::Opener::open) does.
+    ///
+    /// # Errors
+    ///
+    /// The session's [`Close`] when it has ended, and a close with [`Reason::Incomplete`] when the journal cannot replay from `from`. The session is left as it was.
     pub fn replace(
         &mut self,
         subscription: R::Subscription,
@@ -341,6 +362,7 @@ impl<R: Router> SessionHandle<R> {
         }
     }
 
+    /// Hands the session's events to `sink` until the sink is full, the session has no more, the task's budget is spent or the session ends. It never blocks.
     pub fn pull(&mut self, cx: &mut Context<'_>, sink: &mut impl Sink<R>) -> Pulled {
         let mut state = self.core.0.borrow_mut();
         let mut cell = self.cell.borrow_mut();

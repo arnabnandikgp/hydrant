@@ -3,6 +3,7 @@ use {
     std::marker::PhantomData,
 };
 
+/// The key of a session in its shard, as a [`Router`] is given it: an index that is reused once the session is gone, and a generation that tells the sessions of one index apart.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct SessionKey {
     index: u32,
@@ -10,28 +11,38 @@ pub struct SessionKey {
 }
 
 impl SessionKey {
+    /// A key from its parts, for a router's tests.
     pub fn new(index: u32, generation: u32) -> Self {
         Self { index, generation }
     }
 
+    /// The index of the session, small and reused: a router can keep per-session state in a vector by it.
     pub fn index(&self) -> usize {
         self.index as usize
     }
 
+    /// The generation of the index.
     pub fn generation(&self) -> u32 {
         self.generation
     }
 }
 
+/// One session an event goes to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Match {
+    /// The session.
     pub key: SessionKey,
+    /// A value the router gives the event for this session, handed to [`Sink::record`](super::Sink::record) unchanged. It must not be 0.
     pub mask: u64,
 }
 
+/// Decides which sessions an event goes to.
+///
 /// A router belongs to one shard and is called only on that shard's thread, so it needs no synchronisation.
 pub trait Router: 'static {
+    /// The metadata of the journal's records.
     type Meta: Meta;
+    /// What a session subscribes with: the filters of one client.
     type Subscription: 'static;
 
     /// Called when a session starts being routed: on opening live, when its replay catches up, or when its subscription is replaced while routed.
@@ -55,6 +66,7 @@ pub trait Router: 'static {
 
 const EVERYONE: u64 = 1;
 
+/// The router that sends every event to every session, with a mask of 1.
 pub struct Broadcast<M> {
     keys: Vec<SessionKey>,
     meta: PhantomData<fn() -> M>,
