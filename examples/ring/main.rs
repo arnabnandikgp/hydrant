@@ -9,7 +9,7 @@ use {
 
 fn main() -> Result<(), Box<dyn Error>> {
     let command = Command::parse();
-    if !cfg!(target_os = "linux") {
+    if !hydrant::ring::SUPPORTED {
         eprintln!("warning: the event system is a no-op off Linux; nothing reaches a reader");
     }
     command.run()

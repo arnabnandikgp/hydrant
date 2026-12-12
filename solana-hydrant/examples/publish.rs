@@ -18,7 +18,7 @@ struct Args {
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
-    if !cfg!(target_os = "linux") {
+    if !hydrant::ring::SUPPORTED {
         eprintln!("warning: the event system is a no-op off Linux; nothing reaches a reader");
     }
     let args = Args::parse();

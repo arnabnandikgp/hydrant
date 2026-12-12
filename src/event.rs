@@ -115,6 +115,8 @@ pub struct Publisher<E: Event> {
 impl<E: Event> Publisher<E> {
     /// Creates the stream of `E` under the events directory `events`, sizes its ring from [`Event::RING`] and takes its first lane.
     ///
+    /// Off Linux there is no ring, and this still returns `Ok`: the publisher it returns discards every publish, and no reader finds the stream. [`ring::SUPPORTED`](crate::ring::SUPPORTED) says which it is.
+    ///
     /// # Errors
     ///
     /// [`StartError::Stream`] when the directory cannot be opened or the stream cannot be created, and [`StartError::NoFreeLane`] when the stream gives out no lane.
@@ -128,6 +130,8 @@ impl<E: Event> Publisher<E> {
     }
 
     /// Another lane of the same stream, for another thread, or `None` once the stream has given out one lane for each of the plan's `publishing_threads`. The reader merges the lanes by the time each event was published.
+    ///
+    /// Off Linux, where every lane discards, it is never `None`.
     pub fn lane(&self) -> Option<Self> {
         Self::on(Arc::clone(&self.stream))
     }
@@ -135,6 +139,8 @@ impl<E: Event> Publisher<E> {
     /// Copies the header and the payload into the ring and returns. It never waits for a reader.
     ///
     /// A payload longer than one cell is cut into several, sent as one batch.
+    ///
+    /// Off Linux the event is discarded and the answer is `Ok`, unless the payload is too long: see [`ring::SUPPORTED`](crate::ring::SUPPORTED).
     ///
     /// # Errors
     ///
@@ -269,7 +275,7 @@ pub struct Receiver<E: Event> {
 }
 
 impl<E: Event> Receiver<E> {
-    /// Starts the pump and reads from the first event the pump writes. A stream that is not published yet is waited for.
+    /// Starts the pump and reads from the first event the pump writes. A stream that is not published yet is waited for, and off Linux, where none ever is, the receiver stays idle.
     ///
     /// # Errors
     ///
@@ -350,6 +356,28 @@ mod tests {
             thread::yield_now();
         }
         assert!(matches!(receiver.next(), Received::Ended));
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn where_the_ring_is_not_supported_every_lane_is_given_and_every_publish_is_ok_and_discarded() {
+        const { assert!(!crate::ring::SUPPORTED) };
+        let scratch = ScratchDir::new("event-unsupported");
+        let mut publisher = Publisher::<Note>::planned(&scratch.path, PLAN).unwrap();
+        let mut receiver = Receiver::<Note>::open(&scratch.path).unwrap();
+        let mut lanes: Vec<_> = (0..2 * PLAN.publishing_threads)
+            .map(|_| publisher.lane().expect("a lane past the plan"))
+            .collect();
+
+        publisher.publish(&Note { id: 0, lane: 0 }, b"x").unwrap();
+        for lane in &mut lanes {
+            lane.publish(&Note { id: 1, lane: 1 }, b"x").unwrap();
+        }
+
+        for _ in 0..100 {
+            assert!(matches!(receiver.next(), Received::Idle));
+            thread::sleep(Duration::from_millis(1));
+        }
     }
 
     #[cfg(target_os = "linux")]
@@ -453,6 +481,7 @@ mod tests {
 
         #[test]
         fn a_publisher_hands_out_one_lane_per_publishing_thread_and_no_more() {
+            const { assert!(crate::ring::SUPPORTED) };
             let scratch = ScratchDir::new("event-lanes");
             let first = Publisher::<Note>::planned(&scratch.path, PLAN).unwrap();
             let second = first.lane().unwrap();

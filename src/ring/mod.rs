@@ -4,7 +4,7 @@
 //!
 //! [`Publisher`](crate::Publisher) and [`Receiver`](crate::Receiver) cover the common case. The items here are for an event with a cell layout of its own, which implements [`Publishable`] and [`Assembled`] itself, and for tools that replay captured cells.
 //!
-//! The event system works on Linux only. Elsewhere publishing discards and no stream is ever found.
+//! The event system works on Linux only, and [`SUPPORTED`] says whether this build has it. Elsewhere publishing discards and no stream is ever found.
 
 mod assembly;
 mod attach;
@@ -43,6 +43,11 @@ pub use {
     reader::{Reader, Step},
     source::{Ring, live, live_with},
 };
+/// Whether the ring exists on the platform the crate was built for: true on Linux and false elsewhere.
+///
+/// Where it is false nothing fails, so that a program that publishes builds and runs anywhere: a stream is created, every lane asked for is given, whatever the plan, and each publish returns `Ok` and is discarded. No reader ever finds a stream, and [`Lane::is_enabled`] is always false. A program that must not publish into nothing checks this constant first.
+pub const SUPPORTED: bool = cfg!(target_os = "linux");
+
 pub(crate) use {
     envelope::Envelope,
     watcher::{StreamWatcher, Watch},
