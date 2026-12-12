@@ -702,6 +702,42 @@ mod tests {
     }
 
     #[test]
+    fn a_later_request_on_a_live_stream_replaces_the_filters_and_replays_nothing_whatever_position_it_names()
+     {
+        let chunks = vec![
+            framed([watching("first")]),
+            framed([replaying_from(REPLAYED_FROM, "second")]),
+        ];
+        let mut fixture = fixture(chunks);
+        let journaled = [1, REPLAYED_FROM, REPLAYED_FROM + 1].map(|at| Event::at(at, SMALL));
+        fixture.publish(journaled.iter().map(Event::entry));
+        let mut sent = Vec::new();
+        sent_until_pending(&mut fixture, &mut sent, usize::MAX);
+        fixture.publish(
+            [Event::at(REPLAYED_FROM + 2, SMALL)]
+                .iter()
+                .map(Event::entry),
+        );
+        sent_until_pending(&mut fixture, &mut sent, usize::MAX);
+
+        fixture.released.store(1, Relaxed);
+        sent_until_pending(&mut fixture, &mut sent, usize::MAX);
+        let live = [REPLAYED_FROM - 1, REPLAYED_FROM + 3].map(|at| Event::at(at, SMALL));
+        fixture.publish(live.iter().map(Event::entry));
+        sent_until_pending(&mut fixture, &mut sent, usize::MAX);
+
+        let events: Vec<_> = plain_messages(sent.into()).iter().map(event_of).collect();
+        assert_eq!(
+            events,
+            [
+                (REPLAYED_FROM + 2, b"first".to_vec()),
+                (REPLAYED_FROM - 1, b"second".to_vec()),
+                (REPLAYED_FROM + 3, b"second".to_vec())
+            ]
+        );
+    }
+
+    #[test]
     fn a_stream_evicted_with_an_event_half_compressed_is_counted_as_a_stalled_reset() {
         let fixture = compressing(
             fixture_for(vec![framed([watching("all")])]),

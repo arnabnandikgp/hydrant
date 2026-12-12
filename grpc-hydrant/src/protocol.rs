@@ -102,7 +102,8 @@ pub struct Subscribe<S> {
     pub subscription: S,
     /// The position to replay from, or `None` for only the events that follow.
     ///
-    /// It is read when the stream first subscribes: a later request replaces the subscription and keeps the stream's place. A position the journal no longer holds whole closes the stream with `OUT_OF_RANGE` and the position to use.
+    /// Only the first request of a stream that asks for something can replay. On a later request of the same stream `from` is ignored, whatever it holds: that request replaces the subscription, replays nothing and leaves the stream at its place, and [`Selects::since`] hands the new subscription the position the stream first named. A client that wants a replay from another position opens a new stream.
+    /// A position the journal no longer holds whole closes the stream with `OUT_OF_RANGE` and the position to use.
     pub from: Option<u64>,
 }
 
