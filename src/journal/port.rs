@@ -168,7 +168,7 @@ enum Located {
 
 /// One reader of a journal, in the process of its writer.
 ///
-/// It reads records in place. To do so it pins at most two segments, which the writer does not reuse while they are pinned, so a port that stops reading holds two segments back and never the writer. It is `Send` and not `Sync`.
+/// It reads records in place. To do so it pins at most two segments, which the writer does not reuse while they are pinned, so a port that stops reading, or whose thread stalls or ends without dropping it, holds two segments back and never the writer: the journal has two segments for each port outside its budget. It is `Send` and not `Sync`.
 pub struct Port<M> {
     journal: Arc<Journal<M>>,
     control: Control,

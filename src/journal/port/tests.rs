@@ -101,6 +101,51 @@ fn a_pinned_segment_is_never_reused() {
     assert!(seq > 0 && (cfg!(miri) || evictions > 0));
 }
 
+fn pinned(port: &Port<Id>) -> Vec<u64> {
+    port.pins.iter().flatten().map(|pin| pin.number).collect()
+}
+
+// one thread writes and reads, so a writer that waited for a pin would wait for ever: the test ends only if no append ever waits
+#[test]
+fn ports_that_stopped_reading_with_two_segments_pinned_each_never_make_the_writer_wait() {
+    const POOLS_FLOODED: u64 = if cfg!(miri) { 2 } else { 20 };
+    const FLOODED_SEGMENTS: u64 = POOLS_FLOODED * (LIVE + PIN_SLOTS * READERS) as u64;
+    let Opened {
+        mut writer,
+        mut ports,
+        observer,
+    } = open_tiny::<Id>(SEGMENT, LIVE + PIN_SLOTS * READERS, READERS);
+    let shift = ports[0].journal.layout.shift;
+    let segments_written = |observer: &crate::journal::Observer<Id>| observer.head() >> shift;
+    let mut seq = 0;
+    for (index, port) in ports.iter_mut().enumerate() {
+        let second_of_its_pair = (PIN_SLOTS * index + 1) as u64;
+        while segments_written(&observer) < second_of_its_pair {
+            put(&mut writer, seq, SMALL);
+            writer.end_sweep(SweepStats::default());
+            seq += 1;
+        }
+        let mut cursor = port.start();
+        while checked(port.read(&mut cursor)).is_some() {}
+    }
+    let held: Vec<u64> = ports.iter().flat_map(pinned).collect();
+    let mut distinct = held.clone();
+    distinct.sort_unstable();
+    distinct.dedup();
+    assert_eq!(distinct.len(), PIN_SLOTS * READERS, "{held:?}");
+
+    let flooded_to = segments_written(&observer) + FLOODED_SEGMENTS;
+    while segments_written(&observer) < flooded_to {
+        put(&mut writer, seq, SMALL);
+        writer.end_sweep(SweepStats::default());
+        seq += 1;
+    }
+
+    assert_eq!(ports.iter().flat_map(pinned).collect::<Vec<_>>(), held);
+    let oldest_kept = observer.tail() >> shift;
+    assert!(held.iter().all(|number| *number < oldest_kept));
+}
+
 #[test]
 fn a_segment_filled_exactly_is_sealed_before_the_head_reaches_its_end() {
     let Opened {
