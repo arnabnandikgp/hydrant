@@ -113,12 +113,12 @@ impl<M: Plain> Serving<M> {
         while self.welcome() == Door::Open {
             let turned = self.turn()?;
             self.publish();
+            if self.stop.stopped() {
+                break;
+            }
             if turned == Turned::Moved {
                 pacer.moved();
                 continue;
-            }
-            if self.stop.stopped() {
-                break;
             }
             if pacer.idle() == Rest::Park {
                 self.rest();
