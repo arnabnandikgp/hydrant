@@ -25,24 +25,34 @@ pub(super) const CHUNK: usize = if cfg!(miri) { 4 << 10 } else { 64 << 10 };
 const BATCH_BYTES: usize = 4 * CHUNK;
 const BATCHES_PER_STAGING: usize = 4;
 
+/// What one [`Fanout::turn`] did. A later version may add a variant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Turned {
+    /// Something was staged or posted. The caller turns again at once.
     Moved,
+    /// Nothing to stage and nothing to post. The caller may spin or park.
     Idle,
+    /// The source ended, every reader still served was sent everything through the end and the wire acknowledged it, and the wire released every reader that left. Nothing moves from now on.
     Ended,
 }
 
+/// What a [`Fanout`] counted since it was made. A later version may count more.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Tally {
+    /// Events staged, each once however many readers it is sent to.
     pub events: u64,
+    /// Bytes the wire took for the readers' rings, summed over the readers.
     pub bytes: u64,
+    /// Times a reader fell a whole ring behind and was lapped.
     pub lapped: u64,
+    /// Readers cut: a post to them failed, a write went unacknowledged past the wire's grace, or they reported more consumed than they were sent. A reader that left through [`Fanout::leave`] or [`Fanout::part`] is not counted.
     pub dropped: u64,
 }
 
 impl Tally {
+    /// The two tallies added field by field.
     pub fn plus(self, other: Self) -> Self {
         Self {
             events: self.events + other.events,
@@ -53,6 +63,11 @@ impl Tally {
     }
 }
 
+/// Follows one source and sends every reader the same frames.
+///
+/// Each event is copied once from the source into one staging slab, framed, sealed and summed there, and posted from there to each reader's ring through the wire. A reader that falls a whole ring behind is lapped and told where it resumes; the fan-out waits only for the wire to finish a write it already posted before it reuses the staging that write reads. An event larger than the shape allows is not sent: the readers receive a gap that resumes past it.
+///
+/// It is driven from one thread, which calls [`Fanout::turn`] in a loop.
 pub struct Fanout<M: Plain, S: Source<M>, W: Wire> {
     readers: Vec<Slot<W::Peer>>,
     source: S,
@@ -70,6 +85,15 @@ pub struct Fanout<M: Plain, S: Source<M>, W: Wire> {
 }
 
 impl<M: Plain, S: Source<M>, W: Wire> Fanout<M, S, W> {
+    /// A fan-out of `source` over `wire`. It asks the wire for one slab of `shape.capacity()` bytes to stage in, and seals and sums every frame under `key`.
+    ///
+    /// # Errors
+    ///
+    /// The wire's error when it cannot give the slab.
+    ///
+    /// # Panics
+    ///
+    /// When the wire gives a slab shorter than `shape.capacity()`.
     pub fn new(source: S, mut wire: W, shape: Shape, key: Key) -> io::Result<Self> {
         Ok(Self {
             source,
@@ -88,6 +112,11 @@ impl<M: Plain, S: Source<M>, W: Wire> Fanout<M, S, W> {
         })
     }
 
+    /// Starts serving the reader behind `peer` and returns its handle. It is sent the frames staged from now on, or the end of the stream first when the source already ended.
+    ///
+    /// # Errors
+    ///
+    /// The error of [`Wire::admit`]. The reader is then not served and takes no slot.
     pub fn adopt(&mut self, peer: W::Peer) -> io::Result<Reader> {
         let slot = self.readers.iter().position(Slot::free).unwrap_or_else(|| {
             self.readers.push(Slot::default());
@@ -106,12 +135,14 @@ impl<M: Plain, S: Source<M>, W: Wire> Fanout<M, S, W> {
         Ok(reader)
     }
 
+    /// Stops serving `reader` without counting it dropped, and hands its peer to [`Wire::close`]. The handle of a reader that already left or was cut is ignored.
     pub fn leave(&mut self, reader: Reader) {
         if self.cursor(reader).is_some() {
             self.drop_slot(reader.slot as usize);
         }
     }
 
+    /// How many readers are served now.
     pub fn readers(&self) -> usize {
         self.attached
     }
@@ -149,6 +180,7 @@ impl<M: Plain, S: Source<M>, W: Wire> Fanout<M, S, W> {
         self.visits.due()
     }
 
+    /// What the fan-out counted so far.
     pub fn tally(&self) -> Tally {
         Tally {
             bytes: self.wire.bytes,
@@ -156,6 +188,7 @@ impl<M: Plain, S: Source<M>, W: Wire> Fanout<M, S, W> {
         }
     }
 
+    /// Asks the fan-out to end. Once the event being copied is whole it stages the end of the stream as a shutdown, unless the source already ended, and later turns send the readers what is left. From then on a reader that leaves what it was sent unacknowledged past the wire's grace is cut. A second call changes nothing.
     pub fn shut(&mut self) {
         self.flow = self.flow.shut();
     }
@@ -165,6 +198,11 @@ impl<M: Plain, S: Source<M>, W: Wire> Fanout<M, S, W> {
         matches!(self.flow, Flow::Ended | Flow::Shut)
     }
 
+    /// One step, which never waits: hears what the wire completed, stages up to one batch from the source, and posts what is staged to the readers that are due it.
+    ///
+    /// # Errors
+    ///
+    /// The error of [`Wire::poll`]. An error posting to one reader cuts that reader and is not returned.
     pub fn turn(&mut self) -> io::Result<Turned> {
         self.collect()?;
         let pulled = self.pull();
@@ -182,6 +220,7 @@ impl<M: Plain, S: Source<M>, W: Wire> Fanout<M, S, W> {
         })
     }
 
+    /// Parks the source: gives the core up until the source may have more, for a bounded time. It does not hear the wire meanwhile.
     pub fn park(&mut self) -> Parked {
         self.source.park()
     }

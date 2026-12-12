@@ -69,11 +69,11 @@ struct Run {
 impl Run {
     fn accept(&mut self, lanes: &mut Lanes<Toy>, lane: usize, bytes: &[u8]) {
         let cell = Cell::<Toy>::decode(bytes);
-        if let Ok(cell) = &cell {
-            if cell.index() == 0 {
-                self.published
-                    .insert((cell.header().key, cell.header().version));
-            }
+        if let Ok(cell) = &cell
+            && cell.index() == 0
+        {
+            self.published
+                .insert((cell.header().key, cell.header().version));
         }
         self.fed += 1;
         with_writer(|writer| lanes.accept(lane, cell, writer));

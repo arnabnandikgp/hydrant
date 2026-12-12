@@ -6,7 +6,9 @@ use {
     hydrant::journal::{Cause, Ended},
 };
 
+/// The bytes of the control area ahead of a reader's ring, where the reader keeps its consumed count for the exporter to read.
 pub const CONTROL_BYTES: usize = LINE;
+/// The unit of a ring in bytes: every frame is a whole number of lines and starts on one.
 pub const LINE: usize = 64;
 pub(super) const WORD: usize = size_of::<u64>();
 pub(super) const SEAL_AT: usize = 0;

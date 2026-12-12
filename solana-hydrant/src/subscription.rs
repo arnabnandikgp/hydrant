@@ -15,9 +15,11 @@ use {
 
 const MASK_BITS: usize = u64::BITS as usize;
 
+/// What one gRPC session asked for: its filters, its data slice and the slot it replays from. Public only for the workspace's benches.
 #[derive(Debug, Clone)]
 pub struct Subscription {
     filters: Vec<Arc<AccountFilter>>,
+    /// The ranges of the account data to send.
     pub slice: DataSlice,
     since: u64,
 }
@@ -29,6 +31,7 @@ pub struct Names<'s> {
 }
 
 impl Subscription {
+    /// A subscription to the accounts any of `filters` matches, sent as `slice` selects. The filters are kept sorted by name.
     pub fn new(mut filters: Vec<Arc<AccountFilter>>, slice: DataSlice) -> Self {
         filters.sort_by(|a, b| filter_label(&a.name).cmp(filter_label(&b.name)));
         Self {
@@ -38,14 +41,17 @@ impl Subscription {
         }
     }
 
+    /// A subscription with no filter, which no account matches.
     pub fn nothing() -> Self {
         Self::new(Vec::new(), DataSlice::whole())
     }
 
+    /// Whether `position` is below the slot the subscription replays from, so that the event is not for it.
     pub fn precedes(&self, position: u64) -> bool {
         position < self.since
     }
 
+    /// A subscription to every account, whole, under one filter with an empty name.
     pub fn everything() -> Self {
         Self::new(
             vec![Arc::new(AccountFilter::unconstrained(Bytes::new()))],
@@ -53,14 +59,17 @@ impl Subscription {
         )
     }
 
+    /// The filters, sorted by name.
     pub fn filters(&self) -> &[Arc<AccountFilter>] {
         &self.filters
     }
 
+    /// The bit of a match mask that stands for the filter at `index`. Above 64 filters several neighbouring filters share a bit.
     pub fn bit(&self, index: usize) -> u64 {
         1 << (index >> spread(self.filters.len()))
     }
 
+    /// The mask of the filters the event matches, one bit per [`bit`](Self::bit).
     pub fn mask_for(&self, event: &EventRef<'_, AccountMeta>) -> u64 {
         match self.filters.len() <= MASK_BITS {
             true => self.exact_mask(event),
@@ -87,6 +96,7 @@ impl Subscription {
             .map(|(index, _)| index)
     }
 
+    /// Pushes the event onto `frames` as one message: the names of the filters in `mask` that match, then the payload, sliced if the subscription slices.
     pub fn frame(&self, frames: &mut impl Framing, mask: u64, event: &EventRef<'_, AccountMeta>) {
         let names = self.names(mask, event);
         match self.slice.is_whole() {
@@ -98,6 +108,7 @@ impl Subscription {
         }
     }
 
+    /// The encoded names of the filters in `mask` that match the event. A bit shared by several filters is settled by matching each again.
     pub fn names<'s>(&'s self, mask: u64, event: &'s EventRef<'s, AccountMeta>) -> Names<'s> {
         Names {
             filters: &self.filters,

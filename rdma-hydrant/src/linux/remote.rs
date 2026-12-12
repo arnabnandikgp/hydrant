@@ -31,6 +31,7 @@ const ONLY_DEVICE: usize = 0;
 pub(super) const SETTLE_WITHIN: Duration = Duration::from_millis(500);
 const SETTLE_PAUSE: Duration = Duration::from_millis(2);
 
+/// The settings of a [`Remote`], started by [`Remote::dialing`] and finished by [`Dialing::connect`].
 pub struct Dialing<M: Schema, A> {
     addr: A,
     secret: Option<Secret>,
@@ -39,6 +40,7 @@ pub struct Dialing<M: Schema, A> {
 }
 
 impl<M: Schema, A: ToSocketAddrs> Dialing<M, A> {
+    /// Proves `secret` to the exporter and makes the exporter prove it. Both ends hold the same secret or neither does: otherwise connecting fails with [`ConnectError::Unauthenticated`]. The secret is cloned, and the reader keeps the clone for its seeks.
     pub fn secret(self, secret: &Secret) -> Self {
         Self {
             secret: Some(secret.clone()),
@@ -63,6 +65,13 @@ impl<M: Schema, A: ToSocketAddrs> Dialing<M, A> {
         }
     }
 
+    /// Connects to the exporter and returns a reader at the head of the stream: it receives the events exported from then on.
+    ///
+    /// Blocks for the TCP connection, the handshake, the registration of the ring with the device and the exporter's first write into the ring. Each wait is bounded by the handshake deadline.
+    ///
+    /// # Errors
+    ///
+    /// A [`ConnectError`] says why. On platforms other than Linux, always [`ConnectError::Io`] of kind `Unsupported`.
     pub fn connect(self) -> Result<Remote<M>, ConnectError> {
         Ok(Remote::start(
             self.addr,
@@ -77,6 +86,13 @@ impl<M: Schema, A: ToSocketAddrs> Dialing<M, A> {
     }
 }
 
+/// The reading end: a [`Source`] over a ring in this process that an exporter fills with RDMA writes.
+///
+/// `next` polls the ring and never blocks or sends anything. `park` spins for up to 20 ms instead of sleeping, because nothing wakes a reader when its ring is written. A reader that falls a whole ring behind is lapped, and `Next::Lapped` says where it resumes. `Next::Gone` means the exporter went away, or the ring held a frame that was sealed and malformed or whose checksum still failed after one second. `seek` is [`Remote::seek_to`] without the reason. Dropping the reader closes its connection, which the exporter takes as its leaving.
+///
+/// A frame is delivered only once the seal at each of its ends and its keyed 64-bit checksum match, so an event is never delivered half-landed or taken for another. The checksum is not a message authentication code: someone who watches the data path can work the key out, so it does not prove who wrote a frame, and the events cross the network in clear.
+///
+/// The reader [`Remote::connect`] returns copies each frame out of its ring once, checks that copy and lends payloads from it, so a later write to the ring cannot change what it delivered. The reader of [`Remote::connect_trusting`] lends from the ring itself.
 pub struct Remote<M: Schema> {
     addr: SocketAddr,
     secret: Option<Secret>,
@@ -89,6 +105,7 @@ pub struct Remote<M: Schema> {
 }
 
 impl<M: Schema> Remote<M> {
+    /// Starts the settings of a reader of the exporter at `addr`: no secret, and payloads copied out of the ring, unless set.
     pub fn dialing<A: ToSocketAddrs>(addr: A) -> Dialing<M, A> {
         Dialing {
             addr,
@@ -98,6 +115,7 @@ impl<M: Schema> Remote<M> {
         }
     }
 
+    /// A reader with no secret that copies payloads out of its ring: `Remote::dialing(addr).connect()`. See [`Dialing::connect`] for what blocks and what fails.
     pub fn connect(addr: impl ToSocketAddrs) -> Result<Self, ConnectError> {
         Self::dialing(addr).connect()
     }

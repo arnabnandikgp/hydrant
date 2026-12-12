@@ -1,3 +1,4 @@
+//! Opens a number of gRPC subscriptions to a daemon and prints messages, bytes, throughput and latency for each client.
 #[path = "support/mod.rs"]
 mod support;
 

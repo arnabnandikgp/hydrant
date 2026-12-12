@@ -4,16 +4,30 @@ const HEX_RADIX: u32 = 16;
 const NIBBLE_BITS: u32 = 4;
 const HEX_PAIR: usize = 2;
 
+/// A 32-byte secret shared by an exporter and its readers, set with [`Binding::secret`](crate::Binding::secret) and [`Dialing::secret`](crate::Dialing::secret).
+///
+/// When both ends hold the same secret, each proves it in the handshake with an HMAC-SHA-256 over a fresh nonce from each end and every handshake field, and refuses a peer that cannot: see [`ConnectError::Unauthenticated`](crate::ConnectError::Unauthenticated). The exporter checks a reader's proof before it attaches to the journal or creates a queue pair for it. A machine in the middle cannot change a handshake field without failing the proof, and a recorded handshake cannot be replayed. The secret never crosses the network, and the key that seals the frames crosses it masked with a value derived from the secret and the nonces.
+///
+/// The secret decides who is admitted and binds the handshake. It does not encrypt the events, which RoCE carries in clear, and it does not authenticate the frames on the data path.
+///
+/// `Debug` never shows the bytes, and they are overwritten with zeros when the value is dropped. The builders keep clones, which are wiped the same way.
 #[derive(Clone)]
 pub struct Secret([u8; Secret::BYTES]);
 
 impl Secret {
+    /// The length of a secret in bytes.
     pub const BYTES: usize = 32;
 
+    /// The secret with these bytes. The array is copied in, and the caller's copy is not wiped.
     pub fn from_bytes(bytes: [u8; Self::BYTES]) -> Self {
         Self(bytes)
     }
 
+    /// Reads a secret from a file that holds exactly 32 raw bytes, or 64 hex characters of either case with ASCII whitespace around them ignored. The buffer the file is read into is not wiped.
+    ///
+    /// # Errors
+    ///
+    /// The error of reading the file, or one of kind `InvalidData` when it holds neither.
     pub fn from_file(path: impl AsRef<Path>) -> io::Result<Self> {
         let contents = fs::read(path)?;
         Self::raw(&contents)

@@ -3,14 +3,19 @@ use {
     std::{fmt, io},
 };
 
+/// Why a [`Remote`](crate::Remote) did not connect. A later version may add a variant: match it with a wildcard arm.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum ConnectError {
+    /// The exporter answered, and no journal is being served in the directory it exports.
     NotServing,
+    /// The exported journal is not one this reader can read. The [`Why`] says what differs, for example the schema of the reader's type.
     Mismatch(Why),
+    /// The two ends did not prove the same [`Secret`](crate::Secret): one was given a secret and the other none, or the secrets differ. A reader reports it when the exporter refused it, and when the exporter failed to prove the secret to the reader.
     Unauthenticated,
     /// Every seat the exporter keeps for readers that start from a slot is taken; one may be free later.
     Busy,
+    /// Anything else: the address did not resolve or did not answer, no RDMA device carries the route to it, the handshake timed out or was not understood, as with a peer that speaks another version of it, or the exporter failed to attach the reader. On platforms other than Linux it is always this, with kind `Unsupported`.
     Io(io::Error),
 }
 
@@ -57,6 +62,7 @@ pub enum SeekError {
     Contested,
     /// The exporter no longer follows the journal this reader was admitted to: another was shared in its directory, of whatever shape. A slot of the one is no place in the other, so the reader is not moved and reads on where it was, to the end of its journal. A caller that wants the new journal connects again and starts it from a position of its own choosing.
     Reshared,
+    /// The new connection failed for another reason, which the [`ConnectError`] says.
     Failed(ConnectError),
 }
 

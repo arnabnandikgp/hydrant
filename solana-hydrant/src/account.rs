@@ -2,13 +2,24 @@
 use crate::account_event::AccountHeader;
 use {solana_pubkey::Pubkey, std::ops::Range};
 
+/// The schema tag of the daemon's journal, the bytes `ACCTv001`.
+///
+/// A reader gives it when it attaches, and a journal that carries another tag is refused with [`AttachError::Mismatch`](crate::AttachError::Mismatch).
 pub const SCHEMA: u64 = u64::from_le_bytes(*b"ACCTv001");
 
+/// The fixed-size record the journal keeps beside the payload of each account update.
+///
+/// The payload is a prefix, the account data and a suffix, which together are one encoded Yellowstone `SubscribeUpdate` without its filter names.
+/// The meta holds the fields a filter reads without decoding the payload, and the lengths that locate the data inside it.
+/// It is 80 bytes, `repr(C)`, and every bit pattern is a valid value, so a reader in another process can read it from shared memory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(C)]
 pub struct AccountMeta {
+    /// The account's address.
     pub pubkey: Pubkey,
+    /// The program that owns the account.
     pub owner: Pubkey,
+    /// The account's balance in lamports.
     pub lamports: u64,
     prefix_len: u8,
     suffix_len: u8,
@@ -17,6 +28,9 @@ pub struct AccountMeta {
 }
 
 impl AccountMeta {
+    /// Builds the meta of an update from its header and the lengths in bytes of the prefix and suffix around its data.
+    ///
+    /// Public only for the workspace's own use. Each length is stored in one byte, so it must be below 256: the daemon's encoders write at most 128 bytes each.
     #[cfg(feature = "server")]
     pub fn from_header(header: &AccountHeader, (prefix_len, suffix_len): (usize, usize)) -> Self {
         Self {
@@ -43,18 +57,28 @@ impl AccountMeta {
         }
     }
 
+    /// Whether the account holds a program.
     pub fn executable(&self) -> bool {
         self.executable != 0
     }
 
+    /// The bytes of the payload before the account data.
     pub fn prefix_len(&self) -> usize {
         usize::from(self.prefix_len)
     }
 
+    /// The bytes of the payload after the account data.
     pub fn suffix_len(&self) -> usize {
         usize::from(self.suffix_len)
     }
 
+    /// The range of the account data in a payload of `wire_len` bytes.
+    ///
+    /// `wire_len` must be at least [`prefix_len`](Self::prefix_len) plus [`suffix_len`](Self::suffix_len): check it first for a meta read from memory another process writes.
+    ///
+    /// # Panics
+    ///
+    /// In a build with overflow checks, if `wire_len` is below [`suffix_len`](Self::suffix_len). Without them the range returned is not inside the payload.
     pub fn data_range(&self, wire_len: usize) -> Range<usize> {
         self.prefix_len()..wire_len - self.suffix_len()
     }
@@ -62,18 +86,34 @@ impl AccountMeta {
 
 #[cfg(feature = "server")]
 impl AccountMeta {
+    /// Whether the update carries the signature of a transaction.
     pub fn signed(&self) -> bool {
         self.signed != 0
     }
 
+    /// The account data inside the payload `wire`.
+    ///
+    /// # Panics
+    ///
+    /// If `wire` is shorter than the prefix and suffix the meta names. A payload the daemon journaled with this meta never is.
     pub fn data<'w>(&self, wire: &'w [u8]) -> &'w [u8] {
         &wire[self.data_range(wire.len())]
     }
 
+    /// The bytes of the payload `wire` after the account data: the write version, the transaction signature, the slot, the bank id and the creation time, as protobuf fields.
+    ///
+    /// # Panics
+    ///
+    /// If `wire` is shorter than [`suffix_len`](Self::suffix_len).
     pub fn suffix<'w>(&self, wire: &'w [u8]) -> &'w [u8] {
         &wire[wire.len() - self.suffix_len()..]
     }
 
+    /// The write version the suffix of the payload `wire` carries: 0 when the suffix omits it, `None` when the suffix does not decode.
+    ///
+    /// # Panics
+    ///
+    /// If `wire` is shorter than [`suffix_len`](Self::suffix_len).
     pub fn write_version(&self, wire: &[u8]) -> Option<u64> {
         crate::suffix::decode(self.suffix(wire)).map(|found| found.write_version)
     }

@@ -6,10 +6,12 @@ use std::sync::{
     },
 };
 
+/// Stops an [`Exporter`](crate::Exporter) from another thread. It is taken with [`Exporter::stopper`](crate::Exporter::stopper) before the exporter serves, and its clones share one flag.
 #[derive(Clone, Debug, Default)]
 pub struct Stop(Arc<AtomicBool>);
 
 impl Stop {
+    /// Asks the exporter to stop, and returns at once. The exporter accepts no more readers, sends every reader the end of the stream and returns from [`Exporter::serve`](crate::Exporter::serve). A second call does nothing more.
     pub fn stop(&self) {
         self.0.store(true, Release);
     }
@@ -24,10 +26,15 @@ impl Stop {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Snapshot {
+    /// Readers being served right now, at the head and from a slot alike.
     pub readers: u64,
+    /// Events staged for readers since the exporter started. An event counts once for all the readers at the head together, and once more for each reader that started from a slot and is sent it. The exporter follows the journal only once a reader has connected, so events before that are not counted.
     pub events: u64,
+    /// Bytes posted to the readers' rings since the exporter started, summed over the readers. The framing around each event is counted.
     pub bytes: u64,
+    /// Times a reader fell a whole ring behind and was lapped, since the exporter started.
     pub lapped: u64,
+    /// Readers the exporter cut since it started: a write to them failed, they stopped acknowledging, or they reported more consumed than they were sent. A reader that closed its own connection is not counted.
     pub dropped: u64,
     /// Seats taken by readers that started from a slot, out of those the exporter allows.
     pub seats: u64,
@@ -55,6 +62,7 @@ pub(crate) struct Seating {
     pub(crate) contested: u64,
 }
 
+/// Reads what an [`Exporter`](crate::Exporter) counts. It is taken with [`Exporter::counters`](crate::Exporter::counters) before the exporter serves, and its clones read the same counts.
 #[derive(Clone, Debug, Default)]
 pub struct Counters(Arc<Counts>);
 
@@ -74,6 +82,7 @@ struct Counts {
 }
 
 impl Counters {
+    /// The counts as they stand. Each field is read on its own, so two fields can be from different moments. The serving thread publishes its counts after every turn that changed them, off the path of the events; the seat fields come from the door thread and are at most 20 ms old.
     pub fn snapshot(&self) -> Snapshot {
         let counts = &self.0;
         Snapshot {

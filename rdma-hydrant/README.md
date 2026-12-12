@@ -12,8 +12,9 @@ rdma-hydrant lets a reader on another machine follow a shared hydrant journal. A
 
 ## Requirements
 
-- Linux only. On other platforms every call returns `Unsupported`.
-- An RDMA NIC that speaks RoCE v2 on both machines, and `libibverbs.so.1` at run time.
+- Linux only. On other platforms the crate builds, and `bind` and `connect` return `Unsupported`.
+- An RDMA NIC that speaks RoCE v2 on both machines.
+- `libibverbs.so.1`, to build and to run: a binary that uses the crate links against it. It is the package `libibverbs1` on Debian and Ubuntu.
 
 ## Usage
 
@@ -23,15 +24,15 @@ Share the journal with `Pumped::shared`, then export it on the address of the RD
 use {hydrant::Pumped, rdma_hydrant::{Exporter, Pace}};
 
 let _pumped = Pumped::shared::<Message>(Path::new("/tmp/events"), Path::new("/tmp/share"))?;
-Exporter::<Message>::bind(Path::new("/tmp/share"), "192.168.1.5:9100")?.serve(Pace::Spinning)?;
+Exporter::<Message>::bind(Path::new("/tmp/share"), "192.168.1.5:9300")?.serve(Pace::Spinning)?;
 ```
 
-`Pace::Spinning` keeps a core busy for the lowest latency. `Pace::Parking` spins for 12 µs after the last event, then sleeps until the journal moves. Take `stopper()` and `counters()` before `serve` to stop the exporter from another thread and to read how many readers, events, bytes, laps and drops it has seen. The same snapshot shows the seats of the readers that started from a slot: `seats` taken, `replacing` for the seated readers a seek is replacing right now, `stagings` and `staging_bytes` for the staging buffers those readers pin, `busy` for the callers refused since the start because every seat was taken, and `contested` for the callers refused because another connection was already replacing the reader whose token they showed. The door thread keeps these, off the path of the events, and they are at most 20 ms old. Receive it on another machine:
+`Pace::Spinning` keeps a core busy for the lowest latency. `Pace::Parking` spins for 12 µs after the last event, then sleeps until the journal moves. While no reader at the head is connected it sleeps for 20 ms at a time instead, so a reader that started from a slot can then receive an event up to 20 ms late. Take `stopper()` and `counters()` before `serve` to stop the exporter from another thread and to read how many readers, events, bytes, laps and drops it has seen. The same snapshot shows the seats of the readers that started from a slot: `seats` taken, `replacing` for the seated readers a seek is replacing right now, `stagings` and `staging_bytes` for the staging buffers those readers pin, `busy` for the callers refused since the start because every seat was taken, and `contested` for the callers refused because another connection was already replacing the reader whose token they showed. The door thread keeps these, off the path of the events, and they are at most 20 ms old. Receive it on another machine:
 
 ```rust
 use {hydrant::{Received, Subscriber}, rdma_hydrant::Remote};
 
-let mut subscriber = Subscriber::over(Remote::<Message>::connect("192.168.1.5:9100")?);
+let mut subscriber = Subscriber::over(Remote::<Message>::connect("192.168.1.5:9300")?);
 loop {
     match subscriber.next() {
         Received::Event { header, payload } => println!("{} {}", header.id, payload.len()),
@@ -50,8 +51,8 @@ To admit only readers that hold a shared secret, give the same `Secret` to both 
 
 ```rust
 let secret = Secret::from_file("/etc/hydrant/rdma.secret")?;
-Exporter::<Message>::binding(Path::new("/tmp/share")).secret(&secret).bind("192.168.1.5:9100")?.serve(Pace::Spinning)?;
-let remote = Remote::<Message>::dialing("192.168.1.5:9100").secret(&secret).connect()?;
+Exporter::<Message>::binding(Path::new("/tmp/share")).secret(&secret).bind("192.168.1.5:9300")?.serve(Pace::Spinning)?;
+let remote = Remote::<Message>::dialing("192.168.1.5:9300").secret(&secret).connect()?;
 ```
 
 The file holds 64 hex characters or 32 raw bytes. `bind` and `connect` are the same builders without a secret, and `connect_trusting` is `dialing` with the unsafe `trusting()`.
@@ -60,8 +61,8 @@ The file holds 64 hex characters or 32 raw bytes. `bind` and `connect` are the s
 
 ```
 cargo run --release --example rdma -- publish /tmp/events
-cargo run --release --example rdma -- serve /tmp/events /tmp/share 192.168.1.5:9100
-cargo run --release --example rdma -- receive 192.168.1.5:9100
+cargo run --release --example rdma -- serve /tmp/events /tmp/share 192.168.1.5:9300
+cargo run --release --example rdma -- receive 192.168.1.5:9300
 ```
 
 Both examples take `--secret-file PATH` on the exporting and the receiving command.
@@ -69,8 +70,8 @@ Both examples take `--secret-file PATH` on the exporting and the receiving comma
 [`solana-hydrant/examples/rdma.rs`](../solana-hydrant/examples/rdma.rs) exports the journal of a running `solana-hydrant` daemon and prints its accounts on another machine:
 
 ```
-cargo run --release -p solana-hydrant --example solana-rdma -- export /tmp/share 192.168.1.5:9100
-cargo run --release -p solana-hydrant --example solana-rdma -- receive 192.168.1.5:9100 [SLOT]
+cargo run --release -p solana-hydrant --example solana-rdma -- export /tmp/share 192.168.1.5:9300
+cargo run --release -p solana-hydrant --example solana-rdma -- receive 192.168.1.5:9300 [SLOT]
 ```
 
 ## How it works
@@ -81,11 +82,11 @@ The serving thread follows the journal once. It copies each event once into one 
 
 A frame is a whole number of 64-byte lines: a seal and a header, the body, then a 64-bit checksum and the seal again in its last 16 bytes. The seal is a mix of the key and the frame's sequence, different for every frame. The checksum is keyed too and covers every byte of the frame; the exporter computes it over each chunk right after copying it. The reader delivers a frame only once both seals and the checksum match, and trusts nothing it reads before that. As it consumes a line it zeroes the two words that can hold a seal, the first and the last, so a seal left by an earlier lap never ends a later frame.
 
-A matching tail seal means the exporter sent the whole frame. If the checksum does not match yet, a write to the middle of the frame is still on its way, which can happen on a network or a bus that places packets out of order. The reader then reports nothing new and checks again on the next call. If the checksum still does not match after one second, the reader ends the stream as gone.
+A matching tail seal means the exporter sent the whole frame. If the checksum does not match yet, a write to the middle of the frame is still on its way, which can happen on a network or a bus that places packets out of order. The reader then reports nothing new and checks again on a later call, at least 10 µs on. If the checksum still does not match after one second, the reader ends the stream as gone.
 
-The reader keeps its consumed count at the start of the ring's memory. The exporter reads it with an RDMA read only when its own count says the ring may be full, so a reader that keeps up costs it nothing. A reader that falls a whole ring behind is lapped: it is skipped while it catches up, then told it was lapped and the journal position of the first event it receives next, and from there it follows the stream again. A reader that wants every event can `seek` back to where it was. The exporter never waits for a slow reader. It waits only for the NIC to finish a write it already posted before it reuses the staging that write reads. A reader that stops acknowledging is dropped after one acknowledgement timeout, and the others carry on. A reader that reports more consumed than it was sent whole is dropped too.
+The reader keeps its consumed count in a line of its own ahead of the ring. The exporter reads it with an RDMA read only when its own count says less than half of the ring is free, so a reader that keeps up costs it about one read for every half ring it is sent. A reader that falls a whole ring behind is lapped: it is skipped while it catches up, then told it was lapped and the journal position of the first event it receives next, and from there it follows the stream again. A reader that wants every event can `seek` back to where it was. The exporter never waits for a slow reader. It waits only for the NIC to finish a write it already posted before it reuses the staging that write reads. A reader that stops acknowledging is dropped after one acknowledgement timeout, and the others carry on. A reader that reports more consumed than it was sent whole is dropped too.
 
-All queue pairs share one completion queue that grows in blocks as readers arrive, and the consumed counts land in one array that also grows in blocks. Nothing else is kept per reader, and readers that start at the head are not capped. At most 32 readers that started from a slot are served at once, and one more is refused as busy; `Exporter::binding(dir).slot_readers(n)` sets another number. Each of them pins one staging buffer the size of its ring, which is the smallest power of two that holds two of the journal's largest events and at least 1 MiB: 32 seats pin 32 MiB for events up to 256 KiB and 512 MiB for events up to 4 MiB. A seat pins a second staging buffer while its reader seeks again, and never a third. Both are pinned from the moment the new connection is up until the old one is closed and its queue pair destroyed. `Remote` closes the old connection at once, the exporter cuts one still open after 10 s, or after what `replaced_within(duration)` sets, and the queue pair goes a few milliseconds later. So the most 32 seats can pin is twice the figures above, when every reader seeks at the same moment. A handshake in flight pins a queue pair and no staging. At most 256 handshakes run at once, and a caller past that waits; `handshakes(n)` sets another number.
+The queue pairs of the readers at the head share one completion queue that grows in blocks as readers arrive, and their consumed counts land in one array that also grows in blocks. Nothing else is kept per reader, and readers that start at the head are not capped. At most 32 readers that started from a slot are served at once, and one more is refused as busy; `Exporter::binding(dir).slot_readers(n)` sets another number. Each of them has a completion queue of its own and pins one staging buffer the size of its ring, which is the smallest power of two that holds two of the journal's largest events and at least 1 MiB: 32 seats pin 32 MiB for events up to 256 KiB and 512 MiB for events up to 4 MiB. A seat pins a second staging buffer while its reader seeks again, and never a third. Both are pinned from the moment the new connection is up until the old one is closed and its queue pair destroyed. `Remote` closes the old connection at once, the exporter cuts one still open after 10 s, or after what `replaced_within(duration)` sets, and the queue pair goes a few milliseconds later. So the most 32 seats can pin is twice the figures above, when every reader seeks at the same moment. A handshake in flight pins a queue pair and no staging. At most 256 handshakes run at once, and a caller past that waits; `handshakes(n)` sets another number.
 
 The TCP connection stays open for liveness: the reader treats its close as the exporter's end, and the exporter drops a reader whose connection closed. A stopped exporter sends every reader the end before it returns. It gives a reader that does not take the end about a second, then waits for the device to destroy every queue pair before it frees the memory they used. If the device has destroyed none for two seconds, it returns an error and leaves that memory mapped.
 

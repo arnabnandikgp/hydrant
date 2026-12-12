@@ -1,3 +1,5 @@
+//! Measures the time from a publish to the end of the payload copy, on the same machine and over RDMA. Linux only.
+
 #[cfg(target_os = "linux")]
 mod clock;
 #[cfg(target_os = "linux")]

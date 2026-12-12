@@ -1,3 +1,5 @@
+//! gRPC message framing: the traits a wire format writes its messages through, and the implementation that sends them uncompressed.
+
 use {
     bytes::{BufMut, Bytes, BytesMut},
     hydrant::journal::PayloadRef,
@@ -8,39 +10,54 @@ use {
     },
 };
 
+/// The default HTTP/2 maximum frame size, in bytes. A payload held in shared memory that is at least this long is sent by reference; a shorter one is copied.
 pub const HTTP2_FRAME_SIZE: usize = 16_384;
 pub(crate) const FRAME_HEADER_LEN: usize = 5;
 pub(crate) const FLUSH_LEN: usize = 2 * HTTP2_FRAME_SIZE;
 
+/// The outgoing gRPC messages of one stream: the protocol pushes messages and the stream's body takes the bytes to send.
+///
+/// [`Frames`] sends them as they are. The server uses a compressing implementation of its own for a client that negotiated gzip or zstd.
 pub trait Framing {
+    /// Appends one message whose bytes are `head` followed by `body`, behind the 5-byte gRPC prefix.
     fn push(&mut self, head: impl Head, body: impl Pieces);
+    /// Appends one message that is already encoded, behind the 5-byte gRPC prefix. The bytes are copied.
     fn push_message(&mut self, message: &[u8]);
+    /// True when enough is buffered to be worth sending without waiting for more.
     fn is_ready(&self) -> bool;
+    /// The next chunk of bytes to send, in the order pushed, or `None` when nothing is buffered.
     fn take(&mut self) -> Option<Bytes>;
 
+    /// [`take`](Self::take) for an implementation that may have to be polled again before it has a chunk. The default never returns `Pending`.
     #[inline(always)]
     fn poll_take(&mut self, _: &Context<'_>) -> Poll<Option<Bytes>> {
         Poll::Ready(self.take())
     }
 }
 
+/// The part of a message the protocol encodes itself, written before the payload: field tags, lengths and the event header.
 pub trait Head {
     /// Must equal the number of bytes `put` writes.
     fn len(&self) -> usize;
+    /// Writes the head to `out`.
     fn put(&self, out: &mut impl BufMut);
 
+    /// True when the head is no bytes.
     fn is_empty(&self) -> bool {
         self.len() == 0
     }
 }
 
+/// The payload of a message, as one or more runs of bytes.
 pub trait Pieces {
     /// Must equal the total length of the pieces either iterator yields.
     fn len(&self) -> usize;
+    /// The pieces borrowed, to be copied or compressed.
     fn copied(&self) -> impl Iterator<Item = &[u8]>;
     /// Some only when the bytes are shared memory, and then the same bytes as `copied`, in the same order.
     fn shared(&self) -> Option<impl Iterator<Item = Bytes>>;
 
+    /// True when the payload is no bytes.
     fn is_empty(&self) -> bool {
         self.len() == 0
     }
@@ -88,6 +105,7 @@ impl Pieces for PayloadRef<'_> {
     }
 }
 
+/// [`Framing`] without compression. Messages are copied into one buffer, except a shared payload of at least [`HTTP2_FRAME_SIZE`] bytes, which is queued by reference between the copied bytes around it.
 #[derive(Default)]
 pub struct Frames {
     small: BytesMut,

@@ -34,6 +34,9 @@ impl ScanOrder {
     }
 }
 
+/// The account lanes, fed from a capture. Public only for the workspace's benches.
+///
+/// A capture holds the cells in the order the ring was scanned, so a cell read from one lane right after a cell of another proves the lanes between them were empty then, which releases the updates held for ordering.
 #[derive(Default)]
 pub struct CaptureLanes {
     lanes: AccountLanes,
@@ -41,6 +44,7 @@ pub struct CaptureLanes {
 }
 
 impl CaptureLanes {
+    /// Takes the next cell of the capture, read from `lane`. A cell that failed to decode tears the update its lane was assembling.
     pub fn accept(
         &mut self,
         lane: usize,
@@ -51,18 +55,22 @@ impl CaptureLanes {
         self.lanes.accept(lane, cell, writer);
     }
 
+    /// The next update or gap that is ready to commit to the journal, if any.
     pub fn pop(&mut self) -> Option<Delivery<Sealed<AccountMeta>>> {
         self.lanes.pop()
     }
 
+    /// Every update and gap that is ready now, in order.
     pub fn drain(&mut self) -> impl Iterator<Item = Delivery<Sealed<AccountMeta>>> + '_ {
         self.lanes.drain()
     }
 
+    /// Ends the capture: abandons the updates still assembling, releases those held for ordering and queues the losses not yet reported as gaps.
     pub fn finish(&mut self, writer: &mut Writer<AccountMeta>) {
         self.lanes.finish(writer);
     }
 
+    /// As [`finish`](Self::finish), then queues one gap of `cause`. After `Cause::Reconnected` the cells that follow are taken as those of a new queue.
     pub fn close_with(&mut self, cause: Cause, writer: &mut Writer<AccountMeta>) {
         self.lanes.close_with(cause, writer);
     }
@@ -81,6 +89,7 @@ enum Replay {
     Finished,
 }
 
+/// Opens the capture file at `path` behind a buffer. Public only for the workspace's benches.
 pub fn open_reader(path: &Path) -> io::Result<CaptureReader<BufReader<File>>> {
     CaptureReader::new(BufReader::new(File::open(path)?))
 }
@@ -89,6 +98,9 @@ pub trait Stamped {
     fn next_stamp_ns(&mut self) -> Option<u64>;
 }
 
+/// A pump source that replays a capture file as fast as it is polled. Public only for the workspace's benches.
+///
+/// It ends at the end of the file. A record that cannot be read ends it too, after one `Torn` gap on lane 0.
 pub struct CaptureSource {
     replay: Replay,
     lanes: CaptureLanes,
@@ -96,6 +108,7 @@ pub struct CaptureSource {
 }
 
 impl CaptureSource {
+    /// Opens the capture file at `path` and reads its header.
     pub fn open(path: &Path) -> io::Result<Self> {
         Ok(Self {
             replay: Replay::Reading(open_reader(path)?),

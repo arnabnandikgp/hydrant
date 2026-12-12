@@ -95,6 +95,7 @@ impl Tally {
     }
 }
 
+/// The router of one shard: it indexes the filters of every session by pubkey, owner, memcmp window and data size, and keeps the rest on a scan list, so a record is offered only to the sessions that can match it. Public only for the workspace's benches.
 pub struct Routes {
     by_pubkey: KeyMap<Pubkey, Vec<Route>>,
     by_owner: KeyMap<Pubkey, Vec<Route>>,
@@ -112,6 +113,7 @@ impl Default for Routes {
 }
 
 impl Routes {
+    /// Empty routes whose maps hash with `keyed`.
     pub fn keyed(keyed: Keyed) -> Self {
         Self {
             by_pubkey: KeyMap::with_hasher(keyed),
@@ -149,16 +151,19 @@ impl Routes {
         tally.offer(&self.scanning, event, Via::Scan, turn);
     }
 
+    /// The routes on the scan list. For tests.
     #[cfg(test)]
     pub fn scanning(&self) -> usize {
         self.scanning.len()
     }
 
+    /// The routes of memcmp filters, indexed by window or not. For tests.
     #[cfg(test)]
     pub fn memcmp_routes(&self) -> usize {
         self.memcmp.routes()
     }
 
+    /// The distinct memcmp windows indexed. For tests.
     #[cfg(test)]
     pub fn memcmp_groups(&self) -> usize {
         self.memcmp.groups()

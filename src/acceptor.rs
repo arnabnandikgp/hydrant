@@ -71,8 +71,14 @@ impl fmt::Display for Endpoint {
     }
 }
 
+/// The error of a listener that could not be bound, naming the address it was
+/// asked for: a daemon binds several, and the kernel's text names none.
+pub fn naming(address: &dyn fmt::Display, error: io::Error) -> io::Error {
+    io::Error::new(error.kind(), format!("cannot listen on {address}: {error}"))
+}
+
 fn bind_tcp(address: SocketAddr) -> io::Result<Bound> {
-    let listener = StdTcpListener::bind(address)?;
+    let listener = StdTcpListener::bind(address).map_err(|error| naming(&address, error))?;
     listener.set_nonblocking(true)?;
     Ok(Bound {
         local: Endpoint::Tcp(listener.local_addr()?),
@@ -88,7 +94,7 @@ fn bind_unix(path: &PathBuf) -> io::Result<Bound> {
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
         _ => {}
     }
-    let listener = UnixListener::bind(path)?;
+    let listener = UnixListener::bind(path).map_err(|error| naming(&path.display(), error))?;
     let file = SocketFile(path.clone());
     fs::set_permissions(path, fs::Permissions::from_mode(SOCKET_MODE))?;
     Ok(Bound {

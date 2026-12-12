@@ -1,3 +1,7 @@
+//! The counters of a server and the Prometheus endpoint that exposes them.
+//!
+//! Every process exposes the journal series: `hydrant_events_total`, `hydrant_event_bytes_total`, `hydrant_rejected_cells`, `hydrant_retained_records`, `hydrant_retained_bytes`, `hydrant_gaps_total` by `cause`, `hydrant_version`, and the four a [`Vocabulary`] names. A gRPC server adds `hydrant_subscribers_active`, `hydrant_subscribers_joined_total`, `hydrant_lagged_closes_total`, `hydrant_stalled_resets_total`, `hydrant_open_connections`, `hydrant_dropped_connections_total`, `hydrant_authorized_total`, `hydrant_unauthorized_total`, `hydrant_closed_subscribers_messages_total`, `hydrant_closed_subscribers_bytes_total`, `hydrant_session_closes_total` by `reason`, and `hydrant_subscriber_messages_total`, `hydrant_subscriber_bytes_total` and `hydrant_subscriber_streams` by `subscriber`.
+
 mod census;
 mod stats;
 pub(crate) mod traffic;
@@ -45,18 +49,29 @@ impl Display for Kind {
     }
 }
 
+/// The help texts and the metric names that differ between protocols, so that each can speak of its own events. A protocol names one as [`Protocol::VOCABULARY`](crate::protocol::Protocol::VOCABULARY).
 pub struct Vocabulary {
+    /// The help text of `hydrant_events_total`.
     pub events: &'static str,
+    /// The help text of `hydrant_event_bytes_total`.
     pub event_bytes: &'static str,
+    /// The counter of events lost to gaps.
     pub lost: Series,
+    /// The gauge of the oldest position a replay is complete from, 0 before the first event.
     pub oldest: Series,
+    /// The gauge of the newest position seen minus the oldest complete one, plus one.
     pub window: Series,
+    /// The counter of events dropped before the journal, which a [`Discarded`] counts.
     pub discarded: Series,
+    /// The label pairs of the `hydrant_version` gauge, whose value is always 1.
     pub version: fn() -> Vec<(&'static str, &'static str)>,
 }
 
+/// The name and help text of one metric.
 pub struct Series {
+    /// The metric name as exposed.
     pub name: &'static str,
+    /// The text of its `# HELP` line.
     pub help: &'static str,
 }
 
@@ -387,6 +402,9 @@ fn is_timeout(error: &io::Error) -> bool {
     )
 }
 
+/// The Prometheus endpoint: it answers `GET /metrics` over HTTP/1.1 with the text exposition of a [`Stats`] and closes the connection.
+///
+/// Another path is answered 404 and another method 405. One exchange has 5 s in all, and at most 8 run at once: a connection beyond them is closed unanswered.
 pub struct Scrapes<M> {
     listener: TcpListener,
     stats: Stats<M>,
@@ -394,12 +412,14 @@ pub struct Scrapes<M> {
 }
 
 impl<M: Send + Sync + 'static> Scrapes<M> {
+    /// Binds the endpoint to `address` and prints the address bound on standard output. Nothing is answered before [`spawn`](Self::spawn).
     pub fn bind(
         address: SocketAddr,
         stats: Stats<M>,
         shutdown: ShutdownSignal,
     ) -> io::Result<Self> {
-        let listener = TcpListener::bind(address)?;
+        let listener = TcpListener::bind(address)
+            .map_err(|error| hydrant::acceptor::naming(&address, error))?;
         println!("metrics: listening on {}", listener.local_addr()?);
         listener.set_nonblocking(true)?;
         Ok(Self {
@@ -409,6 +429,7 @@ impl<M: Send + Sync + 'static> Scrapes<M> {
         })
     }
 
+    /// Starts the thread that answers scrapes until the shutdown signal is requested, which it notices within 100 ms. The thread drops `open` when it ends: pass `None` unless something waits for that.
     pub fn spawn(self, open: Option<Open>) -> io::Result<()> {
         thread::Builder::new()
             .name("hydrant-metrics".into())

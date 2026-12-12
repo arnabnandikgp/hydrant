@@ -1,3 +1,5 @@
+//! The streams open on one connection, tracked so that a stalled one can be reset.
+
 use {
     hydrant::shard::Evict,
     std::{cell::Cell, rc::Rc},
@@ -39,6 +41,7 @@ struct Opened {
     live: std::cell::RefCell<Vec<std::rc::Weak<StalledTask>>>,
 }
 
+/// The streams open on one connection. A clone shares them. Public for the workspace's own use: build one with `default()` for each connection and pass it to [`Served::new`](crate::http2::Served::new).
 #[derive(Clone, Default)]
 pub struct Streams(Rc<Opened>);
 

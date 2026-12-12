@@ -5,6 +5,7 @@ const RING_FLOOR: usize = 1 << 20;
 const LARGEST_RECORDED_PAYLOAD: usize = u32::MAX as usize;
 const LARGEST_RING: usize = smallest_ring(frame_bytes(LARGEST_RECORDED_PAYLOAD + LINE));
 
+/// The shape of a reader's ring: its capacity and the longest frame it carries. The exporter offers one in the handshake, and the reader accepts it only through [`Shape::new`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Shape {
     capacity: usize,
@@ -12,6 +13,7 @@ pub struct Shape {
 }
 
 impl Shape {
+    /// The shape an exporter offers for a journal whose largest payload is `largest_payload` bytes under metadata `M`: the smallest power of two that holds two of the longest frames, and at least 1 MiB. A journal records payloads of at most `u32::MAX` bytes.
     pub fn offered<M>(largest_payload: usize) -> Self {
         let largest_frame = frame_bytes(event_body::<M>(largest_payload));
         Self {
@@ -20,6 +22,7 @@ impl Shape {
         }
     }
 
+    /// A shape a peer sent, or `None` unless `largest_frame` is a positive multiple of [`LINE`](super::LINE) and `capacity` is a power of two that holds at least two such frames and is no larger than the ring offered for the largest payload a journal records.
     pub fn new(capacity: usize, largest_frame: usize) -> Option<Self> {
         let framed = largest_frame >= LINE && largest_frame.is_multiple_of(LINE);
         let bounded = smallest_ring(largest_frame)..=LARGEST_RING;
@@ -30,10 +33,12 @@ impl Shape {
         })
     }
 
+    /// The size of the ring in bytes, a power of two.
     pub fn capacity(&self) -> usize {
         self.capacity
     }
 
+    /// The longest frame the ring carries in bytes, a multiple of [`LINE`](super::LINE).
     pub fn largest_frame(&self) -> usize {
         self.largest_frame
     }

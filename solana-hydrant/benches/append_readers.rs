@@ -1,3 +1,4 @@
+//! Times journal appends of a capture's updates while reader threads read the journal in one of four ways.
 #[path = "support/mod.rs"]
 mod support;
 

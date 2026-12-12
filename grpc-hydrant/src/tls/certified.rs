@@ -26,6 +26,7 @@ const PREFERENCE: [Cipher; 3] = [
 
 type Stamp = Option<(SystemTime, SystemTime)>;
 
+/// A certificate and key loaded for serving, with the files they came from. Each shard holds a clone and reads the files again on a TLS accept after either modification time changed, looking at most once a second. A pair that fails to load keeps the previous one and logs a line. Linux only.
 #[derive(Clone)]
 pub struct Certified {
     files: TlsConfig,

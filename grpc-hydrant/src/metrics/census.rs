@@ -51,6 +51,7 @@ impl Roster {
     }
 }
 
+/// The census of a server's subscribers: how many have a subscription open, why sessions closed, how many requests were authorized, and what each subscriber was sent. A clone shares the counts. Outside this crate it is only built and handed to [`ServeConfig`](crate::serve::ServeConfig).
 #[derive(Default)]
 pub struct Subscribers {
     roster: Arc<Roster>,

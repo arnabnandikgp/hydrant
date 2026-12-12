@@ -11,6 +11,7 @@ use {
     },
 };
 
+/// What the metrics are read from at each scrape. A clone reads the same sources.
 pub struct Stats<M> {
     pub(crate) observer: Observer<M>,
     pub(crate) subscribers: Subscribers,
@@ -21,6 +22,7 @@ pub struct Stats<M> {
     pub(crate) vocabulary: &'static Vocabulary,
 }
 
+/// A counter of events dropped before they reached the journal, exposed under the name of [`Vocabulary::discarded`]. A clone counts into the same total.
 #[derive(Clone, Default)]
 pub struct Discarded(Arc<AtomicU64>);
 
@@ -41,6 +43,7 @@ impl<M> Stats<M> {
         }
     }
 
+    /// Stats for a process that writes a journal and serves no gRPC: its endpoint exposes the journal series alone, without the subscriber and connection series.
     pub fn journal_only(
         observer: Observer<M>,
         discarded: Discarded,
@@ -89,10 +92,12 @@ impl<M> Clone for Stats<M> {
 }
 
 impl Discarded {
+    /// Counts one dropped event.
     pub fn record(&self) {
         self.0.fetch_add(1, Relaxed);
     }
 
+    /// The events counted so far.
     pub fn count(&self) -> u64 {
         self.0.load(Relaxed)
     }

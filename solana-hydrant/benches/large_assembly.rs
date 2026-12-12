@@ -1,3 +1,4 @@
+//! Times the assembly of one 10 MiB account update into the journal against a copy of the same bytes.
 use {
     hydrant::{
         journal::{JournalConfig, Opened, Sealed, SweepStats, Writer, open},

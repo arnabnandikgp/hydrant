@@ -11,6 +11,7 @@ use {
     },
 };
 
+/// A filter name encoded as the `filters` field of a `SubscribeUpdate`. Public only for the workspace's benches.
 pub fn filter_name(name: &str) -> Bytes {
     let mut buf = BytesMut::with_capacity(key_len(UPDATE_FILTERS) + 1 + name.len());
     encoding::string::encode(UPDATE_FILTERS, &name.to_owned(), &mut buf);

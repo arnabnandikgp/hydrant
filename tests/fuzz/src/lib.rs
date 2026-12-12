@@ -1,4 +1,7 @@
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "the solana-hydrant sources are included whole and the targets use part of them"
+)]
 
 #[path = "../../../solana-hydrant/src"]
 mod geyser {

@@ -14,14 +14,19 @@ const IV_LEN: usize = 12;
 const LARGEST: usize = 56;
 const SEQUENCE_LEN: usize = 8;
 
+/// A cipher the kernel can encrypt TLS 1.3 records with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cipher {
+    /// AES-128-GCM.
     Aes128Gcm,
+    /// AES-256-GCM.
     Aes256Gcm,
+    /// ChaCha20-Poly1305.
     Chacha20Poly1305,
 }
 
 impl Cipher {
+    /// Every cipher.
     pub const ALL: [Self; 3] = [Self::Aes128Gcm, Self::Aes256Gcm, Self::Chacha20Poly1305];
 
     fn kernel_id(self) -> u16 {

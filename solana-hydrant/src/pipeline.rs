@@ -17,8 +17,11 @@ use {
     tokio::{runtime::Builder, task::LocalSet},
 };
 
+/// The journal and the number of shards of an in-process pipeline. Public only for the workspace's benches.
 pub struct PipelineConfig {
+    /// The journal to open. Its ports are set to one per shard and one spare.
     pub journal: JournalConfig,
+    /// The number of shard threads, 1 by default.
     pub shards: usize,
 }
 
@@ -84,6 +87,13 @@ impl<T> Future for Collect<T> {
 
 type Collected<T> = (ShardReport, Vec<T>, Close);
 
+/// Runs `source` through a pump, a journal and shard threads in this process until the source ends, and returns what each shard's one session received, mapped by `project`. Public only for the workspace's benches.
+///
+/// Each session subscribes to everything. It blocks until the pump and every shard have finished.
+///
+/// # Panics
+///
+/// If the pump thread or a shard thread panicked: the panic is passed on.
 pub fn run<T: Send + 'static>(
     source: impl Source<Meta = AccountMeta>,
     config: PipelineConfig,
