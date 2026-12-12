@@ -176,7 +176,7 @@ fn assembled(path: &Path) -> Vec<Account> {
             if let Delivery::Update { output, .. } = &delivery {
                 let wire = writer.wire(output);
                 let data = output.meta().data(wire).to_vec();
-                if let Some(header) = AccountHeader::from_wire(wire, output.position(), 1) {
+                if let Some(header) = AccountHeader::from_wire(wire, output.position()) {
                     let meta = *output.meta();
                     let (prefix, suffix) = (
                         wire[..meta.prefix_len()].to_vec(),
@@ -333,11 +333,7 @@ fn append(
             account.meta
         }
         Path_::Sealing => {
-            let header = AccountHeader {
-                published_at_ns: stamp,
-                ..account.header
-            };
-            <AccountUpdate as Assembled>::seal(&header, &mut frame, clock)
+            <AccountUpdate as Assembled>::seal(&account.header, stamp, &mut frame, clock)
         }
     };
     writer.commit(Sealed::new(draft, meta, account.header.slot));

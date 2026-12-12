@@ -32,7 +32,6 @@ fn main() -> Result<(), Box<dyn Error>> {
 
 fn header(slot: u64) -> AccountHeader {
     AccountHeader {
-        published_at_ns: 0,
         slot,
         bank_id: 0,
         write_version: slot,

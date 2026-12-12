@@ -155,7 +155,6 @@ pub async fn connect(server: &Server) -> Client {
 
 pub fn header(slot: u64, write_version: u64) -> AccountHeader {
     AccountHeader {
-        published_at_ns: 0,
         slot,
         bank_id: 0,
         write_version,
@@ -217,12 +216,18 @@ pub fn fresh_origin() -> Origin {
     }
 }
 
+pub const NO_STAMP: u64 = 0;
+
 pub fn split(header: &AccountHeader, data: &[u8]) -> Vec<Vec<u8>> {
-    encode_chunks::<AccountUpdate>(header, data, Origin::default(), header.published_at_ns)
+    split_stamped(header, data, NO_STAMP)
+}
+
+pub fn split_stamped(header: &AccountHeader, data: &[u8], stamp: u64) -> Vec<Vec<u8>> {
+    encode_chunks::<AccountUpdate>(header, data, Origin::default(), stamp)
 }
 
 pub fn split_on_a_fresh_lane(header: &AccountHeader, data: &[u8]) -> Vec<Vec<u8>> {
-    encode_chunks::<AccountUpdate>(header, data, fresh_origin(), header.published_at_ns)
+    encode_chunks::<AccountUpdate>(header, data, fresh_origin(), NO_STAMP)
 }
 
 pub fn capture() -> PathBuf {
@@ -294,7 +299,7 @@ impl Update {
 
     fn of_record(meta: &AccountMeta, position: u64, wire: &[u8]) -> Self {
         Self {
-            header: AccountHeader::from_wire(wire, position, 0).expect("an account update"),
+            header: AccountHeader::from_wire(wire, position).expect("an account update"),
             meta: *meta,
             wire: Bytes::copy_from_slice(wire),
         }

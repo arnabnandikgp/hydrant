@@ -64,7 +64,6 @@ fn header(write_version: u64, at: Duration) -> AccountHeader {
         Pubkey::new_from_array(bytes)
     };
     AccountHeader {
-        published_at_ns: 0,
         slot: 1 + (at.as_millis() / SLOT_EVERY.as_millis()) as u64,
         bank_id: 0,
         write_version,

@@ -269,7 +269,7 @@ impl<E: Assembled> Lanes<E> {
         };
         match progress {
             Ok(Progress::Complete(header, draft)) => {
-                let output = self.seal(&header, draft, writer);
+                let output = self.seal(&header, cell.stamp(), draft, writer);
                 self.hold(header, output, reading);
             }
             Ok(Progress::Partial) => {}
@@ -280,10 +280,11 @@ impl<E: Assembled> Lanes<E> {
     fn seal(
         &self,
         header: &E::Header,
+        stamp: u64,
         mut draft: Draft,
         writer: &mut Writer<E::Meta>,
     ) -> Sealed<E::Meta> {
-        let meta = E::seal(header, &mut writer.frame(&mut draft), &self.clock);
+        let meta = E::seal(header, stamp, &mut writer.frame(&mut draft), &self.clock);
         Sealed::new(draft, meta, E::position(header))
     }
 

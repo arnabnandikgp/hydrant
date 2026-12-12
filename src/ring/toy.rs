@@ -176,14 +176,19 @@ macro_rules! toy_event {
         impl Assembled for $name {
             type Meta = $meta;
 
-            fn unwire(wire: $wire, _published_at_ns: u64) -> $header {
+            fn unwire(wire: $wire) -> $header {
                 $header {
                     key: wire.key,
                     version: wire.version,
                 }
             }
 
-            fn seal(header: &$header, _frame: &mut FrameMut<'_>, _clock: &SweepClock) -> $meta {
+            fn seal(
+                header: &$header,
+                _published_at_ns: u64,
+                _frame: &mut FrameMut<'_>,
+                _clock: &SweepClock,
+            ) -> $meta {
                 $meta {
                     key: header.key,
                     version: header.version,

@@ -57,11 +57,17 @@ pub trait Assembled: Publishable {
     /// One cell of data and both bounds must fit 16 KiB, the slack a journal opened for `MAX_PAYLOAD` leaves: a reader of an event that needs more does not compile.
     const SUFFIX_BOUND: usize = 0;
 
-    /// Called on every cell with its stamp, equal on all cells of one update: it must return equal headers for them, or the update tears.
-    fn unwire(wire: Self::Wire, published_at_ns: u64) -> Self::Header;
+    /// Called on every cell: it must return equal headers for the cells of one update, or the update tears.
+    fn unwire(wire: Self::Wire) -> Self::Header;
     /// Called once per complete update, with all its data in the frame, before it is held for ordering.
+    /// `published_at_ns` is the stamp the publishing lane gave every cell of the update, its monotonic clock at publish, or 0 when the cells carry none.
     /// `clock` is refreshed every 64 cells and when the ring is idle, so read the time from it and not from the system.
-    fn seal(header: &Self::Header, frame: &mut FrameMut<'_>, clock: &SweepClock) -> Self::Meta;
+    fn seal(
+        header: &Self::Header,
+        published_at_ns: u64,
+        frame: &mut FrameMut<'_>,
+        clock: &SweepClock,
+    ) -> Self::Meta;
     /// Whether `earlier` must be delivered before `later`: an update is withheld while an update that precedes it is still assembling on any lane, held on another lane with a tied stamp, or first in line on another lane with a later stamp.
     /// It must never answer true both ways round for two updates, and an update that precedes another on its own lane must have been published first.
     /// A true answer for unrelated updates delays `later` until `earlier` has been delivered or torn.

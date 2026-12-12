@@ -21,9 +21,8 @@ impl Assembled for AccountUpdate {
     const PREFIX_BOUND: usize = MAX_PREFIX;
     const SUFFIX_BOUND: usize = MAX_SUFFIX;
 
-    fn unwire(wire: AccountWire, published_at_ns: u64) -> AccountHeader {
+    fn unwire(wire: AccountWire) -> AccountHeader {
         AccountHeader {
-            published_at_ns,
             slot: wire.slot,
             bank_id: wire.bank_id,
             write_version: wire.write_version,
@@ -37,16 +36,17 @@ impl Assembled for AccountUpdate {
         }
     }
 
-    fn seal(header: &AccountHeader, frame: &mut FrameMut<'_>, clock: &SweepClock) -> AccountMeta {
+    fn seal(
+        header: &AccountHeader,
+        published_at_ns: u64,
+        frame: &mut FrameMut<'_>,
+        clock: &SweepClock,
+    ) -> AccountMeta {
         let mut prefix = [0; Self::PREFIX_BOUND];
         let prefix_len = encode_prefix(header, frame.data().len(), &mut prefix);
         frame.put_prefix(&prefix[..prefix_len]);
         let mut suffix = [0; Self::SUFFIX_BOUND];
-        let suffix_len = encode_suffix(
-            header,
-            clock.realtime_ns(header.published_at_ns),
-            &mut suffix,
-        );
+        let suffix_len = encode_suffix(header, clock.realtime_ns(published_at_ns), &mut suffix);
         frame.put_suffix(&suffix[..suffix_len]);
         AccountMeta::from_header(header, (prefix_len, suffix_len))
     }

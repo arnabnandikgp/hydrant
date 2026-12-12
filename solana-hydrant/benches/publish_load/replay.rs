@@ -32,7 +32,7 @@ pub fn run(publisher: &mut AccountPublisher, path: &Path, pace: Pace) -> io::Res
         let lane = record.lane as usize;
         let cell = record.decode();
         if let Ok(cell) = &cell {
-            stamp = cell.header().published_at_ns;
+            stamp = cell.stamp();
         }
         lanes.accept(lane, cell, &mut writer);
         for delivery in lanes.drain() {
@@ -44,10 +44,10 @@ pub fn run(publisher: &mut AccountPublisher, path: &Path, pace: Pace) -> io::Res
             };
             let meta = *account.meta();
             let wire = writer.wire(&account);
-            if let Some(header) = AccountHeader::from_wire(wire, account.position(), stamp) {
+            if let Some(header) = AccountHeader::from_wire(wire, account.position()) {
                 if let Pace::Realtime = pace {
-                    let first = *first_published_at.get_or_insert(header.published_at_ns);
-                    let due = Duration::from_nanos(header.published_at_ns.saturating_sub(first));
+                    let first = *first_published_at.get_or_insert(stamp);
+                    let due = Duration::from_nanos(stamp.saturating_sub(first));
                     thread::sleep(due.saturating_sub(started.elapsed()));
                 }
                 let data = meta.data(wire);

@@ -234,9 +234,11 @@ fn a_rent_epoch_survives_the_ring_cell() {
 
 const OFFSET_NS: i64 = 1_700_000_000_123_456_789;
 
-fn assembled_through(mut lanes: AccountLanes, header: &AccountHeader) -> Update {
+const STAMP_NS: u64 = 5_000_000_007;
+
+fn assembled_through(mut lanes: AccountLanes, stamp: u64) -> Update {
     let mut writer: Writer<_> = support::writer();
-    for chunk in support::split(header, &[1, 2, 3]) {
+    for chunk in support::split_stamped(&support::header(9, 4), &[1, 2, 3], stamp) {
         lanes.accept(0, Cell::decode(&chunk), &mut writer);
     }
     lanes.idle();
@@ -261,13 +263,9 @@ fn wall_ns() -> u64 {
 
 #[test]
 fn created_at_is_derived_from_the_publish_time() {
-    let header = AccountHeader {
-        published_at_ns: 5_000_000_007,
-        ..support::header(9, 4)
-    };
     let lanes = AccountLanes::sampling(0, || SweepClock::with_offset(OFFSET_NS));
-    let update = assembled_through(lanes, &header);
-    assert_eq!(created_at_ns(&update), 5_000_000_007 + OFFSET_NS as u64);
+    let update = assembled_through(lanes, STAMP_NS);
+    assert_eq!(created_at_ns(&update), STAMP_NS + OFFSET_NS as u64);
 }
 
 #[test]
@@ -277,7 +275,7 @@ fn created_at_falls_back_to_the_realtime_clock_without_a_publish_time() {
         AccountLanes::default(),
     ] {
         let before = wall_ns();
-        let update = assembled_through(lanes, &support::header(9, 4));
+        let update = assembled_through(lanes, support::NO_STAMP);
         let after = wall_ns();
         assert!((before..=after).contains(&created_at_ns(&update)));
     }
@@ -285,12 +283,8 @@ fn created_at_falls_back_to_the_realtime_clock_without_a_publish_time() {
 
 #[test]
 fn a_capture_replay_ignores_the_recorded_monotonic_stamps() {
-    let header = AccountHeader {
-        published_at_ns: 5_000_000_007,
-        ..support::header(9, 4)
-    };
     let before = wall_ns();
-    let update = assembled_through(AccountLanes::default(), &header);
+    let update = assembled_through(AccountLanes::default(), STAMP_NS);
     let after = wall_ns();
     assert!((before..=after).contains(&created_at_ns(&update)));
 }
