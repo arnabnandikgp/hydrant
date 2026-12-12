@@ -191,8 +191,7 @@ impl From<&Followed<'_, AccountMeta>> for Stored {
 
 impl Stored {
     pub(crate) fn data_range(&self) -> Option<Range<usize>> {
-        let framing = self.meta.prefix_len().checked_add(self.meta.suffix_len())?;
-        (framing <= self.len).then(|| self.meta.data_range(self.len))
+        self.meta.data_range(self.len)
     }
 }
 
