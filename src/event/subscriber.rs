@@ -45,7 +45,7 @@ impl<E: Event + Plain, S: Source<E>> Subscriber<E, S> {
     ///
     /// The payload is lent by the source when it can lend, and otherwise copied into a buffer the subscriber keeps. No event is passed over in silence:
     ///
-    /// - An event whose payload was evicted before it could be copied whole is not returned: the call goes on to what follows, which is the `Lapped` that reports it.
+    /// - An event whose payload was evicted before it could be copied whole is not returned: the call goes on to what follows, which is the `Lapped` that reports it, or `Ended` when the journal could not be read.
     /// - An event whose payload the source refuses to copy, because the buffer could not grow to hold it or because the record places its payload outside the journal, is returned as a `Gap` of cause [`Cause::Abandoned`] that resumes one past the event's horizon, and the subscriber reads on.
     #[expect(clippy::should_implement_trait, reason = "next borrows the subscriber")]
     pub fn next(&mut self) -> Received<'_, E> {

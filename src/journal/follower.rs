@@ -47,6 +47,7 @@ const LARGE_TAG: u32 = 1;
 const EVENT_TAG: u32 = 0;
 const GAP_TAG: u32 = 1;
 const LARGEST_RECORDED: u64 = u32::MAX as u64;
+const UNREADABLE: u64 = u64::MAX;
 
 const _: () = {
     assert!(offset_of!(Record<[u64; 10]>, payload) == PAYLOAD_TAG_AT);
@@ -159,6 +160,8 @@ pub enum Copied {
     /// The whole range was copied, and the payload was still kept after the copy: the bytes are the payload's.
     Whole,
     /// The payload was evicted before or during the copy, or the journal could not be read. What the destination holds is unspecified.
+    ///
+    /// The `next` that follows reports the loss: `Lapped` when the payload was evicted, `Gone` when the journal could not be read.
     Lapped,
     /// Nothing was copied: the range does not lie inside the payload of the event returned last, the destination has another length, or the vector could not grow.
     Refused,
@@ -265,6 +268,7 @@ enum Located {
     Idle,
     Ended(Ended),
     Lapped,
+    Unreadable,
 }
 
 enum Advance {
@@ -403,14 +407,28 @@ impl<M: Plain, T: Transport> Follower<M, T> {
 
     fn fetch(&mut self, held: &Held, at: u64, spare: &mut Spare<'_>) -> Copied {
         if self.transport.copy(at, spare).is_err() || !spare.is_full() {
-            self.gone = true;
-            return Copied::Lapped;
+            return self.unreadable();
         }
         atomic::fence(Acquire);
         match self.holds(held.slot, held.number) {
             true => Copied::Whole,
-            false => Copied::Lapped,
+            false => self.evicted(held),
         }
+    }
+
+    // the cursor goes back to the event, so the `next` that follows finds its segment evicted and answers `Lapped`: left one past the event, it stands in the segment after when the event was the last its own could hold, and that segment may still be kept
+    #[cold]
+    fn evicted(&mut self, held: &Held) -> Copied {
+        self.cursor = held.seq;
+        Copied::Lapped
+    }
+
+    // the cursor goes past any head, so the `next` that follows answers `Gone` and never the event after the one whose payload could not be read
+    #[cold]
+    fn unreadable(&mut self) -> Copied {
+        self.gone = true;
+        self.cursor = UNREADABLE;
+        Copied::Lapped
     }
 
     /// Waits for the head to pass the cursor: it spins for 12 µs and then sleeps for a bounded time.
@@ -489,6 +507,7 @@ impl<M: Plain, T: Transport> Follower<M, T> {
                 Located::Idle => return Advance::Idle,
                 Located::Ended(ended) => return Advance::Ended(ended),
                 Located::Lapped => return Advance::Lapped,
+                Located::Unreadable => return Advance::Failed,
             }
         }
     }
@@ -498,6 +517,7 @@ impl<M: Plain, T: Transport> Follower<M, T> {
         let head = word & SEQ_MASK;
         if self.cursor >= head {
             return match word & CLOSED {
+                _ if self.cursor == UNREADABLE => Located::Unreadable,
                 0 => Located::Idle,
                 _ => Located::Ended(self.ended()),
             };
