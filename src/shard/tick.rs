@@ -9,11 +9,13 @@ use {
 const TICKS_PER_PING_INTERVAL: u32 = 4;
 const SHORTEST_PERIOD: Duration = Duration::from_nanos(1);
 
+/// The interval at which a ticking shard pings each session, a quarter of which is the period at which it looks for stalled ones.
 pub struct Tick {
     ping_interval: Duration,
 }
 
 impl Tick {
+    /// A tick with this ping interval. An interval too long for the clock to count never ticks.
     pub fn new(ping_interval: Duration) -> Self {
         Self { ping_interval }
     }

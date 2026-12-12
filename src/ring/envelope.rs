@@ -105,11 +105,11 @@ impl<E: Event> Publishable for Envelope<E> {
 impl<E: Event> Assembled for Envelope<E> {
     type Meta = E;
 
-    fn unwire(wire: E, _: u64) -> E {
+    fn unwire(wire: E) -> E {
         wire
     }
 
-    fn seal(header: &E, _: &mut FrameMut<'_>, _: &SweepClock) -> E {
+    fn seal(header: &E, _: u64, _: &mut FrameMut<'_>, _: &SweepClock) -> E {
         *header
     }
 

@@ -40,6 +40,15 @@ const LINGER: Duration = Duration::from_millis(150);
 const NO_LINGER: Duration = Duration::ZERO;
 const MTU: u32 = 3;
 const SECRET_BYTE: u8 = 0x5a;
+const ROUNDS: u32 = 200;
+const PARKED_AFTER: Duration = Duration::from_millis(2);
+const REST: u32 = 20;
+const PROMPT: Duration = Duration::from_millis(5);
+const QUIET: Duration = Duration::from_millis(500);
+const BUSY: Duration = Duration::from_millis(100);
+const UNDER_LOAD: Duration = Duration::from_millis(200);
+const STOP_WITHIN: Duration = Duration::from_secs(2);
+const STOP_PATIENCE: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy)]
 #[repr(C)]
@@ -116,6 +125,14 @@ impl Served {
         self.written
     }
 
+    /// Writes one more event, of `payload`, in a sweep of its own.
+    fn write_one(&mut self, payload: &[u8]) {
+        self.written += 1;
+        let slot = self.written;
+        self.writer.put(payload, Id(slot), slot);
+        self.writer.end_sweep(SweepStats::default());
+    }
+
     /// Starts a connection from the first slot the journal holds whole, on the seat of the reader `replacing` was issued to when it is given.
     fn start(&self, replacing: Option<Token>) -> Result<Remote<Id>, Unstarted> {
         let moving = Moving {
@@ -190,6 +207,31 @@ fn reads_to(remote: &mut Remote<Id>, last: u64) -> bool {
         }
     }
     false
+}
+
+/// Reads without parking until the event at `last`, and says how long after `began` it came, when it did.
+fn spins_to(remote: &mut Remote<Id>, last: u64, began: Instant) -> Option<Duration> {
+    while began.elapsed() < PATIENCE {
+        match remote.next() {
+            Next::Event(event) if event.meta.0 == last => return Some(began.elapsed()),
+            Next::Gone | Next::Ended(_) => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// How long the threads of this process have run, the calling one aside.
+fn others_ran() -> Duration {
+    let own = fs::read_link("/proc/thread-self").unwrap();
+    let tasks = fs::read_dir("/proc/self/task").unwrap();
+    let others = tasks.filter_map(|task| Some(task.ok()?.path()));
+    let others = others.filter(|task| task.file_name() != own.file_name());
+    let ran = others.filter_map(|task| {
+        let stat = fs::read_to_string(task.join("schedstat")).ok()?;
+        stat.split_whitespace().next()?.parse::<u64>().ok()
+    });
+    Duration::from_nanos(ran.sum())
 }
 
 /// Reads until the journal the connection follows ends, and says whether it did before the connection was gone.
@@ -506,4 +548,78 @@ fn the_counters_show_no_reader_once_the_exporter_returned_with_one_still_connect
     assert!(read && matches!(returned, Some(Ok(Ok(())))));
     assert_eq!((serving.readers, parted.readers), (1, 0));
     assert!(parted.events >= serving.events && serving.events > 0);
+}
+
+#[test]
+#[ignore = "needs an RDMA device"]
+fn a_parked_exporter_whose_only_reader_started_from_a_slot_wakes_when_the_journal_moves() {
+    let mut served = Served::on_one_seat("slot-wake", None, NEVER_CUT);
+    let mut reader = served.start(None).unwrap();
+    let caught_up = reads_to(&mut reader, served.written);
+
+    let mut delays = Vec::new();
+    for round in 0..ROUNDS {
+        thread::sleep(PARKED_AFTER + Duration::from_millis(u64::from(round % REST)));
+        let began = Instant::now();
+        let last = served.write(1);
+        delays.extend(spins_to(&mut reader, last, began));
+    }
+    delays.sort();
+
+    assert!(caught_up);
+    assert_eq!(delays.len(), ROUNDS as usize);
+    let nine_in_ten = delays[delays.len() * 9 / 10];
+    assert!(nine_in_ten < PROMPT, "{nine_in_ten:?}");
+}
+
+#[test]
+#[ignore = "needs an RDMA device"]
+fn a_parked_exporter_whose_only_reader_started_from_a_slot_sleeps_while_nothing_is_written() {
+    let served = Served::on_one_seat("slot-sleep", None, NEVER_CUT);
+    let mut reader = served.start(None).unwrap();
+    let caught_up = reads_to(&mut reader, served.written);
+    thread::sleep(PARKED_AFTER);
+
+    let before = others_ran();
+    thread::sleep(QUIET);
+    let ran = others_ran() - before;
+
+    assert!(caught_up);
+    assert!(ran < BUSY, "{ran:?}");
+}
+
+/// Stops an exporter while events of `payload` are written without a pause, and says how many events it had counted by then and how long it took to return.
+fn stops_under_load(name: &str, payload: &[u8]) -> (u64, Duration) {
+    let mut served = Served::on_one_seat(name, None, NEVER_CUT);
+    let mut reader = served.follow().unwrap();
+    let serving = served.serving.take().unwrap();
+
+    let stopped = thread::scope(|scope| {
+        scope.spawn(|| reads_the_end(&mut reader));
+        let began = Instant::now();
+        while began.elapsed() < UNDER_LOAD {
+            served.write_one(payload);
+        }
+        let counted = served.seats().events;
+        let stopped = Instant::now();
+        served.stop.stop();
+        while !serving.is_finished() && stopped.elapsed() < STOP_PATIENCE {
+            served.write_one(payload);
+        }
+        (counted, stopped.elapsed())
+    });
+
+    assert!(matches!(serving.join(), Ok(Ok(()))));
+    stopped
+}
+
+#[test]
+#[ignore = "needs an RDMA device"]
+fn a_stop_while_the_journal_is_written_without_a_pause_returns_within_two_seconds() {
+    let (small, after_small) = stops_under_load("stop-small", &[SECRET_BYTE; 8]);
+    let (large, after_large) = stops_under_load("stop-large", &[SECRET_BYTE; LARGEST_UPDATE]);
+
+    assert!(small > 0 && large > 0);
+    assert!(after_small < STOP_WITHIN, "{after_small:?}");
+    assert!(after_large < STOP_WITHIN, "{after_large:?}");
 }

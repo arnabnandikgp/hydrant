@@ -21,6 +21,8 @@ use {
 pub(crate) const SPIN_BEFORE_PARK: Duration = Duration::from_micros(12);
 pub(crate) const PARK: Duration = RESCAN_PERIOD;
 
+/// The one reader of a ring. It receives the cells, assembles and orders the updates, and hands each on as a sealed draft of a journal, with a gap for every publish it did not receive.
+///
 /// A reader keeps its subscriber slot and its mapping of the ring until the process exits: dropping it releases neither.
 ///
 /// The slot holds the cursors the next reader takes over, so a reader that stops must leave it exactly as a killed one does. The ring's library unmaps only when it releases the slot, so the mapping stays with it. A process that connects again after a drop therefore adds one mapping of the ring's size each time, of address space and of whatever pages it touched. A reader that follows a re-created stream does drop its handle on the old queue, which nobody will read again.
@@ -33,6 +35,11 @@ pub struct Reader<E: Assembled> {
 }
 
 impl<E: Assembled> Reader<E> {
+    /// Attaches to the stream of `E` in the events directory, under the reader lock of its state directory. A reader that takes over from one that exited goes on where that one stopped.
+    ///
+    /// # Errors
+    ///
+    /// A [`ConnectError`]. `NotPublished` is the one to retry on.
     pub fn connect(dirs: impl Into<RingDirs>) -> Result<Self, ConnectError> {
         let mut attacher = Attacher::open(dirs.into(), E::STREAM.as_str())?;
         let (subscriber, joined) = attacher.attach::<E>()?;
@@ -45,14 +52,19 @@ impl<E: Assembled> Reader<E> {
         })
     }
 
+    /// What the reader last saw of the publisher.
     pub fn state(&self) -> SourceState {
         self.attacher.watch().state
     }
 
+    /// How many queues of the stream the reader has seen. It moves when the publisher creates the stream anew.
     pub fn generation(&self) -> u64 {
         self.attacher.watch().generation
     }
 
+    /// Receives at most one cell and returns what became ready. With no cell it spins, and after 12 µs without one it sleeps on the ring for at most 20 ms.
+    ///
+    /// While idle it also looks for a queue the publisher created anew, attaches to it, and reports the change as a `Reconnected` gap.
     pub fn poll(&mut self, writer: &mut Writer<E::Meta>) -> Step<Sealed<E::Meta>> {
         let read = match self.try_receive(writer) {
             Step::Empty => self.idle(writer),
@@ -64,6 +76,7 @@ impl<E: Assembled> Reader<E> {
         read
     }
 
+    /// Ends the reading: receives on, for a bounded number of cells, to complete the updates that are half read, then hands every update held and every loss not yet reported to `commit`.
     pub fn flush<T>(
         &mut self,
         writer: &mut Writer<E::Meta>,
@@ -79,6 +92,7 @@ impl<E: Assembled> Reader<E> {
         });
     }
 
+    /// The cells read and the cells the ring refused, in total.
     pub fn stats(&self) -> SourceStats {
         SourceStats {
             cells: self.lanes.cells(),
@@ -159,12 +173,18 @@ impl<E: Assembled> Reader<E> {
     }
 }
 
+/// What one [`Reader::poll`] yielded.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Step<O> {
+    /// A complete update, in order, to commit.
     Event(O),
+    /// A loss, to write as a gap.
     Gap(Cause, Lost),
+    /// A cell was read and nothing is ready yet.
     Partial,
+    /// No cell was read.
     Empty,
+    /// The stream was created anew as one this reader cannot join. Nothing more is read.
     End,
 }
 
@@ -178,6 +198,7 @@ impl<O> From<Delivery<O>> for Step<O> {
 }
 
 impl<M: Meta> Step<Sealed<M>> {
+    /// Writes the step to the journal and says what the pump is to do next.
     pub fn commit(self, writer: &mut Writer<M>) -> Polled {
         match self {
             Self::Event(output) => writer.commit(output),

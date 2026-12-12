@@ -2,10 +2,13 @@ use std::time::{Duration, Instant};
 
 use crate::ring::reader::SPIN_BEFORE_PARK;
 
+/// What a shard does when its port has nothing to read.
+///
 /// A later version may add a setting: start from `default()` and change settings with the `with_` methods or by assigning the fields.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ParkPolicy {
+    /// How long the shard keeps polling the port, yielding to its runtime between polls, before it parks on the journal. 12 µs by default. Zero parks at once, which costs a wake-up on the next event and no core while idle.
     pub spin: Duration,
 }
 
@@ -18,6 +21,7 @@ impl Default for ParkPolicy {
 }
 
 impl ParkPolicy {
+    /// The policy with this spin.
     pub fn with_spin(self, spin: Duration) -> Self {
         Self { spin }
     }

@@ -55,9 +55,7 @@ fn inspect(path: &Path) -> io::Result<Inspection> {
             .observe(record.lane, record.received_at_ns);
         match record.decode() {
             Ok(chunk) => {
-                inspection
-                    .lag
-                    .observe(chunk.header().published_at_ns, record.received_at_ns);
+                inspection.lag.observe(chunk.stamp(), record.received_at_ns);
                 inspection.inversions.observe_chunk(lane, &chunk);
                 lanes.accept(lane, Ok(chunk), &mut writer);
             }

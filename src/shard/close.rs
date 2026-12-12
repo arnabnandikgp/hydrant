@@ -1,26 +1,39 @@
 use crate::journal::{Cause, Ended};
 
+/// Why a session ended and where its client resumes.
+///
 /// A later version may add a field: it is built with `new` and read by field.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Close {
+    /// Why the session ended.
     pub reason: Reason,
+    /// The position to resume from, when one is known. It is never below the journal's replay floor of the moment the close was made, so a session opened from it then is complete.
     pub resume: Option<u64>,
 }
 
+/// Why a session ended.
+///
 /// A later version may add a variant: match it with a wildcard arm.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Reason {
+    /// The journal has a gap: events were lost before they reached it.
     Gap(Cause),
+    /// The session fell behind the journal: a record it was still owed was evicted.
     Lagged,
+    /// The shard itself fell behind the journal and was lapped, so events were not routed.
     Overrun,
+    /// The journal cannot replay from the position asked for without missing events.
     Incomplete,
+    /// The server is shutting down, or the session's connection is being drained.
     Shutdown,
+    /// The journal's source ended.
     SourceExhausted,
 }
 
 impl Reason {
+    /// A name for each reason, at its [`index`](Self::index), for metric labels.
     pub const NAMES: &'static [&'static str] = &[
         "gap",
         "lagged",
@@ -30,6 +43,7 @@ impl Reason {
         "source_exhausted",
     ];
 
+    /// The index of the reason in [`NAMES`](Self::NAMES).
     pub fn index(self) -> usize {
         match self {
             Self::Gap(_) => 0,
@@ -47,6 +61,7 @@ impl Reason {
 }
 
 impl Close {
+    /// A close for this reason with this resume.
     pub const fn new(reason: Reason, resume: Option<u64>) -> Self {
         Self { reason, resume }
     }

@@ -24,11 +24,13 @@ pub enum Enforcement {
     Refuse,
 }
 
+/// The limits on subscriptions and connections. `default()` refuses nothing: a subscriber over [`subscriptions`](Self::subscriptions) is logged and served until [`enforcement`](Self::enforcement) is [`Enforcement::Refuse`], and connections have no limit.
+///
 /// A later version may add a setting: start from `default()` and change settings with the `with_` methods or by assigning the fields.
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
 pub struct QuotaConfig {
-    /// The most subscriptions one subscriber may have open at once. A subscriber is the peer's IP address, or the value of the `x-subscription-id` header when [`trust_subscription_id`](Self::trust_subscription_id) is set and the header is present. A stream with neither is not counted. Default [`DEFAULT_SUBSCRIPTIONS`].
+    /// The number of subscriptions one subscriber may have open at once before [`enforcement`](Self::enforcement) applies to one more. A subscriber is the peer's IP address, or the value of the `x-subscription-id` header when [`trust_subscription_id`](Self::trust_subscription_id) is set and the header is present. A stream with neither is not counted. Default [`DEFAULT_SUBSCRIPTIONS`].
     pub subscriptions: usize,
     /// What happens to a subscription over [`subscriptions`](Self::subscriptions). Default [`Enforcement::Log`].
     pub enforcement: Enforcement,

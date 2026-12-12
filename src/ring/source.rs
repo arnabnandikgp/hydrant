@@ -8,14 +8,20 @@ use {
     std::time::Instant,
 };
 
+/// A ring's reader as a pump source drives it. [`Reader`] is the one for a live ring, and [`live_with`] takes any other, such as one that replays a capture.
 pub trait Ring: Send + 'static {
+    /// The metadata of the records the reader writes.
     type Meta: Meta;
     /// The largest room the ring's reader drafts in its writer.
     const LARGEST_DRAFT: usize;
 
+    /// As [`Source::poll`].
     fn poll(&mut self, writer: &mut Writer<Self::Meta>) -> Polled;
+    /// As [`Source::finish`].
     fn finish(&mut self, writer: &mut Writer<Self::Meta>);
+    /// As [`Source::state`].
     fn state(&self) -> SourceState;
+    /// As [`Source::stats`].
     fn stats(&self) -> SourceStats;
 }
 
@@ -71,6 +77,11 @@ pub struct RingSource<R, C, P> {
     watch: Watch,
 }
 
+/// A pump source over the live ring of `E`. It attaches when the stream is published, waits while it is not, and attaches again when the publisher creates the stream anew.
+///
+/// # Errors
+///
+/// A [`ConnectError`] other than `NotPublished`, when the stream is there and cannot be attached to. The same failure later, on a stream created anew, is written to standard error and ends the source.
 pub fn live<E: Assembled>(dirs: RingDirs) -> Result<impl Source<Meta = E::Meta>, ConnectError>
 where
     E::Header: Send,
@@ -78,6 +89,11 @@ where
     live_with(dirs, E::STREAM, |dirs| Reader::<E>::connect(dirs.clone()))
 }
 
+/// As [`live`], with the caller's `connect`, called each time the stream named `stream` is seen to be published.
+///
+/// # Errors
+///
+/// As `live`.
 pub fn live_with<R: Ring>(
     dirs: RingDirs,
     stream: StreamName,

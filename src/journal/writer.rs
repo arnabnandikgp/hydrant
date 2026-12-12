@@ -31,7 +31,9 @@ use {
 #[derive(Debug, Default, Clone, Copy)]
 #[non_exhaustive]
 pub struct SweepStats {
+    /// Cells the source read from its ring, in total.
     pub cells: u64,
+    /// Cells the ring refused from its publishers because it was full, in total.
     pub rejected_cells: u64,
 }
 
@@ -131,6 +133,11 @@ struct Geometry {
     segment_bytes: usize,
 }
 
+/// The one writer of a journal.
+///
+/// An update is written in three steps, so that its bytes are copied once, straight into the journal: a [`Draft`] reserves the memory, [`write`](Self::write) fills it, and [`commit`](Self::commit) appends the record that names it. [`put`](Self::put) does the three for bytes that are already whole.
+///
+/// Dropping the writer closes the journal as [`Ended::Shutdown`].
 pub struct Writer<M: Meta> {
     journal: Arc<Journal<M>>,
     id: u64,
@@ -196,13 +203,21 @@ impl<M: Meta> Writer<M> {
         }
     }
 
+    /// Reserves memory for an update of at most `room`: in the open segment up to the inline reservation of 16 KiB, in a buffer of its own above it.
+    ///
     /// Panics when a shared journal has no slot free for a room above the inline reservation, which `try_draft` answers with `None`.
     #[inline]
     pub fn draft(&mut self, room: Room) -> Draft {
         self.try_draft(room).expect("a free slot")
     }
 
+    /// As [`draft`](Self::draft), for a caller that can do without the draft.
+    ///
     /// `None` when the room is above the inline reservation and every slot of its octave in a shared journal's large area lies under a draft still open or a buffer still read.
+    ///
+    /// # Panics
+    ///
+    /// When the room's total is above what a record can name, 4 GiB less 16 KiB.
     #[inline]
     pub fn try_draft(&mut self, room: Room) -> Option<Draft> {
         let bound = room.total();
@@ -252,6 +267,11 @@ impl<M: Meta> Writer<M> {
         Some(self.large.take(bound))
     }
 
+    /// Appends `bytes` to the data of the draft, and forgets a prefix or a suffix put around it before.
+    ///
+    /// # Panics
+    ///
+    /// When the draft was made by the writer of another journal, and when the bytes run past the room of the draft.
     #[inline]
     pub fn write(&mut self, draft: &mut Draft, bytes: &[u8]) {
         self.own(draft);
@@ -278,6 +298,11 @@ impl<M: Meta> Writer<M> {
         draft.filled += bytes.len() as u32;
     }
 
+    /// The draft's data and the room around it, to put a prefix and a suffix with. Call it once the data is whole: a later `write` forgets what was put.
+    ///
+    /// # Panics
+    ///
+    /// When the draft was made by the writer of another journal.
     #[inline]
     pub fn frame<'a>(&'a mut self, draft: &'a mut Draft) -> FrameMut<'a> {
         self.own(draft);
@@ -305,6 +330,11 @@ impl<M: Meta> Writer<M> {
         FrameMut::new(region, marks, *prefix_room as usize, *filled as usize)
     }
 
+    /// The bytes the sealed update is stored as: its prefix, data and suffix. They are empty when the journal evicted the draft's segment while the draft was open.
+    ///
+    /// # Panics
+    ///
+    /// When the draft was made by the writer of another journal.
     pub fn wire<'a>(&'a self, sealed: &'a Sealed<M>) -> &'a [u8] {
         let draft = &sealed.draft;
         self.own(draft);
@@ -323,6 +353,11 @@ impl<M: Meta> Writer<M> {
         }
     }
 
+    /// Hands the draft's memory back without appending a record.
+    ///
+    /// # Panics
+    ///
+    /// When the draft was made by the writer of another journal.
     pub fn discard(&mut self, draft: Draft) {
         self.own(&draft);
         let bound = draft.bound as usize;
@@ -341,6 +376,11 @@ impl<M: Meta> Writer<M> {
         }
     }
 
+    /// Appends an event whose payload is `wire`, copied once: a draft, a write and a commit.
+    ///
+    /// # Panics
+    ///
+    /// As [`draft`](Self::draft).
     pub fn put(&mut self, wire: &[u8], meta: M, position: u64) {
         let mut draft = self.draft(Room {
             prefix: 0,
@@ -351,6 +391,15 @@ impl<M: Meta> Writer<M> {
         self.commit(Sealed::new(draft, meta, position));
     }
 
+    /// Appends the sealed update as an event record and raises the horizon to its position.
+    ///
+    /// Readers see the record once the head is published: after 16 records at most, at the end of the sweep, or at once while a reader is parked. To make room the writer evicts the oldest segment, without waiting for whoever reads it.
+    ///
+    /// An update whose draft lay in a segment the journal evicted meanwhile is lost, and a gap of cause [`Cause::Abandoned`] is appended in its place.
+    ///
+    /// # Panics
+    ///
+    /// When the draft was made by the writer of another journal.
     #[inline]
     pub fn commit(&mut self, sealed: Sealed<M>) {
         let Sealed {
@@ -407,6 +456,9 @@ impl<M: Meta> Writer<M> {
         self.append(Kind::Event(meta), position, body, slot);
     }
 
+    /// Appends a gap record and raises the replay floor past what was lost.
+    ///
+    /// The gap's resume is one past the horizon, or one past the bound of [`Lost::AtMost`] when that is higher. After [`Lost::Unknown`] the floor is settled by the next event, one past the horizon that event leaves. [`Cause::Reconnected`] starts a new generation at its resume: the horizon is set to it, whatever positions follow.
     pub fn gap(&mut self, cause: Cause, lost: Lost) {
         self.count_gap(cause);
         let resume = match (cause.starts_a_generation(), lost) {
@@ -455,6 +507,7 @@ impl<M: Meta> Writer<M> {
         self.raise_complete_from(floor);
     }
 
+    /// Ends a sweep: publishes the head if records are unpublished, gives back spare buffers the budget has no room for, and stores the counters, with those of the source, for the observers.
     pub fn end_sweep(&mut self, sweep: SweepStats) {
         if self.unpublished > 0 {
             self.publish();
@@ -467,6 +520,7 @@ impl<M: Meta> Writer<M> {
         self.publish_stats();
     }
 
+    /// Wakes the parked ports now and has the next record publish the head at once. A source calls it when it wakes from a sleep with something to write.
     pub fn wake_parked(&mut self) {
         if self.journal.any_parked() {
             self.head_store = HeadStore::Due;
@@ -479,10 +533,12 @@ impl<M: Meta> Writer<M> {
         Ok(())
     }
 
+    /// Closes the journal: every reader reads the records left and then `ended`. A shared journal is withdrawn from its directory.
     pub fn close(mut self, ended: Ended) {
         self.finish(ended);
     }
 
+    /// The counters as of now.
     pub fn stats(&self) -> PumpStats {
         PumpStats {
             retained: self.retained() as u64,

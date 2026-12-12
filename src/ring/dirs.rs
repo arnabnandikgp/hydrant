@@ -5,6 +5,9 @@ use std::{
 
 const STATE_SUFFIX: &str = ".hydrant";
 
+/// The events directory of a ring and the state directory beside it, named after it with `.hydrant` appended, in which the reader keeps its lock.
+///
+/// It is made from the path of the events directory.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RingDirs {
     events: PathBuf,
@@ -12,10 +15,12 @@ pub struct RingDirs {
 }
 
 impl RingDirs {
+    /// The events directory, in which the publisher creates the stream.
     pub fn events(&self) -> &Path {
         &self.events
     }
 
+    /// The state directory, which the reader creates.
     pub fn state(&self) -> &Path {
         &self.state
     }

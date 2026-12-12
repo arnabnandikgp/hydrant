@@ -1,3 +1,5 @@
+//! Images of small journals for the `journal_follower` fuzz target, which corrupts them under a follower. It is built only with the `fuzzing` feature and is no part of the library's interface.
+
 use {
     super::{
         AttachError, Follower, Parked,
@@ -25,7 +27,9 @@ use {
     },
 };
 
+/// The schema tag the images are shared under.
 pub const SCHEMA: u64 = 0;
+/// The length in bytes of the large payload of [`Shape::Large`].
 pub const LARGE_LEN: usize = 5000;
 const SEGMENT: usize = 4096;
 const POOL: usize = 8;
@@ -47,13 +51,18 @@ const PAYLOAD_PLACE_AT: usize = PAYLOAD_AT + offset_of!(Payload, at);
 /// What the journal behind an image held when its bytes were taken.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shape {
+    /// A few events of several lengths around one gap, all still kept.
     Few,
+    /// More small events than the journal keeps, so its first segments were evicted and reused.
     Wrapped,
+    /// As `Few`, closed by its writer.
     Closed,
+    /// As `Few`, with the payload of the first record moved to a large area appended to the file.
     Large,
 }
 
 impl Shape {
+    /// Every shape.
     pub const ALL: [Self; 4] = [Self::Few, Self::Wrapped, Self::Closed, Self::Large];
 }
 

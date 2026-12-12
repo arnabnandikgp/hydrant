@@ -3,6 +3,7 @@ use {
     std::ops::Range,
 };
 
+/// Where a [`Subscriber`](crate::Subscriber) takes its records from: a [`Follower`] of a shared journal, or the reader of another transport that gives the same answers.
 pub trait Source<M: Plain> {
     /// It never blocks: `Idle` means nothing is ready yet.
     fn next(&mut self) -> Next<'_, M>;

@@ -50,7 +50,7 @@ Requests may be gzip or zstd. Responses follow the plugin's (tonic's) rule:
 - A request holds at most `--max-filters` filters (128 by default).
 - An update lists every matching filter name, alphabetically.
 - A `pong` is sent only if the request's accounts, commitment and data slices are valid. The rest of that request is ignored.
-- A new `SubscribeRequest` on the same stream replaces the filters. Only the first `from_slot` counts, and it stays in force under the new filters.
+- A new `SubscribeRequest` on the same stream replaces the filters. Only the first `from_slot` counts, and it stays in force under the new filters. A `from_slot` on a later request is ignored and replays nothing, as in the plugin: to replay from another slot, open a new stream.
 - The new filters apply to updates the daemon receives after it reads the request. Updates received before that, whether queued or still to be replayed, are sent under the earlier filters and their names. A stream that is not being read while it replays keeps at most 64 earlier filter sets for the updates it has yet to replay. Past that, the updates of a set it could not keep are replayed under the set before it.
 
 | request error | status |

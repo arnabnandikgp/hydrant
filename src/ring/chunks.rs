@@ -51,6 +51,7 @@ impl<E: Publishable> ChunkView<E> {
     }
 }
 
+/// The cells [`Lane::publish`](super::Lane::publish) would send for this update, each as the bytes the ring holds, for capture files and tests.
 pub fn encode_chunks<E: Publishable>(
     header: &E::Header,
     data: &[u8],

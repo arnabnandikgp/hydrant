@@ -2,10 +2,14 @@ use super::{DRAFT_SLACK, INLINE_RESERVATION_MAX, large::LargeBuf};
 
 pub(super) const LARGEST_ROOM: usize = u32::MAX as usize - DRAFT_SLACK;
 
+/// The bytes a draft reserves: room for a prefix, the data, and room for a suffix, stored contiguously in that order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Room {
+    /// The most bytes put before the data.
     pub prefix: usize,
+    /// The most bytes of data.
     pub data: usize,
+    /// The most bytes put after the data.
     pub suffix: usize,
 }
 
@@ -17,6 +21,7 @@ impl Room {
             .saturating_add(self.suffix)
     }
 
+    /// Whether the total is above the inline reservation of 16 KiB. Such a draft takes a buffer of its own, and a smaller one a place in the open segment.
     pub fn is_large(&self) -> bool {
         self.total() > INLINE_RESERVATION_MAX
     }
@@ -33,6 +38,9 @@ pub(super) struct Marks {
     pub(super) suffix_len: u32,
 }
 
+/// Journal memory reserved for one update while it is written: made by [`Writer::draft`](super::Writer::draft), filled with [`Writer::write`](super::Writer::write), then committed inside a [`Sealed`] or handed back with [`Writer::discard`](super::Writer::discard).
+///
+/// It can only go back to the writer that made it. Any other writer panics on it.
 #[must_use = "a draft holds journal memory until it is committed or discarded"]
 pub struct Draft {
     pub(super) journal: u64,
@@ -53,6 +61,7 @@ impl Draft {
     }
 }
 
+/// The data of a draft and the room around it, lent by [`Writer::frame`](super::Writer::frame) to put a prefix and a suffix against the data.
 pub struct FrameMut<'w> {
     region: &'w mut [u8],
     marks: &'w mut Marks,
@@ -75,11 +84,17 @@ impl<'w> FrameMut<'w> {
         }
     }
 
+    /// The data written to the draft so far.
     #[inline]
     pub fn data(&self) -> &[u8] {
         &self.region[self.prefix_room..self.prefix_room + self.data_len]
     }
 
+    /// Writes `prefix` so that it ends where the data starts, in place of any prefix put before.
+    ///
+    /// # Panics
+    ///
+    /// When `prefix` is longer than the prefix room of the draft.
     #[inline]
     pub fn put_prefix(&mut self, prefix: &[u8]) {
         let start = self.prefix_room - prefix.len();
@@ -87,6 +102,11 @@ impl<'w> FrameMut<'w> {
         self.marks.prefix_len = prefix.len() as u32;
     }
 
+    /// Writes `suffix` where the data ends, in place of any suffix put before.
+    ///
+    /// # Panics
+    ///
+    /// When `suffix` is longer than what the draft has left after its data.
     #[inline]
     pub fn put_suffix(&mut self, suffix: &[u8]) {
         let start = self.prefix_room + self.data_len;
@@ -95,6 +115,7 @@ impl<'w> FrameMut<'w> {
     }
 }
 
+/// A complete draft with the metadata and the position of its event, ready for [`Writer::commit`](super::Writer::commit).
 #[must_use = "a sealed update holds journal memory until it is committed"]
 pub struct Sealed<M> {
     pub(super) draft: Draft,
@@ -103,6 +124,7 @@ pub struct Sealed<M> {
 }
 
 impl<M> Sealed<M> {
+    /// Seals `draft` as the event with this metadata at this position.
     pub fn new(draft: Draft, meta: M, position: u64) -> Self {
         Self {
             draft,
@@ -111,14 +133,17 @@ impl<M> Sealed<M> {
         }
     }
 
+    /// The metadata the event is committed with.
     pub fn meta(&self) -> &M {
         &self.meta
     }
 
+    /// The draft, taken back to discard it.
     pub fn into_draft(self) -> Draft {
         self.draft
     }
 
+    /// The position the event is committed at.
     pub fn position(&self) -> u64 {
         self.position
     }

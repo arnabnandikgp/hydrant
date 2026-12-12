@@ -163,10 +163,7 @@ impl Stamped for CaptureSource {
         let Some(Ok(record)) = &self.next else {
             return None;
         };
-        record
-            .decode()
-            .ok()
-            .map(|chunk| chunk.header().published_at_ns)
+        record.decode().ok().map(|chunk| chunk.stamp())
     }
 }
 

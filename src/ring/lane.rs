@@ -9,13 +9,20 @@ use {
     std::{collections::hash_map::RandomState, hash::BuildHasher, mem},
 };
 
+/// A stream of the event system that carries `E`, for a caller that holds an event system of its own. [`PublishedStream`](super::PublishedStream) makes both.
 pub struct Stream<E: Publishable>(PublisherFactory<ChunkView<E>>);
 
 impl<E: Publishable> Stream<E> {
+    /// Creates the stream named [`Publishable::STREAM`] in `system` with `config`, which is usually [`RingPlan::stream_config`](super::RingPlan::stream_config).
+    ///
+    /// # Errors
+    ///
+    /// The error of the event system.
     pub fn create(system: &EventSystem, config: StreamConfig) -> Result<Self, CreateStreamError> {
         system.create_stream(E::STREAM, config).map(Self)
     }
 
+    /// One publisher slot of the stream as a lane, or `None` when every slot is taken. The lane draws a random nonce, by which the reader tells it from the lane of a publisher that ran before in the same slot.
     pub fn try_lane(&self) -> Option<Lane<E>> {
         Some(Lane {
             publisher: self.0.try_create_publisher()?,
@@ -27,6 +34,9 @@ impl<E: Publishable> Stream<E> {
     }
 }
 
+/// One publishing thread's slot of a ring.
+///
+/// It numbers its publishes, the refused ones too, and carries the number in every cell, so the reader counts exactly how many publishes it did not receive.
 pub struct Lane<E: Publishable> {
     publisher: Publisher<ChunkView<E>>,
     views: Vec<ChunkView<E>>,
@@ -36,12 +46,18 @@ pub struct Lane<E: Publishable> {
 }
 
 impl<E: Publishable> Lane<E> {
+    /// Cuts `data` into cells, each with the header's wire and the lane's origin, and sends them as one batch. It never waits for the reader.
+    ///
+    /// # Errors
+    ///
+    /// `FailedToSend` when the ring has no room and `Serialization` when the data is longer than [`Publishable::LARGEST_UPDATE`]. The update is dropped either way, and the reader reports it as a `Dropped` gap ahead of the lane's next update.
     pub fn publish(&mut self, header: &E::Header, data: &[u8]) -> Result<(), PublishError> {
         self.attempt(header, data, |publisher, views| {
             publisher.publish_batch(views)
         })
     }
 
+    /// Whether the stream's policy enables it. A publish to a stream that is not enabled is discarded, so a caller checks this first to skip building the update. It is always false off Linux.
     pub fn is_enabled(&mut self) -> bool {
         self.publisher.is_enabled()
     }

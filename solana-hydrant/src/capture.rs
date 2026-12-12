@@ -113,17 +113,16 @@ fn invalid_data(message: &str) -> io::Error {
 }
 
 impl AccountHeader {
-    /// Rebuilds a header from the payload the daemon journaled for an update, with `position` as its slot and `published_at_ns` as its stamp.
+    /// Rebuilds a header from the payload the daemon journaled for an update, with `position` as its slot.
     ///
     /// `None` when `wire` is not one encoded `SubscribeUpdate` holding an account, or its pubkey, owner or signature has the wrong length. Public only for the workspace's own use.
-    pub fn from_wire(wire: &[u8], position: u64, published_at_ns: u64) -> Option<Self> {
+    pub fn from_wire(wire: &[u8], position: u64) -> Option<Self> {
         let decoded = SubscribeUpdate::decode(wire).ok()?;
         let Some(UpdateOneof::Account(account)) = decoded.update_oneof else {
             return None;
         };
         let info = account.account?;
         Some(Self {
-            published_at_ns,
             slot: position,
             bank_id: account.bank_id.unwrap_or_default(),
             write_version: info.write_version,

@@ -26,9 +26,10 @@ const SMALL_UNSIGNED_CHUNK: &str = concat!(
     "00000000000000000000000100000005000000000000000001020304",
 );
 
+const STAMP_NS: u64 = 7;
+
 fn header(signed: bool) -> AccountHeader {
     AccountHeader {
-        published_at_ns: 7,
         slot: 42,
         bank_id: 3,
         write_version: 1000,
@@ -109,7 +110,7 @@ fn owned_chunks(header: &AccountHeader, data: &[u8]) -> Vec<AccountUpdate> {
             lane_nonce: 0,
             lane_seq: 0,
             lane_horizon: 0,
-            published_at_ns: header.published_at_ns,
+            published_at_ns: STAMP_NS,
             chunk_index: index,
             chunk_count: count,
             data: piece.to_vec(),
@@ -146,7 +147,7 @@ fn the_stream_schema_is_pinned() {
 
 #[test]
 fn a_small_account_is_encoded_byte_for_byte_as_pinned() {
-    let chunks = support::split(&header(false), &payload(5));
+    let chunks = support::split_stamped(&header(false), &payload(5), STAMP_NS);
     assert_eq!(hex(&encoded(&chunks)), SMALL_UNSIGNED_CHUNK);
 }
 
@@ -161,7 +162,7 @@ fn split_accounts_match_the_pinned_checksums() {
         (true, capacity + 1, 2, 4310, 0x1bc40faf3d790977),
         (true, 1 << 20, 271, 1106299, 0xefdf831ebc99dd28),
     ] {
-        let split = support::split(&header(signed), &payload(len));
+        let split = support::split_stamped(&header(signed), &payload(len), STAMP_NS);
         let encoded = encoded(&split);
         assert_eq!(
             (split.len(), encoded.len(), fnv(&encoded)),
@@ -180,13 +181,7 @@ fn accounts_survive_the_cells() {
         let account = assembled(through_the_ring(&chunks, &mut lanes, 3));
         assert_eq!(
             (account.header, account.data()),
-            (
-                AccountHeader {
-                    published_at_ns: 0,
-                    ..header(true)
-                },
-                data.as_slice()
-            )
+            (header(true), data.as_slice())
         );
     }
 }
@@ -306,7 +301,7 @@ fn chunk_view_bytes_decode_and_reassemble_to_the_payload() {
     for len in [0, 1, capacity - 1, capacity, capacity + 1, 10 << 20] {
         let data = payload(len);
         let deliveries =
-            encode_chunks::<AccountUpdate>(&header(true), &data, support::fresh_origin(), 7)
+            encode_chunks::<AccountUpdate>(&header(true), &data, support::fresh_origin(), STAMP_NS)
                 .iter()
                 .map(|bytes| {
                     support::accept(&mut lanes, 2, Cell::decode(bytes));
@@ -317,13 +312,7 @@ fn chunk_view_bytes_decode_and_reassemble_to_the_payload() {
         let account = assembled(deliveries);
         assert_eq!(
             (account.header, account.data()),
-            (
-                AccountHeader {
-                    published_at_ns: 0,
-                    ..header(true)
-                },
-                data.as_slice()
-            )
+            (header(true), data.as_slice())
         );
     }
 }

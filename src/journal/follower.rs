@@ -60,6 +60,7 @@ const _: () = {
 /// The type is `#[repr(C)]`, holds no pointer or reference, and is valid for every bit pattern, padding included. Its schema tag changes whenever its layout does.
 pub unsafe trait Plain: Meta {}
 
+/// A record type together with the tag its journal is shared under.
 pub trait Schema: Plain {
     /// The tag a journal of this record is shared under; it changes with the layout.
     const SCHEMA: u64;
@@ -79,11 +80,17 @@ plain!(u8, u16, u32, u64, i8, i16, i32, i64);
 // SAFETY: an array is valid when every element is, whatever the bits
 unsafe impl<P: Plain, const N: usize> Plain for [P; N] {}
 
+/// Why a follower could not attach.
+///
+/// A later version may add a variant: match it with a wildcard arm.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum AttachError {
+    /// No journal is shared in the directory, or the process that shared it has exited.
     NotServing,
+    /// A journal is shared there and this follower cannot read it.
     Mismatch(Why),
+    /// Any other failure. Off Linux every attach fails with it, of kind `Unsupported`.
     Io(io::Error),
 }
 
@@ -99,17 +106,27 @@ impl fmt::Display for AttachError {
     }
 }
 
+/// What about a journal a follower cannot read.
+///
 /// A later version may add a variant: match it with a wildcard arm.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Why {
+    /// The file does not start with the magic of a journal.
     Magic,
+    /// The journal's format is of another version.
     Version,
+    /// The journal is shared under another schema tag.
     Schema,
+    /// The journal's records have another size.
     RecordSize,
+    /// The header places a region outside the file or out of alignment.
     Layout,
+    /// The link in the directory does not name a descriptor of a process.
     Link,
+    /// The file is not sealed against shrinking, so it could be cut under the follower.
     Unsealed,
+    /// The bell is not one of this version.
     Bell,
 }
 
@@ -136,36 +153,65 @@ impl From<io::Error> for AttachError {
     }
 }
 
+/// How a copy of a payload went.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Copied {
+    /// The whole range was copied, and the payload was still kept after the copy: the bytes are the payload's.
     Whole,
+    /// The payload was evicted before or during the copy, or the journal could not be read. What the destination holds is unspecified.
     Lapped,
+    /// Nothing was copied: the range does not lie inside the payload of the event returned last, the destination has another length, or the vector could not grow.
     Refused,
 }
 
+/// How a park ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Parked {
+    /// The head moved past the cursor, the journal closed, or the sleep ended early. Read again.
     Woken,
+    /// Nothing was published within the bounded time of one sleep.
     TimedOut,
+    /// The process that shared the journal has exited.
     Gone,
 }
 
+/// An event record as a follower returns it: the follower's own copy of the record, without the payload.
 #[derive(Debug, Clone, Copy)]
 pub struct Followed<'f, M> {
+    /// The sequence of the record in the journal.
     pub seq: u64,
+    /// The highest position of the events appended up to this record.
     pub horizon: u64,
+    /// The position the event was committed at.
     pub position: u64,
+    /// The metadata the event was committed with.
     pub meta: &'f M,
+    /// The length of the payload in bytes, to copy with [`Follower::copy`] or [`Follower::copy_into`].
     pub len: usize,
 }
 
+/// What [`Follower::next`] found.
 #[derive(Debug)]
 pub enum Next<'f, M> {
+    /// An event. Its payload stays in the journal until it is copied.
     Event(Followed<'f, M>),
-    Gap { cause: Cause, resume: u64 },
+    /// A gap: events are missing between the records around it.
+    Gap {
+        /// Why they are missing.
+        cause: Cause,
+        /// The position a replay goes on from: one past the horizon at the gap, or one past the bound the publisher gave for the loss when that is higher.
+        resume: u64,
+    },
+    /// No record is published past the last one returned.
     Idle,
-    Lapped { resume: u64 },
+    /// The record to read was evicted. The follower goes on at the tail, the oldest record kept.
+    Lapped {
+        /// The replay floor at that moment: the lowest position a replay is complete from, or 0 while the journal has set none.
+        resume: u64,
+    },
+    /// Every record was read and the writer closed the journal.
     Ended(Ended),
+    /// The process that shared the journal exited without closing it, or the journal's bytes are not those of a journal. Nothing more is read.
     Gone,
 }
 
@@ -229,6 +275,9 @@ enum Advance {
     Failed,
 }
 
+/// A reader of a journal that another process writes, over a transport `T`: by default a read-only mapping of a journal on the same machine.
+///
+/// It trusts nothing it reads. Each record is copied out, the journal is asked again whether the record was still kept, and the copy is checked before it is read as a value, so a journal that is evicted, cut short or corrupted under the follower ends in `Lapped` or `Gone` and never in a panic.
 pub struct Follower<M: Plain, T: Transport = SameBox> {
     transport: T,
     geometry: Geometry,
@@ -241,12 +290,19 @@ pub struct Follower<M: Plain, T: Transport = SameBox> {
 }
 
 impl<M: Plain> Follower<M> {
+    /// Attaches to the journal shared in `dir` under the tag `schema`, at its head: records published before the attach are not read, unless [`seek`](Self::seek) goes back to them.
+    ///
+    /// # Errors
+    ///
+    /// [`AttachError::NotServing`] when nothing is shared there, [`AttachError::Mismatch`] when what is shared cannot be read by this follower, and [`AttachError::Io`] otherwise, which off Linux is every attach.
     pub fn attach(dir: &Path, schema: u64) -> Result<Self, AttachError> {
         Self::over(SameBox::open(dir)?, schema)
     }
 }
 
 impl<M: Plain> Follower<M> {
+    /// As [`attach`](Self::attach), polling every 20 ms while nothing is shared in `dir`.
+    ///
     /// It blocks the calling thread until a daemon serves, and returns at once on any error but `NotServing`.
     pub fn attach_when_serving(dir: &Path, schema: u64) -> Result<Self, AttachError> {
         loop {
@@ -280,6 +336,8 @@ impl<M: Plain, T: Transport> Follower<M, T> {
         })
     }
 
+    /// The record after the one returned last.
+    ///
     /// It never sleeps: on `Idle` call it again for the lowest latency, at the cost of a core, or call `park` to give the core up.
     #[expect(clippy::should_implement_trait, reason = "next borrows the follower")]
     pub fn next(&mut self) -> Next<'_, M> {
@@ -293,6 +351,8 @@ impl<M: Plain, T: Transport> Follower<M, T> {
         }
     }
 
+    /// Copies `range` of the payload of the event `next` returned last into `out`.
+    ///
     /// `Refused` means the range is not inside the payload of the event `next` returned last, or `out` is not as long as the range.
     pub fn copy(&mut self, range: Range<usize>, out: &mut [u8]) -> Copied {
         let Some((held, at)) = self.reach(&range).filter(|_| out.len() == range.len()) else {
@@ -301,6 +361,8 @@ impl<M: Plain, T: Transport> Follower<M, T> {
         self.fetch(&held, at, &mut Spare::of_initialised(out))
     }
 
+    /// As [`copy`](Self::copy), into a vector.
+    ///
     /// On `Whole` the vector holds exactly the range. On `Refused` it is untouched. On `Lapped` it is left empty, because the copy may already have overwritten what it held.
     pub fn copy_into(&mut self, range: Range<usize>, out: &mut Vec<u8>) -> Copied {
         let Some((held, at)) = self.reach(&range) else {
@@ -320,6 +382,7 @@ impl<M: Plain, T: Transport> Follower<M, T> {
         copied
     }
 
+    /// The sequence of the event whose payload can be copied: the one `next` returned last, or `None` when it returned anything but an event.
     pub fn held_seq(&self) -> Option<u64> {
         self.held.map(|held| held.seq)
     }
@@ -329,6 +392,7 @@ impl<M: Plain, T: Transport> Follower<M, T> {
         self.geometry.generation
     }
 
+    /// An upper bound, in bytes, on the payload of any record of this journal, to size buffers with.
     pub fn largest_payload(&self) -> usize {
         let geometry = &self.geometry;
         let large = geometry.large.as_ref().map_or(0, |_| geometry.large_slot);
@@ -354,6 +418,8 @@ impl<M: Plain, T: Transport> Follower<M, T> {
         }
     }
 
+    /// Waits for the head to pass the cursor: it spins for 12 µs and then sleeps for a bounded time.
+    ///
     /// It sleeps until the daemon publishes, so the next event arrives a wake-up later than for a caller that polls `next`.
     /// `Gone` is returned only after the daemon exited, and a follower that never parks learns it from `next` at idle.
     pub fn park(&mut self) -> Parked {
