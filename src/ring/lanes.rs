@@ -17,9 +17,17 @@ const CLOCK_RESAMPLE_CELLS: u64 = 64;
 /// The most complete updates held for ordering at once: a ring of 64 lanes of 8,192 cells holds half as many unread, so the bound is reached only when held updates cannot be released.
 const HELD_BOUND: usize = 1 << 20;
 
+/// What [`Lanes`] hands out, in the order it is to be written.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Delivery<O> {
-    Update { lane: usize, output: O },
+    /// A complete update.
+    Update {
+        /// The lane it was published on.
+        lane: usize,
+        /// The update, sealed.
+        output: O,
+    },
+    /// A loss, to write as a gap.
     Gap(Cause, Lost),
 }
 
@@ -30,6 +38,7 @@ impl<O> From<(Cause, Lost)> for Delivery<O> {
 }
 
 impl<M: Meta> Delivery<Sealed<M>> {
+    /// Writes the delivery to the journal: the update as an event, the loss as a gap.
     pub fn commit(self, writer: &mut Writer<M>) {
         match self {
             Self::Update { output, .. } => writer.commit(output),
@@ -73,6 +82,9 @@ struct Waiting {
     lane: usize,
 }
 
+/// Assembles the cells of every lane into updates and puts the lanes in one order, by publish time and by [`Assembled::precedes`].
+///
+/// A [`Reader`](super::Reader) feeds it from the ring. It is public for the tools and tests that feed it cells themselves.
 pub struct Lanes<E: Assembled> {
     lanes: Vec<LaneState<E>>,
     unread: Ledger,
@@ -97,10 +109,12 @@ impl<E: Assembled> Lanes<E> {
     /// The largest room an update is drafted in: the data of the most cells it may have, and both bounds.
     pub const LARGEST_DRAFT: usize = E::LARGEST_UPDATE + E::PREFIX_BOUND + E::SUFFIX_BOUND;
 
+    /// The lanes of a ring of `lanes` lanes, with a clock sampled from the system.
     pub fn new(lanes: usize) -> Self {
         Self::sampling(lanes, SweepClock::sample)
     }
 
+    /// As [`new`](Self::new), with the function that samples the clock.
     pub fn sampling(lanes: usize, sampler: fn() -> SweepClock) -> Self {
         Self {
             lanes: Vec::new(),
@@ -132,6 +146,9 @@ impl<E: Assembled> Lanes<E> {
         self.waiting = None;
     }
 
+    /// Takes the next cell read from `lane`, or the failure to decode it, and writes its data into a draft of `writer`. What it makes ready comes out of [`pop`](Self::pop).
+    ///
+    /// A cell that does not decode, does not continue the update in flight, or finds the journal without room tears its update: one `Torn` gap, and the rest of the update is skipped.
     pub fn accept(
         &mut self,
         lane: usize,
@@ -171,6 +188,7 @@ impl<E: Assembled> Lanes<E> {
         }
     }
 
+    /// Notes that these lanes hold no unread cell, which lets go the updates that were held in case an earlier one was still to come from them.
     pub fn observe_drained(&mut self, lanes: impl IntoIterator<Item = usize>) {
         for lane in lanes {
             self.frontier.drained(lane);
@@ -178,24 +196,29 @@ impl<E: Assembled> Lanes<E> {
         self.release();
     }
 
+    /// The cells accepted, in total.
     pub fn cells(&self) -> u64 {
         self.cells
     }
 
+    /// Notes that the ring was found empty: every lane is drained. The clock is sampled again.
     pub fn idle(&mut self) {
         self.clock = (self.sampler)();
         self.frontier.empty();
         self.release();
     }
 
+    /// The next update or loss that is ready, in order.
     pub fn pop(&mut self) -> Option<Delivery<Sealed<E::Meta>>> {
         self.outbox.pop_front()
     }
 
+    /// Everything that is ready, in order.
     pub fn drain(&mut self) -> impl Iterator<Item = Delivery<Sealed<E::Meta>>> + '_ {
         std::iter::from_fn(|| self.pop())
     }
 
+    /// Whether anything is held, ready or half assembled.
     pub fn has_pending(&self) -> bool {
         !self.fronts.is_empty() || !self.outbox.is_empty() || self.is_assembling()
     }
@@ -218,6 +241,8 @@ impl<E: Assembled> Lanes<E> {
             .any(|lane| lane.assembly.in_flight().is_some())
     }
 
+    /// Aborts the updates in flight, makes everything held ready and queues a gap of `cause` after it.
+    ///
     /// After `Cause::Reconnected` the cells come from the queue that replaced the one read so far: the first head of each lane reports what the lane published and this reader never read, all of it for a lane or a publisher the reader had not seen.
     pub fn close_with(&mut self, cause: Cause, writer: &mut Writer<E::Meta>) {
         match cause {
@@ -230,6 +255,7 @@ impl<E: Assembled> Lanes<E> {
         self.outbox.push_back(Delivery::Gap(cause, Lost::Unknown));
     }
 
+    /// As [`finish`](Self::finish), then hands everything ready to `commit`.
     pub fn flush<T>(
         &mut self,
         writer: &mut Writer<E::Meta>,
@@ -241,6 +267,7 @@ impl<E: Assembled> Lanes<E> {
         }
     }
 
+    /// Aborts the updates in flight and makes everything held ready, with the losses not yet reported.
     pub fn finish(&mut self, writer: &mut Writer<E::Meta>) {
         self.close(writer, Ledger::detach);
     }

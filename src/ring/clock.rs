@@ -6,18 +6,22 @@ enum Mapping {
     Offset(i64),
 }
 
+/// Turns the publish stamp of a cell, which is of the monotonic clock, into wall-clock time without a system call for every update: it holds the difference of the two clocks, which the reader samples every 64 cells and when the ring is idle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SweepClock(Mapping);
 
 impl SweepClock {
+    /// A clock that reads the system time at every call and ignores the stamp.
     pub fn wall() -> Self {
         Self(Mapping::Wall)
     }
 
+    /// A clock that adds this difference, the real-time clock less the monotonic one in nanoseconds, to a stamp.
     pub fn with_offset(realtime_minus_monotonic_ns: i64) -> Self {
         Self(Mapping::Offset(realtime_minus_monotonic_ns))
     }
 
+    /// A clock with the difference of the two clocks as they are now.
     #[cfg(target_os = "linux")]
     pub fn sample() -> Self {
         let realtime = i128::from(clock_ns(libc::CLOCK_REALTIME));
@@ -25,11 +29,13 @@ impl SweepClock {
         Self::with_offset(i64::try_from(realtime - monotonic).unwrap_or_default())
     }
 
+    /// A clock that reads the system time at every call: off Linux a stamp is of no clock this process can read.
     #[cfg(not(target_os = "linux"))]
     pub fn sample() -> Self {
         Self::wall()
     }
 
+    /// The wall-clock time of a stamp, in nanoseconds since the Unix epoch. A stamp of 0 stands for none and gives the time now, and a time that does not fit gives 0.
     pub fn realtime_ns(&self, published_at_ns: u64) -> u64 {
         match self.0 {
             Mapping::Offset(offset) if published_at_ns != 0 => {
