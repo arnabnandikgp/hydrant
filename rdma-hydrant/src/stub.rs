@@ -171,6 +171,11 @@ impl<M: Schema> Remote<M> {
         unsafe { Self::dialing(addr).trusting() }.connect()
     }
 
+    /// What tells the journal this reader was admitted to from every other one.
+    pub fn generation(&self) -> u64 {
+        match self.0 {}
+    }
+
     /// Moves to `slot` as `seek` does, and says why when it could not: `SeekError::Busy` is worth another try, since a seat frees when a reader that started from a slot leaves. A reader that started from a slot keeps its seat, and waits up to half a second here when the exporter has not yet let go of the connection its last seek replaced. It does not wait when another connection is replacing it on its seat, which it did not open itself: that is `SeekError::Contested`, at once.
     pub fn seek_to(&mut self, _slot: u64) -> Result<(), SeekError> {
         match self.0 {}

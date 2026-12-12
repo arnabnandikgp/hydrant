@@ -387,6 +387,11 @@ impl<M: Plain, T: Transport> Follower<M, T> {
         self.held.map(|held| held.seq)
     }
 
+    /// What tells the journal this follower attached to from every other one, a later one served by the same daemon in the same directory among them: a word its header was given once.
+    pub fn generation(&self) -> u64 {
+        self.geometry.generation
+    }
+
     /// An upper bound, in bytes, on the payload of any record of this journal, to size buffers with.
     pub fn largest_payload(&self) -> usize {
         let geometry = &self.geometry;

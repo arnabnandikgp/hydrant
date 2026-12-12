@@ -69,7 +69,7 @@ The two bench programs run in `solana-hydrant/`, so a relative capture path star
 | `--trust-subscription-id` | off | Key subscribers by the client's `x-subscription-id` header instead of the peer IP. Only behind a proxy that sets the header, since a client can send any value. |
 | `--max-streams N` | 128 | Open HTTP/2 streams per connection, advertised as `SETTINGS_MAX_CONCURRENT_STREAMS`. A stream above it is reset with `REFUSED_STREAM` and the connection stays open. |
 
-- The reader lock is `<dir>.hydrant`, outside the events directory, which the validator wipes at start.
+- The reader lock is `<dir>.hydrant`, outside the events directory, which the validator wipes at start. A reader also locks the ring's own file, so two servers that reach one events directory by different paths or mounts, and so keep different lock directories, exclude each other in the same way.
 - A `unix://` socket replaces a stale file, gets mode 0660, and is removed when the server stops listening (at once on a stop). It stays plain under TLS.
 - `--x-token` covers `Subscribe`, `SubscribeReplayInfo`, `Ping` and `GetVersion`. A missing or wrong value gets `UNAUTHENTICATED`, "No valid auth token". Without the flag the header is ignored.
 - `--metrics` runs on its own thread. Other paths get 404. Other methods on `/metrics` get 405.
@@ -105,7 +105,7 @@ SIGINT or SIGTERM starts a stop. In order, the server:
 2. Stops reading the ring, journals every update it already read, and closes the journal.
 3. Releases the reader lock.
 
-Until step 3, a new server on the same `--events-dir` exits with status 1: `another reader of this stream holds the reader lock`. After it, every old address is free.
+Until step 3, a new server on the same `--events-dir` exits with status 1: `another reader of this stream holds the reader lock or the claim on the queue`. After it, every old address is free.
 
 While it drains, the old server:
 
