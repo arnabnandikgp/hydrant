@@ -13,7 +13,7 @@
 //! - The sequence of a record is its index in the journal. Sequences only grow, and a segment closed before it is full leaves the rest of its sequences unused.
 //! - The head is one past the sequence of the last record published to readers, and the tail is the sequence of the oldest record kept. The writer publishes the head once every 16 records, at the end of every sweep, and with every record while a port is parked.
 //! - The position of an event is its place in replay order, given by its publisher. The horizon of a record is the highest position appended up to it.
-//! - The replay floor, `complete_from`, is the lowest position a replay can start from without missing an event the journal no longer holds or never received. It rises with every eviction and every loss, and at `u64::MAX` no replay is complete.
+//! - The replay floor, `complete_from`, is the lowest position a replay can start from without missing an event the journal no longer holds or never received. It rises with every eviction and every loss, and at [`NO_COMPLETE_REPLAY`] no replay is complete.
 
 mod area;
 mod bell;
@@ -83,6 +83,9 @@ pub(crate) const LARGEST_UPDATES_RESIDENT: usize = 4;
 pub const fn record_bytes<M>() -> usize {
     size_of::<Record<M>>()
 }
+/// The replay floor at which no replay is complete: one past the largest position, which no position reaches.
+pub const NO_COMPLETE_REPLAY: u64 = u64::MAX;
+
 const PORTS_PER_WORD: usize = 64;
 const CLOSED: u64 = 1 << 63;
 const SEQ_MASK: u64 = !CLOSED;

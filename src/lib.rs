@@ -53,7 +53,7 @@
 //!                 return Ok(());
 //!             }
 //!             Received::Gap { cause, resume } => eprintln!("missed {cause:?}, resume at {resume}"),
-//!             Received::Lapped { resume } => eprintln!("lapped, resume at {resume}"),
+//!             Received::Lapped { resume } => eprintln!("lapped, resume at {resume:?}"),
 //!             Received::Idle => receiver.park(),
 //!             Received::Ended => return Ok(()),
 //!         }

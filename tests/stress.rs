@@ -67,7 +67,7 @@ fn seqs_strictly_increase_across_seal_holes() {
                             }
                         }
                         Read::Lapped { resume } => {
-                            assert!(resume > 0);
+                            assert!(resume.is_some());
                             evictions += 1;
                             skipped = true;
                         }

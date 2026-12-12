@@ -1,7 +1,9 @@
 use {
     super::*,
     crate::journal::record::Record,
-    crate::journal::{Ended, KindRef, Opened, Room, SweepStats, Writer, open_tiny},
+    crate::journal::{
+        Ended, KindRef, NO_COMPLETE_REPLAY, Opened, Room, SweepStats, Writer, open_tiny,
+    },
     std::{
         sync::atomic::Ordering::Release,
         thread,
@@ -479,4 +481,40 @@ fn a_tail_loaded_past_the_head_is_a_head_loaded_too_early_and_both_are_loaded_ag
     assert_eq!(port.first_reaching(0), Some(1));
     tail.store(0, Release);
     assert_eq!(port.first_reaching(0), Some(0));
+}
+
+#[test]
+fn a_lap_names_the_replay_floor_as_complete_from_does_unset_set_or_past_every_position() {
+    let Opened {
+        mut writer,
+        mut ports,
+        ..
+    } = open_tiny::<Id>(SEGMENT, LIVE + PIN_SLOTS, 1);
+    let mut port = ports.remove(0);
+    let mut seq = 0;
+    while port.control.tail.load(Acquire) == 0 {
+        put(&mut writer, seq, BIG);
+        writer.end_sweep(SweepStats::default());
+        seq += 1;
+    }
+
+    let unwritten = seq << port.journal.layout.shift;
+    for (word, named) in [
+        (0, None),
+        (7, Some(7)),
+        (u64::MAX, Some(NO_COMPLETE_REPLAY)),
+    ] {
+        port.control.complete_from.store(word, Release);
+        let mut cursor = port.start();
+
+        assert!(
+            matches!(port.read(&mut cursor), Read::Lapped { resume } if resume == named),
+            "{word}"
+        );
+        assert!(
+            matches!(port.lookup(unwritten), Lookup::Lapped { resume } if resume == named),
+            "{word}"
+        );
+        assert_eq!(port.complete_from(), named);
+    }
 }

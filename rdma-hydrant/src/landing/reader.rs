@@ -3,8 +3,8 @@ use {
         Key, Liveness, PARK_FOR, Shape,
         frame::{
             ADVANCE_AT, CAUSE_AT, CauseWords, EVENTS_AT, FINISH_AT, Finish, HEADER_AT, HORIZON_AT,
-            Header, Kind, LANE_AT, LINE, META_AT, NEXT_SEQ_AT, POSITION_AT, RESUME_AT, SEAL_AT,
-            SEQ_AT, TRAILER, WORD, event_body,
+            Header, Kind, LANE_AT, LINE, META_AT, NEXT_SEQ_AT, NO_FLOOR, POSITION_AT, RESUME_AT,
+            SEAL_AT, SEQ_AT, TRAILER, WORD, event_body,
         },
         region::Region,
         sum::Seed,
@@ -307,8 +307,9 @@ impl<M: Plain, L: Liveness> LandingReader<M, L> {
             return self.end(Finish::Gone);
         }
         self.seq = next_seq;
+        // the word is the journal's replay floor, 0 while it names none, or for a lap of this ring the position of the next event, which reads as naming none only for an event at position 0
         Next::Lapped {
-            resume: self.field(at + RESUME_AT),
+            resume: Some(self.field(at + RESUME_AT)).filter(|floor| *floor != NO_FLOOR),
         }
     }
 

@@ -2,7 +2,7 @@
 //!
 //! [`Receiver::attach`] opens the directory the daemon was given as `--share-dir`. [`Receiver::over`] takes a source built elsewhere, such as the `Remote` of `rdma-hydrant` on another machine.
 //! The daemon never waits for a receiver: one that falls a whole journal behind is told so with [`Received::Lapped`] and reads on from the oldest update kept.
-pub use hydrant::journal::{AttachError, Cause, Incomplete};
+pub use hydrant::journal::{AttachError, Cause, Incomplete, NO_COMPLETE_REPLAY};
 use {
     crate::{
         account::{AccountMeta, SCHEMA},
@@ -12,9 +12,6 @@ use {
     solana_pubkey::Pubkey,
     std::{ops::Range, path::Path},
 };
-
-/// The floor word of a journal that names no slot to replay from, as a lap carries it.
-const NO_FLOOR: u64 = 0;
 
 /// One account update, borrowed from the [`Receiver`] until its next call.
 /// A later version may add a field: it is read by field and never built or matched in full outside this crate.
@@ -58,7 +55,7 @@ pub enum Received<'r> {
     /// The journal evicted updates this receiver had not read yet. It reads on from the oldest update the journal still holds.
     Lapped {
         /// The lowest slot from which the journal still holds every update, the slot [`Receiver::seek`] can replay from, or `None` when the journal names none.
-        /// It is the `complete_from` of an [`Incomplete`], read at the lap.
+        /// It is the `complete_from` of an [`Incomplete`], read at the lap: at [`NO_COMPLETE_REPLAY`] no replay is complete.
         resume: Option<u64>,
     },
     /// Nothing new yet. Call [`Receiver::next`] again to spin, or [`Receiver::park`] to sleep until there may be.
@@ -129,11 +126,7 @@ impl<S: Source<AccountMeta>> Receiver<S> {
                     self.floor = 0;
                     return Received::Gap { cause, resume };
                 }
-                Next::Lapped { resume } => {
-                    return Received::Lapped {
-                        resume: Some(resume).filter(|floor| *floor != NO_FLOOR),
-                    };
-                }
+                Next::Lapped { resume } => return Received::Lapped { resume },
                 Next::Idle => return Received::Idle,
                 Next::Ended(_) | Next::Gone => return Received::Ended,
             };
@@ -390,7 +383,7 @@ mod tests {
         }
     }
 
-    struct Lapping(Vec<u64>);
+    struct Lapping(Vec<Option<u64>>);
 
     impl Source<AccountMeta> for Lapping {
         fn next(&mut self) -> Next<'_, AccountMeta> {
@@ -419,7 +412,7 @@ mod tests {
 
     #[test]
     fn a_lap_names_the_slot_to_resume_from_and_none_when_the_journal_names_no_floor() {
-        let mut receiver = Receiver::over(Lapping(vec![NO_FLOOR, FIRST_SLOT]));
+        let mut receiver = Receiver::over(Lapping(vec![None, Some(FIRST_SLOT)]));
 
         assert_eq!(
             receiver.next(),

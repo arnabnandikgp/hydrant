@@ -4,8 +4,8 @@ use {
         cursor::{Cursor, Holding, Observed, Pinned},
         frame::{
             BODY_AT, CAUSE_AT, CauseWords, EVENTS_AT, FINISH_AT, FINISH_BODY, Finish, GAP_BODY,
-            HORIZON_AT, Kind, LANE_AT, LAPPED_BODY, META_AT, NEXT_SEQ_AT, POSITION_AT, RESUME_AT,
-            SEQ_AT, event_body, frame_bytes,
+            HORIZON_AT, Kind, LANE_AT, LAPPED_BODY, META_AT, NEXT_SEQ_AT, NO_FLOOR, POSITION_AT,
+            RESUME_AT, SEQ_AT, event_body, frame_bytes,
         },
         stream::Stream,
         visits::{Slots, Visits},
@@ -391,7 +391,8 @@ impl<M: Plain, S: Source<M>, W: Wire> Fanout<M, S, W> {
         frame_bytes(GAP_BODY)
     }
 
-    fn stage_lapped(&mut self, resume: u64) -> usize {
+    fn stage_lapped(&mut self, resume: Option<u64>) -> usize {
+        let resume = resume.unwrap_or(NO_FLOOR);
         let frame = self.open(Kind::Lapped, LAPPED_BODY, resume);
         put(frame, RESUME_AT, &resume.to_le_bytes());
         let next_seq = self.stream.next_seq();
@@ -719,7 +720,7 @@ impl<M: Plain> Event<M> {
 enum Pulled<M> {
     Event(Event<M>),
     Gap { cause: Cause, resume: u64 },
-    Lapped { resume: u64 },
+    Lapped { resume: Option<u64> },
     Finished(Finish),
     Idle,
 }

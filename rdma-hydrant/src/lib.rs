@@ -65,7 +65,7 @@
 //!         match subscriber.next() {
 //!             Received::Event { header, payload } => println!("{} {}", header.id, payload.len()),
 //!             Received::Gap { cause, resume } => eprintln!("missed {cause:?}, resume at {resume}"),
-//!             Received::Lapped { resume } => eprintln!("lapped, resume at {resume}"),
+//!             Received::Lapped { resume } => eprintln!("lapped, resume at {resume:?}"),
 //!             Received::Idle => subscriber.park(),
 //!             Received::Ended => return Ok(()),
 //!         }

@@ -58,6 +58,10 @@ impl Reason {
     fn resumes_from_delivered(self) -> bool {
         matches!(self, Self::Shutdown)
     }
+
+    fn resumes_from_floor(self) -> bool {
+        matches!(self, Self::Shutdown | Self::Lagged | Self::Overrun)
+    }
 }
 
 impl Close {
@@ -70,12 +74,12 @@ impl Close {
         Self::resuming(Reason::Gap(cause), resume)
     }
 
-    pub(crate) fn lagged(resume: u64) -> Self {
-        Self::resuming(Reason::Lagged, resume)
+    pub(crate) fn lagged(resume: Option<u64>) -> Self {
+        Self::new(Reason::Lagged, resume)
     }
 
-    pub(crate) fn overrun(resume: u64) -> Self {
-        Self::resuming(Reason::Overrun, resume)
+    pub(crate) fn overrun(resume: Option<u64>) -> Self {
+        Self::new(Reason::Overrun, resume)
     }
 
     pub(crate) fn incomplete(complete_from: Option<u64>) -> Self {
@@ -101,10 +105,9 @@ impl Close {
         delivered_horizon: Option<u64>,
         complete_from: Option<u64>,
     ) -> Self {
-        let named = match self.reason.resumes_from_delivered() {
-            true => self.resume.or(delivered_horizon).or(complete_from),
-            false => self.resume,
-        };
+        let delivered = delivered_horizon.filter(|_| self.reason.resumes_from_delivered());
+        let floor = complete_from.filter(|_| self.reason.resumes_from_floor());
+        let named = self.resume.or(delivered).or(floor);
         Self {
             resume: named.map(|slot| slot.max(complete_from.unwrap_or_default())),
             ..self
@@ -143,14 +146,22 @@ mod tests {
     #[test]
     fn a_lagged_overrun_or_incomplete_close_named_before_the_floor_rose_resumes_from_the_floor() {
         for close in [
-            Close::lagged(4),
-            Close::overrun(4),
+            Close::lagged(Some(4)),
+            Close::overrun(Some(4)),
             Close::incomplete(Some(4)),
         ] {
             assert_eq!(close.resolved(Some(9), Some(6)).resume, Some(6));
             assert_eq!(close.resolved(Some(9), Some(2)).resume, Some(4));
         }
         assert_eq!(Close::incomplete(None).resolved(None, None).resume, None);
+    }
+
+    #[test]
+    fn a_lap_that_named_no_floor_resumes_from_the_floor_of_the_close_and_names_none_without_one() {
+        for close in [Close::lagged(None), Close::overrun(None)] {
+            assert_eq!(close.resolved(Some(9), Some(6)).resume, Some(6));
+            assert_eq!(close.resolved(Some(9), None).resume, None);
+        }
     }
 
     #[test]

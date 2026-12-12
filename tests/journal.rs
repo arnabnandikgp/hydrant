@@ -82,7 +82,7 @@ fn a_slow_cursor_is_evicted_and_told_where_to_resume_while_a_fast_one_sees_every
     let Read::Lapped { resume } = slow.read(&mut slow_cursor) else {
         panic!("a cursor that never read must be evicted");
     };
-    assert_eq!(Some(resume), observer.complete_from());
+    assert_eq!(resume, observer.complete_from());
     let rest = drain_ids(&mut slow, &mut slow_cursor);
     assert!(rest.len() < 10);
     assert_eq!(rest, ((10 - rest.len() as u64)..10).collect::<Vec<_>>());

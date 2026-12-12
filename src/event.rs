@@ -176,8 +176,8 @@ pub enum Received<'r, E> {
     },
     /// The reader fell behind what the journal retains: records it had not read were evicted, and it goes on at the oldest record kept.
     Lapped {
-        /// The lowest position from which the journal still held every event when the reader was lapped, or 0 before it holds any.
-        resume: u64,
+        /// The lowest position from which the journal still held every event when the reader was lapped, `None` before it holds any, and [`NO_COMPLETE_REPLAY`](crate::journal::NO_COMPLETE_REPLAY) when no replay is complete.
+        resume: Option<u64>,
     },
     /// Nothing is ready. Call again to poll, or `park` to give the core up.
     Idle,

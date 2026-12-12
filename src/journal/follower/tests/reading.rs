@@ -1,10 +1,14 @@
 use {
     super::{BIG, Id, Rig, Row, SEGMENT, SMALL, drain, fill},
     crate::journal::{
-        Cause, Ended, Lost, Opened, SweepStats,
-        follower::{Copied, Follower, Next, memory::Memory},
+        Cause, Ended, Lost, NO_COMPLETE_REPLAY, Opened, SweepStats,
+        follower::{
+            Copied, Follower, Next, Parked, Spare, Transport, Width, geometry::COMPLETE_FROM_AT,
+            memory::Memory,
+        },
         open_tiny,
     },
+    std::io,
 };
 
 #[test]
@@ -198,9 +202,50 @@ fn a_follower_that_fell_behind_is_lapped_resumes_at_the_tail_and_reads_on() {
         panic!("lapped");
     };
 
-    assert_eq!(resume, rig.observer.complete_from().unwrap());
+    assert_eq!(resume, rig.observer.complete_from());
     assert_eq!(follower.cursor, rig.observer.tail());
     assert!(matches!(follower.next(), Next::Event(_)));
+}
+
+/// A journal whose replay floor word reads as the one given.
+struct Floored(Memory<Id>, u64);
+
+impl Transport for Floored {
+    fn load(&self, at: usize, width: Width) -> u64 {
+        match at {
+            COMPLETE_FROM_AT => self.1,
+            _ => self.0.load(at, width),
+        }
+    }
+
+    fn copy(&self, at: u64, out: &mut Spare<'_>) -> io::Result<()> {
+        self.0.copy(at, out)
+    }
+
+    fn park(&self, seen: u64) -> Parked {
+        self.0.park(seen)
+    }
+}
+
+#[test]
+fn a_lap_names_the_replay_floor_as_complete_from_does_unset_set_or_past_every_position() {
+    for (word, named) in [
+        (0, None),
+        (7, Some(7)),
+        (u64::MAX, Some(NO_COMPLETE_REPLAY)),
+    ] {
+        let rig = Rig::new();
+        let mut follower = Follower::<Id, _>::over(Floored(rig.memory(), word), 0).unwrap();
+        follower.cursor = 0;
+        rig.put_many(3, SMALL);
+        rig.flood();
+
+        assert!(
+            matches!(follower.next(), Next::Lapped { resume } if resume == named),
+            "{word}"
+        );
+        assert_eq!(follower.complete_from(), named);
+    }
 }
 
 #[test]

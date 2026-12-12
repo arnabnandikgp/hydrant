@@ -209,8 +209,8 @@ pub enum Next<'f, M> {
     Idle,
     /// The record to read was evicted. The follower goes on at the tail, the oldest record kept.
     Lapped {
-        /// The replay floor at that moment: the lowest position a replay is complete from, or 0 while the journal has set none.
-        resume: u64,
+        /// The replay floor at that moment, as `complete_from` gives it: the lowest position a replay is complete from, `None` while the journal has set none, and [`NO_COMPLETE_REPLAY`](crate::journal::NO_COMPLETE_REPLAY) when no replay is complete.
+        resume: Option<u64>,
     },
     /// Every record was read and the writer closed the journal.
     Ended(Ended),
@@ -616,7 +616,7 @@ impl<M: Plain, T: Transport> Follower<M, T> {
     fn lapped(&mut self) -> Next<'_, M> {
         self.cursor = self.word(TAIL_AT);
         Next::Lapped {
-            resume: self.word(COMPLETE_FROM_AT),
+            resume: self.complete_from(),
         }
     }
 

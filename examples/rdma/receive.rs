@@ -17,7 +17,10 @@ pub fn receive(server: SocketAddr, secret: Option<Secret>) -> Result<(), Box<dyn
                 println!("{} {}", header.id, payload.escape_ascii())
             }
             Received::Gap { cause, resume } => eprintln!("missed {cause:?}, resume at {resume}"),
-            Received::Lapped { resume } => eprintln!("lapped, resume at {resume}"),
+            Received::Lapped {
+                resume: Some(position),
+            } => eprintln!("lapped, resume at {position}"),
+            Received::Lapped { resume: None } => eprintln!("lapped, no position to resume from"),
             Received::Idle => subscriber.park(),
             Received::Ended => return Ok(()),
         }
