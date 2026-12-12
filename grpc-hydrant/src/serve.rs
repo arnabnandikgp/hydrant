@@ -320,7 +320,7 @@ pub fn start<P: Protocol>(
             .collect::<io::Result<Vec<_>>>()?
     };
     if let Some(scrapes) = scrapes {
-        scrapes.spawn(Some(open.clone()))?;
+        scrapes.spawn_holding(Some(open.clone()))?;
     }
     let endpoints = bound.iter().map(|bound| bound.local.clone()).collect();
     let listeners = bound.into_iter().map(|bound| bound.listener).collect();

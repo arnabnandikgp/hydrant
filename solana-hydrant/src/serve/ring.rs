@@ -28,7 +28,7 @@ pub fn start_ring(
     if let Some(address) = config.metrics {
         let rejected = config.discarded.clone();
         let stats = Stats::journal_only(observer, rejected, Yellowstone::VOCABULARY);
-        Scrapes::bind(address, stats, shutdown.clone())?.spawn(None)?;
+        Scrapes::bind(address, stats, shutdown.clone())?.spawn()?;
     }
     let pump = Pump::new(source, writer, shutdown)
         .map_err(io::Error::other)?
