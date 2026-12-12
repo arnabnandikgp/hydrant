@@ -69,6 +69,7 @@ impl<M: Schema, A: ToSocketAddrs> Dialing<M, A> {
             Moving {
                 start: Start::Head,
                 replacing: None,
+                continuing: None,
             },
             self.payloads,
             self.secret,
@@ -80,6 +81,7 @@ pub struct Remote<M: Schema> {
     addr: SocketAddr,
     secret: Option<Secret>,
     pub(super) seat: Option<Token>,
+    generation: u64,
     _pair: QueuePair,
     _control: Region,
     _ring: Region,
@@ -110,11 +112,17 @@ impl<M: Schema> Remote<M> {
         unsafe { Self::dialing(addr).trusting() }.connect()
     }
 
-    /// Moves to `slot` as `seek` does, and says why when it could not: `SeekError::Busy` is worth another try, since a seat frees when a reader that started from a slot leaves. A reader that started from a slot keeps its seat, and waits up to half a second here when the exporter has not yet let go of the connection its last seek replaced. It does not wait when another connection is replacing it on its seat, which it did not open itself: that is `SeekError::Contested`, at once.
+    /// What tells the journal this reader was admitted to from every other one, a later one shared in the same directory among them. A reader that connects again and is given another generation follows another journal, and no position it kept from the first says anything of it.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Moves to `slot` as `seek` does, and says why when it could not: `SeekError::Busy` is worth another try, since a seat frees when a reader that started from a slot leaves. It moves only inside the journal it was admitted to: when the exporter follows another by now, which was shared in its place, that is `SeekError::Reshared`. A reader that started from a slot keeps its seat, and waits up to half a second here when the exporter has not yet let go of the connection its last seek replaced. It does not wait when another connection is replacing it on its seat, which it did not open itself: that is `SeekError::Contested`, at once.
     pub fn seek_to(&mut self, slot: u64) -> Result<(), SeekError> {
         let moving = Moving {
             start: Start::Slot(slot),
             replacing: self.seat,
+            continuing: Some(self.generation),
         };
         let payloads = self.reader.payloads();
         *self = settled(|| Self::start(self.addr, moving, payloads, self.secret.clone()))?;
@@ -139,6 +147,7 @@ impl<M: Schema> Remote<M> {
             endpoint: pair.endpoint(&port),
             start: moving.start,
             replacing: moving.replacing,
+            continuing: moving.continuing,
             nonce: proof::claim(secret.as_ref())?,
         };
         let Offered {
@@ -146,6 +155,7 @@ impl<M: Schema> Remote<M> {
             shape,
             key,
             token,
+            generation,
             mut pact,
         } = offer(&mut stream, &hello, secret.as_ref())?;
         let mut reader = LandingReader::new(shape, key, Peer(stream.try_clone()?), payloads)?;
@@ -165,6 +175,7 @@ impl<M: Schema> Remote<M> {
             addr,
             secret,
             seat: token,
+            generation,
             _pair: pair,
             _control: control,
             _ring: ring,
@@ -211,11 +222,12 @@ fn joined<M: Schema>(reader: &mut LandingReader<M, Peer>) -> io::Result<()> {
     Err(io::ErrorKind::TimedOut.into())
 }
 
-/// Where a connection starts, and the seat it stays on when it replaces one that started from a slot.
+/// Where a connection starts, the seat it stays on when it replaces one that started from a slot, and the generation of the journal it stays in when it replaces any.
 #[derive(Clone, Copy)]
 pub(super) struct Moving {
     pub(super) start: Start,
     pub(super) replacing: Option<Token>,
+    pub(super) continuing: Option<u64>,
 }
 
 /// Starts a connection, again after a short sleep for as long as the exporter says the reader's seat is settling and the wait for that is not over.
@@ -236,6 +248,7 @@ struct Offered {
     shape: Shape,
     key: Key,
     token: Option<Token>,
+    generation: u64,
     pact: Option<Pact>,
 }
 
@@ -255,11 +268,13 @@ fn offer(
             shape,
             key,
             token,
+            generation,
         } => Ok(Offered {
             endpoint,
             shape,
             key,
             token,
+            generation,
             pact,
         }),
         Offer::Refused(refusal) => Err(refusal.into()),
@@ -288,6 +303,8 @@ pub(super) enum Unstarted {
     Settling,
     /// Another connection is replacing this reader on its seat.
     Contested,
+    /// The exporter follows another journal than the one this reader was admitted to.
+    Reshared,
     Failed(ConnectError),
 }
 
@@ -303,6 +320,7 @@ impl From<Refusal> for Unstarted {
             Refusal::Incomplete(incomplete) => Self::Incomplete(incomplete),
             Refusal::Settling => Self::Settling,
             Refusal::Contested => Self::Contested,
+            Refusal::Reshared => Self::Reshared,
             refusal => Self::Failed(refusal.into()),
         }
     }
@@ -314,6 +332,7 @@ impl From<Unstarted> for SeekError {
             Unstarted::Incomplete(incomplete) => Self::Incomplete(incomplete),
             Unstarted::Settling | Unstarted::Failed(ConnectError::Busy) => Self::Busy,
             Unstarted::Contested => Self::Contested,
+            Unstarted::Reshared => Self::Reshared,
             Unstarted::Failed(error) => Self::Failed(error),
         }
     }
@@ -325,6 +344,7 @@ impl From<Unstarted> for ConnectError {
             Unstarted::Incomplete(incomplete) => Refusal::Incomplete(incomplete).into(),
             Unstarted::Settling => Self::Busy,
             Unstarted::Contested => Refusal::Contested.into(),
+            Unstarted::Reshared => Refusal::Reshared.into(),
             Unstarted::Failed(error) => error,
         }
     }

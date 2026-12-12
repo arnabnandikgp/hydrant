@@ -116,6 +116,10 @@ impl<M: Schema> Remote<M> {
         unsafe { Self::dialing(addr).trusting() }.connect()
     }
 
+    pub fn generation(&self) -> u64 {
+        match self.0 {}
+    }
+
     pub fn seek_to(&mut self, _slot: u64) -> Result<(), SeekError> {
         match self.0 {}
     }

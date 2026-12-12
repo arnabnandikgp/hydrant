@@ -121,6 +121,7 @@ impl Served {
         let moving = Moving {
             start: Start::Slot(FIRST),
             replacing,
+            continuing: None,
         };
         Remote::start(self.addr, moving, Payloads::Copied, self.secret.clone())
     }
@@ -130,6 +131,7 @@ impl Served {
         let moving = Moving {
             start: Start::Head,
             replacing: None,
+            continuing: None,
         };
         Remote::start(self.addr, moving, Payloads::Copied, self.secret.clone())
     }
@@ -217,6 +219,7 @@ fn hang_up_once_admitted(served: &Served) {
         },
         start: Start::Head,
         replacing: None,
+        continuing: None,
         nonce: None,
     };
     let mut stream = TcpStream::connect(served.addr).unwrap();
@@ -272,6 +275,7 @@ fn record(served: &Served, secret: &Secret, replacing: Option<Token>) -> Recorde
         },
         start: Start::Slot(FIRST),
         replacing,
+        continuing: None,
         nonce: Some(nonce),
     }
     .frame();
@@ -441,6 +445,50 @@ fn a_reader_at_the_head_of_a_journal_of_another_shape_ends_the_shared_one_and_fo
     assert!(reads_on, "{:?}", late.err());
     assert!(ended);
     assert_eq!(served.seats_when(|seats| seats.readers == 1).readers, 1);
+}
+
+#[test]
+#[ignore = "needs an RDMA device"]
+fn a_reader_at_the_head_of_a_journal_shared_again_in_the_same_shape_follows_it_and_not_the_one_before()
+ {
+    let mut served = Served::on_one_seat("reshared", None, NEVER_CUT);
+    let mut first = served.follow().unwrap();
+    let _still_written = served.replace(JournalConfig::sized_for(LARGEST_UPDATE, 1));
+
+    let mut late = served.follow();
+    let ended = reads_the_end(&mut first);
+    let last = served.write(WRITTEN_LATER);
+    let reads_on = late.as_mut().is_ok_and(|late| reads_to(late, last));
+
+    assert!(reads_on, "{:?}", late.as_ref().err());
+    assert!(ended);
+    assert_ne!(
+        late.map(|late| late.generation()).ok(),
+        Some(first.generation())
+    );
+    assert_eq!(served.seats_when(|seats| seats.readers == 1).readers, 1);
+}
+
+#[test]
+#[ignore = "needs an RDMA device"]
+fn a_seek_once_the_journal_was_shared_again_is_refused_as_reshared_and_the_reader_reads_on() {
+    let mut served = Served::on_one_seat("reshared-seek", None, NEVER_CUT);
+    let mut reader = served.start(None).unwrap();
+    let read_at_first = reads_to(&mut reader, served.written);
+    let mut still_written = served.replace(JournalConfig::sized_for(LARGEST_UPDATE, 1));
+    let next = mem::take(&mut served.written) + 1;
+    served.write(WRITTEN_AT_FIRST);
+
+    let sought = reader.seek_to(FIRST);
+    still_written.put(&next.to_le_bytes(), Id(next), next);
+    still_written.end_sweep(SweepStats::default());
+    let reads_on = reads_to(&mut reader, next);
+    let anew = served.follow().map(|anew| anew.generation()).ok();
+
+    assert!(read_at_first && reads_on);
+    assert!(matches!(sought, Err(SeekError::Reshared)), "{sought:?}");
+    assert!(anew.is_some_and(|anew| anew != reader.generation()));
+    assert_eq!(seating(&served.seats()), (1, 0, 1, 0));
 }
 
 #[test]

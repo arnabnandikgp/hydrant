@@ -55,6 +55,8 @@ pub enum SeekError {
     ///
     /// With a secret only a caller that proved it can show a token, so this cannot happen unless another holder of the secret does it. Without one it means someone who can call the exporter from this reader's address knows its token. The caller should treat this connection as lost: connect again, which takes a fresh seat and a fresh token when a seat is free, and set a secret on both ends before it trusts the path again.
     Contested,
+    /// The exporter no longer follows the journal this reader was admitted to: another was shared in its directory, of whatever shape. A slot of the one is no place in the other, so the reader is not moved and reads on where it was, to the end of its journal. A caller that wants the new journal connects again and starts it from a position of its own choosing.
+    Reshared,
     Failed(ConnectError),
 }
 
@@ -65,6 +67,9 @@ impl fmt::Display for SeekError {
             Self::Busy => ConnectError::Busy.fmt(out),
             Self::Contested => {
                 out.write_str("another connection is replacing this reader on its seat")
+            }
+            Self::Reshared => {
+                out.write_str("the exporter follows another journal than the one this reader reads")
             }
             Self::Failed(error) => error.fmt(out),
         }
@@ -77,9 +82,11 @@ impl From<SeekError> for Incomplete {
     fn from(error: SeekError) -> Self {
         match error {
             SeekError::Incomplete(incomplete) => incomplete,
-            SeekError::Busy | SeekError::Contested | SeekError::Failed(_) => Self {
-                complete_from: None,
-            },
+            SeekError::Busy | SeekError::Contested | SeekError::Reshared | SeekError::Failed(_) => {
+                Self {
+                    complete_from: None,
+                }
+            }
         }
     }
 }
