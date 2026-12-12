@@ -40,6 +40,12 @@ const LINGER: Duration = Duration::from_millis(150);
 const NO_LINGER: Duration = Duration::ZERO;
 const MTU: u32 = 3;
 const SECRET_BYTE: u8 = 0x5a;
+const ROUNDS: u32 = 200;
+const PARKED_AFTER: Duration = Duration::from_millis(2);
+const REST: u32 = 20;
+const PROMPT: Duration = Duration::from_millis(5);
+const QUIET: Duration = Duration::from_millis(500);
+const BUSY: Duration = Duration::from_millis(100);
 
 #[derive(Clone, Copy)]
 #[repr(C)]
@@ -188,6 +194,31 @@ fn reads_to(remote: &mut Remote<Id>, last: u64) -> bool {
         }
     }
     false
+}
+
+/// Reads without parking until the event at `last`, and says how long after `began` it came, when it did.
+fn spins_to(remote: &mut Remote<Id>, last: u64, began: Instant) -> Option<Duration> {
+    while began.elapsed() < PATIENCE {
+        match remote.next() {
+            Next::Event(event) if event.meta.0 == last => return Some(began.elapsed()),
+            Next::Gone | Next::Ended(_) => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// How long the threads of this process have run, the calling one aside.
+fn others_ran() -> Duration {
+    let own = fs::read_link("/proc/thread-self").unwrap();
+    let tasks = fs::read_dir("/proc/self/task").unwrap();
+    let others = tasks.filter_map(|task| Some(task.ok()?.path()));
+    let others = others.filter(|task| task.file_name() != own.file_name());
+    let ran = others.filter_map(|task| {
+        let stat = fs::read_to_string(task.join("schedstat")).ok()?;
+        stat.split_whitespace().next()?.parse::<u64>().ok()
+    });
+    Duration::from_nanos(ran.sum())
 }
 
 /// Reads until the journal the connection follows ends, and says whether it did before the connection was gone.
@@ -458,4 +489,42 @@ fn the_counters_show_no_reader_once_the_exporter_returned_with_one_still_connect
     assert!(read && matches!(returned, Some(Ok(Ok(())))));
     assert_eq!((serving.readers, parted.readers), (1, 0));
     assert!(parted.events >= serving.events && serving.events > 0);
+}
+
+#[test]
+#[ignore = "needs an RDMA device"]
+fn a_parked_exporter_whose_only_reader_started_from_a_slot_wakes_when_the_journal_moves() {
+    let mut served = Served::on_one_seat("slot-wake", None, NEVER_CUT);
+    let mut reader = served.start(None).unwrap();
+    let caught_up = reads_to(&mut reader, served.written);
+
+    let mut delays = Vec::new();
+    for round in 0..ROUNDS {
+        thread::sleep(PARKED_AFTER + Duration::from_millis(u64::from(round % REST)));
+        let began = Instant::now();
+        let last = served.write(1);
+        delays.extend(spins_to(&mut reader, last, began));
+    }
+    delays.sort();
+
+    assert!(caught_up);
+    assert_eq!(delays.len(), ROUNDS as usize);
+    let nine_in_ten = delays[delays.len() * 9 / 10];
+    assert!(nine_in_ten < PROMPT, "{nine_in_ten:?}");
+}
+
+#[test]
+#[ignore = "needs an RDMA device"]
+fn a_parked_exporter_whose_only_reader_started_from_a_slot_sleeps_while_nothing_is_written() {
+    let served = Served::on_one_seat("slot-sleep", None, NEVER_CUT);
+    let mut reader = served.start(None).unwrap();
+    let caught_up = reads_to(&mut reader, served.written);
+    thread::sleep(PARKED_AFTER);
+
+    let before = others_ran();
+    thread::sleep(QUIET);
+    let ran = others_ran() - before;
+
+    assert!(caught_up);
+    assert!(ran < BUSY, "{ran:?}");
 }

@@ -308,12 +308,28 @@ impl<M: Plain> Serving<M> {
     }
 
     fn rest(&mut self) {
-        match self.shared.as_mut() {
-            _ if !self.waiting.is_empty() => thread::sleep(PARTING_NAP),
-            Some(shared) if shared.turned != Turned::Ended => {
-                shared.fanout.park();
+        if !self.waiting.is_empty() {
+            return thread::sleep(PARTING_NAP);
+        }
+        match self.following() {
+            Some(fanout) => {
+                fanout.park();
             }
-            _ => self.wait_for_arrival(),
+            None => self.wait_for_arrival(),
+        }
+    }
+
+    /// A fan-out that still forwards its journal to a reader, to park on: the one the readers at the head share, else one of a reader that started from a slot.
+    ///
+    /// Whichever it is, the park ends when the journal moves for any of them. A turn that pulled nothing left each at the head it saw, and the park returns at once when the head has passed the one parked on: a head that moved since any of them looked has passed all that looked before, and one that looked later and found nothing stands at the same head. Neither a reader's credit nor a journal the directory held before rings that bell: both are heard at the next turn, which a park puts off by 20 ms at most, as beside the readers at the head.
+    fn following(&mut self) -> Option<&mut Forwarding<M>> {
+        let shared = self.shared.as_mut();
+        let shared = shared.filter(|shared| shared.turned != Turned::Ended);
+        let own = self.own.iter_mut().map(|own| &mut own.fanout);
+        let mut own = own.filter(|fanout| fanout.readers() > 0 && !fanout.finished());
+        match shared {
+            Some(shared) => Some(&mut shared.fanout),
+            None => own.next(),
         }
     }
 
