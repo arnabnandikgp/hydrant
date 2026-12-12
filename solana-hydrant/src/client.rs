@@ -764,5 +764,58 @@ mod tests {
             );
             assert_eq!((first, second), (Some(2), Some(9)));
         }
+
+        /// The first answer of the receiver other than `Idle`, as an account's slot or a gap.
+        fn answer_when_delivered<S: Source<AccountMeta>>(
+            receiver: &mut Receiver<S>,
+        ) -> Option<Result<u64, (Cause, u64)>> {
+            let started = Instant::now();
+            while started.elapsed() < DELIVERED_WITHIN {
+                match receiver.next() {
+                    Received::Account(account) => return Some(Ok(account.slot)),
+                    Received::Gap { cause, resume } => return Some(Err((cause, resume))),
+                    Received::Idle => receiver.park(),
+                    _ => return None,
+                }
+            }
+            None
+        }
+
+        #[test]
+        #[ignore = "needs an RDMA device"]
+        fn a_receiver_over_rdma_reports_an_update_it_cannot_frame_as_a_gap_whether_it_copies_or_lends()
+         {
+            for trusting in [false, true] {
+                let mut served = Served::start();
+                served.restart();
+                served.put(&DATA, 5);
+                let exporter = Exporter::<AccountMeta>::bind(&served.dir, "0.0.0.0:0").unwrap();
+                let addr =
+                    SocketAddr::from((rdma_address(), exporter.local_addr().unwrap().port()));
+                let stop = exporter.stopper();
+                let serving = thread::spawn(move || exporter.serve(Pace::Parking));
+                let remote = match trusting {
+                    false => Remote::<AccountMeta>::connect(addr),
+                    // SAFETY: the exporter is this crate's own, serving this test through the device, and nothing else writes the ring
+                    true => unsafe { Remote::<AccountMeta>::connect_trusting(addr) },
+                };
+                let mut receiver = Receiver::over(remote.unwrap());
+
+                served.put_unframed(9);
+                served.put(&DATA, 2);
+                let gap = answer_when_delivered(&mut receiver);
+                let after = answer_when_delivered(&mut receiver);
+                drop(receiver);
+                stop.stop();
+                serving.join().unwrap().unwrap();
+
+                assert_eq!(
+                    gap,
+                    Some(Err((Cause::Abandoned, 10))),
+                    "trusting: {trusting}"
+                );
+                assert_eq!(after, Some(Ok(2)), "trusting: {trusting}");
+            }
+        }
     }
 }
