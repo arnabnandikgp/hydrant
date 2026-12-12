@@ -857,7 +857,7 @@ mod linux {
     }
 
     #[test]
-    fn a_hydrant_killed_between_its_intent_and_the_join_leaves_an_intent_that_recovers_no_slot_of_a_live_reader_nor_of_a_dead_one_of_another_state()
+    fn a_hydrant_killed_between_its_intent_and_the_join_leaves_an_intent_that_recovers_no_slot_of_a_live_reader()
      {
         let scratch = ScratchDir::new("kill-before-join");
         let (events, elsewhere) = (scratch.path.join("events"), scratch.path.join("elsewhere"));
@@ -877,19 +877,13 @@ mod linux {
         child.kill().unwrap();
         child.wait().unwrap();
         let left = lock_stage(&events);
-        let (on_the_intent, kept, once_dead, recovered) = without_forks(|| {
+        let (on_the_intent, kept, recovered) = without_forks(|| {
             let live = Reader::<Toy>::connect(&elsewhere).unwrap();
             let on_the_intent = Reader::<Toy>::connect(&events).err();
             let kept = lock_stage(&events);
             drop(live);
-            let once_dead = Reader::<Toy>::connect(&events).err();
-            let successor = Reader::<Toy>::connect(&elsewhere).unwrap();
-            (
-                on_the_intent,
-                kept,
-                once_dead,
-                successor.subscriber.slot_index(),
-            )
+            let successor = Reader::<Toy>::connect(&events).unwrap();
+            (on_the_intent, kept, successor.subscriber.slot_index())
         });
 
         assert!(matches!(
@@ -898,12 +892,8 @@ mod linux {
         ));
         assert_eq!((left, kept), (ATTACHING_STAGE, ATTACHING_STAGE));
         assert!(matches!(on_the_intent, Some(ConnectError::ReaderRunning)));
-        assert!(matches!(
-            once_dead,
-            Some(ConnectError::SlotHeldByAnotherSubscriber)
-        ));
-        assert_eq!(lock_stage(&events), ATTACHING_STAGE);
         assert_eq!(recovered, ONLY_SUBSCRIBER_SLOT);
+        assert_eq!(lock_stage(&events), ONLY_SUBSCRIBER_SLOT as u64);
     }
 
     #[test]
@@ -927,8 +917,12 @@ mod linux {
             .try_connect_typed::<Toy>()
             .unwrap();
 
-        let refused = Reader::<Toy>::connect(&scratch.path).err();
-        let again = Reader::<Toy>::connect(&scratch.path).err();
+        let (refused, again) = without_forks(|| {
+            (
+                Reader::<Toy>::connect(&scratch.path).err(),
+                Reader::<Toy>::connect(&scratch.path).err(),
+            )
+        });
 
         assert!(matches!(
             refused,
@@ -977,14 +971,18 @@ mod linux {
             .try_connect_typed::<Toy>()
             .unwrap();
 
-        for _ in 0..2 {
-            let refused = Reader::<Toy>::connect(&scratch.path);
-            assert!(matches!(
-                refused,
-                Err(ConnectError::SubscriberSlotsExhausted)
-            ));
-            assert!(lock_record(&scratch.path).is_empty());
-        }
+        // A child forked while one start holds its locks would hold them into the next start, which would then be refused as a running reader.
+        without_forks(|| {
+            for _ in 0..2 {
+                let refused = Reader::<Toy>::connect(&scratch.path);
+                assert!(
+                    matches!(refused, Err(ConnectError::SubscriberSlotsExhausted)),
+                    "{:?}",
+                    refused.err()
+                );
+                assert!(lock_record(&scratch.path).is_empty());
+            }
+        });
         drop(foreign);
     }
 

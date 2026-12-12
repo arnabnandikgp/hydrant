@@ -1,12 +1,9 @@
 use {
     super::{plan::ONLY_SUBSCRIBER_SLOT, watcher::QUEUE_FILE_NAME_PREFIX},
     std::{
-        collections::hash_map::RandomState,
         ffi::OsStr,
         fs::{File, OpenOptions, TryLockError},
-        hash::BuildHasher,
         io::{self, Read},
-        num::NonZeroU32,
         os::unix::fs::FileExt,
         path::{Path, PathBuf},
     },
@@ -16,11 +13,8 @@ const FILE_PREFIX: &str = "reader-";
 const FILE_SUFFIX: &str = ".lock";
 const WORD: usize = size_of::<u64>();
 const RECORD_LEN: usize = 2 * WORD;
-const OWNED_RECORD_LEN: usize = RECORD_LEN + WORD;
 const ATTACHING: u64 = u64::MAX;
 const ATTACHED: u64 = ONLY_SUBSCRIBER_SLOT as u64;
-/// The format of a record that names the owner its reader joined the slot with, in the high half of the word after the stage. The first format names none and ends after the stage, where a record of it has only zeros.
-const OWNED_FORMAT: u32 = 2;
 
 #[derive(Debug)]
 pub(super) enum LockError {
@@ -34,26 +28,16 @@ enum Stage {
     Attached,
 }
 
-/// The record of the last attach of the reader that held the lock: the queue, how far the attach got, and the owner tag it joins the slot with.
-/// `owner` is `None` only in a record written before readers joined with an owner, which a reader then recovers as those readers did.
 #[derive(Debug, PartialEq, Eq)]
 struct Record {
     queue: u64,
     stage: Stage,
-    owner: Option<NonZeroU32>,
 }
 
 impl Record {
     fn decode(bytes: &[u8]) -> Option<Self> {
-        let (record, rest) = bytes.split_at_checked(RECORD_LEN)?;
+        let (record, padding) = bytes.split_at_checked(RECORD_LEN)?;
         let (queue, stage) = record.split_at(WORD);
-        let (owner, padding) = match rest.split_at_checked(WORD) {
-            Some((word, padding)) if word.iter().any(|byte| *byte != 0) => (
-                Some(owner_of(u64::from_le_bytes(word.try_into().ok()?))?),
-                padding,
-            ),
-            _ => (None, rest),
-        };
         padding.iter().all(|byte| *byte == 0).then_some(())?;
         let stage = match u64::from_le_bytes(stage.try_into().ok()?) {
             ATTACHING => Stage::Attaching,
@@ -63,7 +47,6 @@ impl Record {
         Some(Self {
             queue: u64::from_le_bytes(queue.try_into().ok()?),
             stage,
-            owner,
         })
     }
 
@@ -72,34 +55,11 @@ impl Record {
             Stage::Attaching => ATTACHING,
             Stage::Attached => ATTACHED,
         };
-        let len = match self.owner {
-            Some(_) => OWNED_RECORD_LEN,
-            None => RECORD_LEN,
-        };
-        let mut bytes = Vec::with_capacity(earlier_len.max(len));
+        let mut bytes = Vec::with_capacity(earlier_len.max(RECORD_LEN));
         bytes.extend_from_slice(&self.queue.to_le_bytes());
         bytes.extend_from_slice(&stage.to_le_bytes());
-        if let Some(owner) = self.owner {
-            let word = (u64::from(OWNED_FORMAT) << 32) | u64::from(owner.get());
-            bytes.extend_from_slice(&word.to_le_bytes());
-        }
-        bytes.resize(earlier_len.max(len), 0);
+        bytes.resize(earlier_len.max(RECORD_LEN), 0);
         bytes
-    }
-}
-
-/// The owner tag of a word in the owned format, `None` for any other word: a word of a later format is not read as an owner of this one.
-fn owner_of(word: u64) -> Option<NonZeroU32> {
-    (word >> 32 == u64::from(OWNED_FORMAT)).then_some(())?;
-    NonZeroU32::new(word as u32)
-}
-
-/// A random tag, drawn as the lanes draw their nonce. It needs to be unique only among the readers of one queue, which the claim on the queue already keeps from holding the slot at once: the tag tells a slot a reader of this state directory joined from one joined by any other subscriber, which joins with no tag or a tag of its own.
-fn fresh_owner() -> NonZeroU32 {
-    loop {
-        if let Some(owner) = NonZeroU32::new(RandomState::new().hash_one(()) as u32) {
-            return owner;
-        }
     }
 }
 
@@ -118,19 +78,10 @@ pub(super) enum Inheritance {
     Interrupted,
 }
 
-/// What `begin_attach` hands the attach: what it inherited, and the owner tag to join the slot with and to recover it on.
-/// The tag is the one of the record inherited for the same queue, so that a reader recovers the slot only on the tag its predecessor joined with, and a fresh one otherwise. `None` only when that record is of the format that named no owner.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Intent {
-    pub(super) inheritance: Inheritance,
-    pub(super) owner: Option<NonZeroU32>,
-}
-
 pub(super) struct ReaderLock {
     file: File,
     inherited: Option<Record>,
     replaced: Option<Record>,
-    owner: Option<NonZeroU32>,
 }
 
 impl ReaderLock {
@@ -152,27 +103,19 @@ impl ReaderLock {
             file,
             inherited,
             replaced: None,
-            owner: None,
         })
     }
 
-    /// Writes the intent to attach to `queue` with the owner tag it returns, before the attach joins, so that a reader killed in the join leaves its tag to the next holder.
-    pub(super) fn begin_attach(&mut self, queue: &OsStr) -> io::Result<Intent> {
+    pub(super) fn begin_attach(&mut self, queue: &OsStr) -> io::Result<Inheritance> {
         let queue = queue_id(queue)?;
-        let (inheritance, inherited_owner) = self.inherit(queue);
-        let owner = match inheritance {
-            Inheritance::Nothing => Some(fresh_owner()),
-            Inheritance::Attached | Inheritance::Interrupted => inherited_owner,
-        };
-        self.owner = owner;
+        let inheritance = self.inherit(queue);
         if inheritance != Inheritance::Attached {
             self.write(&Record {
                 queue,
                 stage: Stage::Attaching,
-                owner,
             })?;
         }
-        Ok(Intent { inheritance, owner })
+        Ok(inheritance)
     }
 
     /// Undoes the `begin_attach` of an attach that made no subscriber.
@@ -185,23 +128,21 @@ impl ReaderLock {
         }
     }
 
-    /// Records the attach to `queue` that the last `begin_attach` began, with its owner tag.
     pub(super) fn record_attached(&mut self, queue: &OsStr) -> io::Result<()> {
         self.write(&Record {
             queue: queue_id(queue)?,
             stage: Stage::Attached,
-            owner: self.owner,
         })
     }
 
-    fn inherit(&mut self, queue: u64) -> (Inheritance, Option<NonZeroU32>) {
+    fn inherit(&mut self, queue: u64) -> Inheritance {
         self.replaced = self.inherited.take();
         match &self.replaced {
             Some(record) if record.queue == queue => match record.stage {
-                Stage::Attached => (Inheritance::Attached, record.owner),
-                Stage::Attaching => (Inheritance::Interrupted, record.owner),
+                Stage::Attached => Inheritance::Attached,
+                Stage::Attaching => Inheritance::Interrupted,
             },
-            _ => (Inheritance::Nothing, None),
+            _ => Inheritance::Nothing,
         }
     }
 

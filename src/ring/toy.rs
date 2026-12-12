@@ -6,6 +6,8 @@ use {
     super::Stream,
     agave_event_system::EventSystem,
     std::{
+        io::{self, Read},
+        os::fd::{AsRawFd, FromRawFd, OwnedFd},
         path::Path,
         process::{Child, Command},
     },
@@ -54,7 +56,9 @@ pub fn open_wide() -> Opened<WideMeta> {
 
 static FORKS: RwLock<()> = RwLock::new(());
 
-/// Spawns the command while no test is inside [`without_forks`].
+/// Spawns the command while no test is inside [`without_forks`], and returns once the child has closed every close-on-exec descriptor it inherited.
+///
+/// `Command::spawn` returns as soon as the child's exec is past the point of no return, which the kernel reports before it closes the child's close-on-exec descriptors, so a child could still hold a lock this process opened after the spawn returned. Every child forked while the spawn waits, by this test or another, holds the fence too, so none of them holds a descriptor of this process either once it returns.
 ///
 /// # Panics
 ///
@@ -62,7 +66,26 @@ static FORKS: RwLock<()> = RwLock::new(());
 #[cfg(target_os = "linux")]
 pub fn spawn(command: &mut Command) -> Child {
     let _forking = FORKS.read().unwrap_or_else(PoisonError::into_inner);
-    command.spawn().unwrap()
+    let (mut fence, held) = exec_fence();
+    let child = command.spawn().unwrap();
+    drop(held);
+    fence.read_to_end(&mut Vec::new()).unwrap();
+    child
+}
+
+/// The descriptor the write end of an exec fence is moved to: above every descriptor a test opens, and below the smallest limit on open descriptors a test runs under.
+#[cfg(target_os = "linux")]
+const FENCE: libc::c_int = 1000;
+
+/// A pipe whose write end is close-on-exec and numbered [`FENCE`] or above, so the read end sees the end of the stream only once every process forked while the write end was open has closed every close-on-exec descriptor numbered below it: the kernel closes them in ascending order at the exec.
+#[cfg(target_os = "linux")]
+fn exec_fence() -> (io::PipeReader, OwnedFd) {
+    let (fence, low) = io::pipe().unwrap();
+    // SAFETY: `low` is an open descriptor this function owns, and fcntl only duplicates it
+    let high = unsafe { libc::fcntl(low.as_raw_fd(), libc::F_DUPFD_CLOEXEC, FENCE) };
+    assert!(high >= FENCE, "{}", io::Error::last_os_error());
+    // SAFETY: fcntl returned a new open descriptor that nothing else owns
+    (fence, unsafe { OwnedFd::from_raw_fd(high) })
 }
 
 /// Runs `observe` while no test spawns a process through `spawn`, so that no child inherits the descriptors it opens.
