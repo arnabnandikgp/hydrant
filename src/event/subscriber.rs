@@ -43,7 +43,7 @@ impl<E: Event + Plain, S: Source<E>> Subscriber<E, S> {
 
     /// The next event, gap or other answer. It never blocks.
     ///
-    /// The payload is lent by the source when it can lend, and otherwise copied into a buffer the subscriber keeps. An event whose payload was evicted before it could be copied whole is not returned.
+    /// The payload is lent by the source when it can lend, and otherwise copied into a buffer the subscriber keeps. An event whose payload was evicted before it could be copied whole is not returned: the call goes on to what follows, which is the `Lapped` that reports it.
     #[expect(clippy::should_implement_trait, reason = "next borrows the subscriber")]
     pub fn next(&mut self) -> Received<'_, E> {
         loop {
