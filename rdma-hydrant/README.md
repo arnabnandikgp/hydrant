@@ -94,31 +94,42 @@ The TCP connection stays open for liveness: the reader treats its close as the e
 
 ## Performance
 
-Measured on one machine, through the internal loopback of a Mellanox ConnectX-4 Lx (RoCE v2, MTU 1024): both ends sit on the same NIC, so the numbers contain the NIC and both processes but no cable, no switch and no second machine. Time runs from the publish to the reader holding the event, p50 / p99 / p99.9 in µs, one run of 330 s per row. One exporter with a spinning serving thread serves every reader.
+Measured on one machine, an AMD Ryzen 9 9950X (16 cores, 32 threads) on Linux 6.8.0-147-generic, through the internal loopback of a Mellanox ConnectX-4 Lx (RoCE v2, MTU 1024): both ends sit on the same NIC, so the numbers contain the NIC and both processes but no cable, no switch and no second machine. hydrant at commit 696359f, 2026-12-12; the 2-reader rows were measured again at the later commits a5850cc and 42a0f27 and agree at p50 within 0.2 µs. Time runs from the publish to the reader holding the event, p50 / p99 / p99.9 in µs, the median of 3 runs (5 at 2 readers on the light load). One exporter with a spinning serving thread serves every reader. Every reader checks each frame's sum: the ones `connect` returns copy the frame once and check the copy, and `connect_trusting` readers check it where it landed. Every process is pinned to cores 0 to 7 and their siblings: the exporter to one core, the two measured readers to one core each, the other readers to two cores, or five from 256 readers. The [Solana measurements](../solana-hydrant/docs/benchmarks.md) give the full setup.
 
-These tables were measured before a frame carried its checksum: the exporter summed nothing, and the default reader copied a payload out of its ring without summing it. They have not been measured again. What the sum costs was measured on its own. The default reader's one pass over a frame that is in no cache takes 32 ns / 2,053 ns / 29,063 ns at the median for 1 KiB / 64 KiB / 1 MiB, against 38 / 1,674 / 25,564 for the plain copy it replaced. The exporter's sum takes 21 µs for a 1 MB event. End to end through the same NIC with one reader, [`benches/latency`](benches/latency) read 1.8 µs at the median for an event under 16 KiB with and without the sum, about 12.7 µs against 11.8 at p99, and about 455 µs against 438 at the median for a 1 MB event. The two sides of that comparison were measured in different sessions.
-
-Solana mainnet-shaped account updates (9,300 a second, 6 KB on average, about 25 a second near 1 MB):
+Solana mainnet-sized account updates: a synthetic load of 8,300 a second, evenly spaced, with the sizes of a mainnet capture, 7.6 KB on average and about 41 a second of 1 MiB:
 
 | Readers | RDMA | Same machine, shared memory, spinning reader |
 |---|---|---|
-| 1 | 12.0 / 263 / 796 | 6.9 / 106 / 552 |
-| 1, `connect_trusting` | 11.9 / 210 / 720 | |
-| 16 | 30.1 / 4,240 / 6,673 | 7.2 / 125 / 592 |
+| 2 | 4.3 / 565 / 1,229 | 2.2 / 170 / 623 |
+| 2, `connect_trusting` | 4.4 / 614 / 1,262 | |
+| 16 | 6.4 / 8,913 / 15,598 | 2.4 / 192 / 737 |
 
-A light load (940 events a second, 2.2 KB on average, in bursts of about five):
+A light load: the account updates of a local 3-node cluster driven by `bench-tps`, replayed at their recorded times, 812 events a second, 1.1 KB on average, in bursts of about 41:
 
 | Readers | RDMA | Same machine, shared memory, spinning reader |
 |---|---|---|
-| 2 | 17.4 / 35 / 196 | 10.5 / 20 / 177 |
-| 16 | 30.6 / 83 / 159 | 10.7 / 20 / 120 |
-| 256 | 227 / 957 / 1,189 | 10.7 / 20 / 123 |
-| 1,000 | 841 / 3,831 / 5,353 | 11.0 / 21 / 119 |
+| 2 | 4.2 / 74 / 344 | 1.6 / 26 / 92 |
+| 2, `connect_trusting` | 4.3 / 65 / 172 | |
+| 16 | 7.2 / 352 / 418 | 1.7 / 22 / 85 |
+| 256 | 524 / 6,226 / 6,947 | 1.7 / 23 / 81 |
+| 1,000 | 2,326 / 37,749 / 47,710 | 1.7 / 40 / 99 |
 
-- The exporter uses one core at every reader count, and pins 66 to 75 MB on the light load and 131 MB on the mainnet-shaped one. Nothing is allocated per reader beyond its queue pair.
-- Latency grows with readers because every reader's bytes cross the NIC: while a write is outstanding the exporter moves 6.6 GB/s, and this NIC's loopback carries 6.4 to 6.5 GB/s. A burst of 12 KB to 1,000 readers is 12 MB, and a reader waits half of that on average.
-- One write of a 4 KiB frame is visible to the reader 1.9 µs after it is posted. A 1 MB event takes about 270 µs to cross this NIC, and the events behind it wait: that sets the p99 on the mainnet-shaped load, 16 times over with 16 readers.
+- The p99.9 of the light load is the 49th slowest of 48,561 events and moves between runs: at 2 readers from 133 to 1,327 µs, and from 143 to 2,589 µs with `connect_trusting`.
+- The exporter uses one core at every reader count, and pins 66 MB with 2 readers and 75 MB with 1,000. Nothing is allocated per reader beyond its queue pair.
+- A default reader pins a landing ring of 64 MiB, sized for the 10 MiB largest Solana account. A process that may pin 16 GB, as on this machine, holds about 246 such readers, so the 256- and 1,000-reader rows spread their readers over processes of at most 200.
+- Latency grows with readers because every reader's bytes cross the NIC, one reader after another. A burst of about 41 events is about 44 KB per reader, so one round is 11 MB at 256 readers and 44 MB at 1,000.
+- [`benches/latency`](benches/latency) with one ring reader and one default RDMA reader of the same journal, at 9,300 events a second (70 % of 165 bytes, 20 % of 82, 8 % of 1,000, 1.9 % of 10,000 and 0.1 % of 1 MB) for 60 s, 3 runs at a5850cc: an event under 16 KiB reads 1.8 / 12.4 / 212 over RDMA and 0.2 / 3.8 / 58 through shared memory, and a 1 MB event 429 µs at the median over RDMA and 270 µs through shared memory. The events behind a 1 MB event wait for it to cross: that sets the p99 on the mainnet-sized load, 16 times over with 16 readers.
 - Readers on other machines were not measured.
+
+What each pass over a frame costs, in ns per frame, for a frame that is in no cache, the median of 3 runs of `RDMA_HYDRANT_MEASURE=1 taskset -c 5 cargo test -p rdma-hydrant --release --lib passes -- --ignored --nocapture` at a5850cc (each run reports the median of 7):
+
+| Pass | 1 KiB | 64 KiB | 1 MiB |
+|---|---|---|---|
+| reader from `connect`: one copy summed as it goes, payload lent from the copy | 30 | 1,965 | 27,252 |
+| reader from `connect_trusting`: the sum where the frame landed | 25 | 1,546 | 24,863 |
+| a plain copy, no sum, for comparison | 34 | 1,576 | 24,077 |
+| exporter: the payload copied into staging and summed a chunk at a time | 57 | 3,037 | 48,896 |
+| exporter: a plain copy into staging, no sum, for comparison | 26 | 1,564 | 25,056 |
 
 ## What to know
 
