@@ -1,3 +1,4 @@
+//! Measures the memory 1,000 idle sessions of one shard take, against a limit of 4 MiB.
 use {
     hydrant::{
         journal::{EventRef, JournalConfig, Opened, SweepStats, open},

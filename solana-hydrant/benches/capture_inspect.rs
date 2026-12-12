@@ -1,3 +1,4 @@
+//! Prints ordering, burst and lag measurements of a capture file.
 #[path = "support/mod.rs"]
 mod support;
 

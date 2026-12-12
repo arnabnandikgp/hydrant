@@ -1,3 +1,4 @@
+//! Measures what routing costs per update against offering every update to every subscription, and the cost of fan-out, of filter names and of live delivery.
 use {
     bytes::Bytes,
     grpc_hydrant::protocol::Selects,

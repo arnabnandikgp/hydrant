@@ -1,3 +1,4 @@
+//! Times the journaling of a capture's accounts: through the lanes, and appended with the prefix and suffix encoded beforehand or by the seal hook.
 #[path = "support/mod.rs"]
 mod support;
 
