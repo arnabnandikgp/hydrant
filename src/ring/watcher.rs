@@ -83,6 +83,11 @@ impl StreamWatcher {
         }
     }
 
+    /// Where the stream directory names the file of `queue`.
+    pub(super) fn queue_link(&self, queue: &OsStr) -> PathBuf {
+        self.stream_directory.join(queue)
+    }
+
     /// Reads the stream directory now, and leaves what the watcher last observed as it was.
     pub(super) fn publishes(&self, queue: &OsStr) -> bool {
         scan(&self.stream_directory).is_some_and(|published| published.name == queue)

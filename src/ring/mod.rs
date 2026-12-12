@@ -16,6 +16,7 @@ mod publishable;
 mod published;
 pub(crate) mod reader;
 mod reader_lock;
+mod slot_claim;
 mod source;
 #[cfg(any(test, feature = "fuzzing"))]
 pub mod toy;

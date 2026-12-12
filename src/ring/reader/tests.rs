@@ -846,6 +846,56 @@ mod linux {
         assert!(lock_stage(&scratch.path) == ONLY_SUBSCRIBER_SLOT as u64);
     }
 
+    /// A second events directory that holds the same streams and names another state directory, as a mount of the first at another path does.
+    fn mounted_elsewhere(events: &Path, elsewhere: &Path) {
+        std::fs::create_dir_all(elsewhere).unwrap();
+        std::os::unix::fs::symlink(
+            events.join(STREAMS_DIRECTORY),
+            elsewhere.join(STREAMS_DIRECTORY),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_hydrant_killed_between_its_intent_and_the_join_leaves_an_intent_that_recovers_no_slot_of_a_live_reader()
+     {
+        let scratch = ScratchDir::new("kill-before-join");
+        let (events, elsewhere) = (scratch.path.join("events"), scratch.path.join("elsewhere"));
+        let _stream = toy_stream(&events);
+        mounted_elsewhere(&events, &elsewhere);
+        let marker = scratch.path.join("child-intends");
+        let mut child = spawn_child(
+            "the_reader_that_the_attach_test_kills",
+            &[
+                (CHILD_ATTACH_EVENTS, events.as_os_str()),
+                (crash_point::STOP_BEFORE_JOIN, marker.as_os_str()),
+            ],
+        );
+        assert!(await_file(&marker), "the child did not write its intent");
+
+        let beside_the_live_child = Reader::<Toy>::connect(&elsewhere).err();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let left = lock_stage(&events);
+        let (on_the_intent, kept, recovered) = without_forks(|| {
+            let live = Reader::<Toy>::connect(&elsewhere).unwrap();
+            let on_the_intent = Reader::<Toy>::connect(&events).err();
+            let kept = lock_stage(&events);
+            drop(live);
+            let successor = Reader::<Toy>::connect(&events).unwrap();
+            (on_the_intent, kept, successor.subscriber.slot_index())
+        });
+
+        assert!(matches!(
+            beside_the_live_child,
+            Some(ConnectError::ReaderRunning)
+        ));
+        assert_eq!((left, kept), (ATTACHING_STAGE, ATTACHING_STAGE));
+        assert!(matches!(on_the_intent, Some(ConnectError::ReaderRunning)));
+        assert_eq!(recovered, ONLY_SUBSCRIBER_SLOT);
+        assert_eq!(lock_stage(&events), ONLY_SUBSCRIBER_SLOT as u64);
+    }
+
     #[test]
     fn a_full_ring_without_an_interrupted_attach_is_still_a_configuration_error() {
         let scratch = ScratchDir::new("foreign-subscriber");

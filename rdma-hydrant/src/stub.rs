@@ -116,6 +116,7 @@ impl<M: Schema> Remote<M> {
         unsafe { Self::dialing(addr).trusting() }.connect()
     }
 
+    /// What tells the journal this reader was admitted to from every other one.
     pub fn generation(&self) -> u64 {
         match self.0 {}
     }
