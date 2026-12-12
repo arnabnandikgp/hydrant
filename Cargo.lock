@@ -11,7 +11,7 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 [[package]]
 name = "agave-event-system"
 version = "0.3.1"
-source = "git+https://github.com/loocapro/agave-sdk?rev=59d71942c3be681fe857eea4617f787b1b6ca2c0#59d71942c3be681fe857eea4617f787b1b6ca2c0"
+source = "git+https://github.com/loocapro/agave-sdk?rev=c7810ee08a9ab034488ec2efaf511a9a300ba4cd#c7810ee08a9ab034488ec2efaf511a9a300ba4cd"
 dependencies = [
  "agave-event-system-derive",
  "getrandom 0.4.3",
@@ -26,7 +26,7 @@ dependencies = [
 [[package]]
 name = "agave-event-system-derive"
 version = "0.3.0"
-source = "git+https://github.com/loocapro/agave-sdk?rev=59d71942c3be681fe857eea4617f787b1b6ca2c0#59d71942c3be681fe857eea4617f787b1b6ca2c0"
+source = "git+https://github.com/loocapro/agave-sdk?rev=c7810ee08a9ab034488ec2efaf511a9a300ba4cd#c7810ee08a9ab034488ec2efaf511a9a300ba4cd"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -1272,7 +1272,7 @@ dependencies = [
 [[package]]
 name = "shaq"
 version = "5.1.1"
-source = "git+https://github.com/loocapro/shaq?rev=3220997031e0871b8f6cf13a5e8572f705186f4b#3220997031e0871b8f6cf13a5e8572f705186f4b"
+source = "git+https://github.com/loocapro/shaq?rev=691248cbbea43e0dd35700dbdf28f617cc69bc4e#691248cbbea43e0dd35700dbdf28f617cc69bc4e"
 dependencies = [
  "libc",
  "loom",

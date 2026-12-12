@@ -5,8 +5,8 @@ hydrant builds against three patched crates. Each patch is pinned by commit in
 
 | Crate | Fork | Branch | Commit | Based on |
 |---|---|---|---|---|
-| `agave-event-system` | [loocapro/agave-sdk](https://github.com/loocapro/agave-sdk) | `hydrant-owner` | `59d71942c3be681fe857eea4617f787b1b6ca2c0` | 0.3.1 |
-| `shaq` | [loocapro/shaq](https://github.com/loocapro/shaq) | `hydrant-owner` | `3220997031e0871b8f6cf13a5e8572f705186f4b` | 5.1.1 |
+| `agave-event-system` | [loocapro/agave-sdk](https://github.com/loocapro/agave-sdk) | `hydrant-owner` | `c7810ee08a9ab034488ec2efaf511a9a300ba4cd` | 0.3.1 |
+| `shaq` | [loocapro/shaq](https://github.com/loocapro/shaq) | `hydrant-owner` | `691248cbbea43e0dd35700dbdf28f617cc69bc4e` | 5.1.1 |
 | `h2` | [loocapro/h2](https://github.com/loocapro/h2) | `hydrant` | `9007b2c58ac9014dc5f3a841fac862990ed21074` | 0.4.21 |
 
 The pin is the commit, not the branch. The `hydrant-owner` branches of the
