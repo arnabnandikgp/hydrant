@@ -167,8 +167,8 @@ fn a_segment_filled_exactly_is_sealed_before_the_head_reaches_its_end() {
         assert_eq!(checked(port.read(&mut cursor)), Some(seq));
     }
     assert!(matches!(port.read(&mut cursor), Read::Idle));
-    assert_eq!(port.cursor_from(slots - 1).unwrap().position(), slots - 1);
-    assert_eq!(port.cursor_from(slots + 5).unwrap().position(), slots);
+    assert_eq!(port.cursor_from(slots - 1).unwrap().seq(), slots - 1);
+    assert_eq!(port.cursor_from(slots + 5).unwrap().seq(), slots);
     put(&mut writer, slots, 0);
     writer.end_sweep(SweepStats::default());
     assert_eq!(checked(port.read(&mut cursor)), Some(slots));
@@ -196,10 +196,7 @@ fn a_segment_whose_arena_is_exhausted_is_sealed_and_the_next_record_opens_the_ne
         assert_eq!(checked(port.read(&mut cursor)), Some(seq));
     }
     assert!(matches!(port.read(&mut cursor), Read::Idle));
-    assert_eq!(
-        port.cursor_from(per_segment as u64).unwrap().position(),
-        slots
-    );
+    assert_eq!(port.cursor_from(per_segment as u64).unwrap().seq(), slots);
 }
 
 #[test]
@@ -221,7 +218,7 @@ fn a_segment_evicted_under_a_pin_stays_readable_until_the_pin_moves_on() {
         writer.end_sweep(SweepStats::default());
     }
     let evicted_through = port.control.tail.load(Acquire);
-    assert!(evicted_through > cursor.position());
+    assert!(evicted_through > cursor.seq());
     let mut expected = 1;
     loop {
         match port.read(&mut cursor) {
@@ -286,7 +283,7 @@ fn a_port_that_released_its_pins_does_not_read_a_recycled_segment_through_its_ol
     assert!(run_is_cleared(&port));
 
     let mut seq = 4;
-    while port.control.tail.load(Acquire) <= cursor.position() {
+    while port.control.tail.load(Acquire) <= cursor.seq() {
         put(&mut writer, seq, BIG);
         writer.end_sweep(SweepStats::default());
         seq += 1;
@@ -418,10 +415,10 @@ fn a_cursor_asked_for_while_every_record_is_evicted_and_the_head_ends_a_segment_
     writer.end_sweep(SweepStats::default());
     let draft = writer.draft(small_room());
     assert_eq!(port.tail(), slots, "the full segment was evicted");
-    assert_eq!(port.head().position(), slots);
+    assert_eq!(port.head().seq(), slots);
 
-    assert_eq!(port.cursor_from(slots).unwrap().position(), slots);
-    assert_eq!(port.cursor_from(slots + 9).unwrap().position(), slots);
+    assert_eq!(port.cursor_from(slots).unwrap().seq(), slots);
+    assert_eq!(port.cursor_from(slots + 9).unwrap().seq(), slots);
     assert_eq!(
         port.cursor_from(0),
         Err(Incomplete {
@@ -451,13 +448,13 @@ fn a_cursor_asked_for_while_the_head_ends_a_segment_that_was_sealed_early_counts
         suffix: 0,
     });
     writer.end_sweep(SweepStats::default());
-    assert_eq!(port.head().position(), slots, "the head opened a segment");
+    assert_eq!(port.head().seq(), slots, "the head opened a segment");
 
     for position in 1..per_segment {
-        assert_eq!(port.cursor_from(position).unwrap().position(), position);
+        assert_eq!(port.cursor_from(position).unwrap().seq(), position);
     }
     for position in per_segment..per_segment + 4 {
-        assert_eq!(port.cursor_from(position).unwrap().position(), slots);
+        assert_eq!(port.cursor_from(position).unwrap().seq(), slots);
     }
     writer.discard(draft);
 }

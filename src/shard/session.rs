@@ -158,7 +158,7 @@ impl<R: Router> SessionCell<R> {
     fn is_behind(&self, oldest: u64) -> bool {
         match (self.queue.front(), self.mode) {
             (Some(entry), _) => entry.seq < oldest,
-            (None, Mode::Replay { cursor }) => cursor.position() < oldest,
+            (None, Mode::Replay { cursor }) => cursor.seq() < oldest,
             (None, Mode::Live | Mode::Gone(_)) => false,
         }
     }
@@ -228,7 +228,7 @@ impl<R: Router> SessionCell<R> {
 
     fn replays_between(&self, since: u64, routed_to: u64) -> bool {
         match self.mode {
-            Mode::Replay { cursor } => since.max(cursor.position()) < routed_to,
+            Mode::Replay { cursor } => since.max(cursor.seq()) < routed_to,
             Mode::Live | Mode::Gone(_) => false,
         }
     }
@@ -342,7 +342,7 @@ impl<R: Router> SessionHandle<R> {
         match from {
             None => {
                 state.routing.report.replaced += 1;
-                let routed_to = state.cursor.position();
+                let routed_to = state.cursor.seq();
                 if cell.is_routed() {
                     state.routing.router.remove(self.key, &cell.subscription);
                     state.routing.router.insert(self.key, &subscription);
@@ -474,10 +474,7 @@ impl<R: Router> Puller<'_, R> {
 
     fn replay(&mut self, mut cursor: Cursor, cx: &Context<'_>, sink: &mut impl Sink<R>) -> Step {
         let (state, cell) = (&mut *self.state, &mut *self.cell);
-        if let Some(closing) = cell
-            .closing
-            .filter(|closing| cursor.position() >= closing.at)
-        {
+        if let Some(closing) = cell.closing.filter(|closing| cursor.seq() >= closing.at) {
             return self.close(closing.close);
         }
         if cursor == state.cursor {

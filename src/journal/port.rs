@@ -184,7 +184,7 @@ pub struct Port<M> {
 
 impl Cursor {
     /// The sequence of the record the cursor reads next. It is a sequence of the journal and not a position of an event.
-    pub fn position(&self) -> u64 {
+    pub fn seq(&self) -> u64 {
         self.next
     }
 }

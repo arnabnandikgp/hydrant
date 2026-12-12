@@ -244,12 +244,12 @@ impl<R: Router> CoreState<R> {
             Read::Lapped { resume } => {
                 self.routing.report.overruns += 1;
                 self.routing
-                    .close_routed(before.position(), Close::overrun(resume));
+                    .close_routed(before.seq(), Close::overrun(resume));
                 Routed::Progress
             }
             Read::Idle => Routed::Idle,
             Read::Ended(ended) => {
-                self.routing.end(self.cursor.position(), ended);
+                self.routing.end(self.cursor.seq(), ended);
                 Routed::Ended
             }
         }
@@ -312,7 +312,7 @@ impl<R: Router> CoreState<R> {
     }
 
     fn route_until(&mut self, target: Cursor) {
-        while self.cursor.position() < target.position() {
+        while self.cursor.seq() < target.seq() {
             if !matches!(self.route_step(), Routed::Progress) {
                 break;
             }
@@ -326,7 +326,7 @@ impl<R: Router> CoreState<R> {
             .cursor_from(position)
             .map_err(|Incomplete { complete_from }| Close::incomplete(complete_from))?;
         self.route_until(target);
-        Ok(match target.position() > self.cursor.position() {
+        Ok(match target.seq() > self.cursor.seq() {
             true => self.cursor,
             false => target,
         })
@@ -491,7 +491,7 @@ impl<R: Router> Opener<R> {
             return;
         };
         let mut state = self.core.0.borrow_mut();
-        let at = state.cursor.position();
+        let at = state.cursor.seq();
         state.routing.close_evicting(at, evict);
     }
 
