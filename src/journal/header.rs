@@ -4,6 +4,8 @@ use {
         region::{CONTROL_BYTES, HEADER_BYTES, Plan, Region},
     },
     std::{
+        collections::hash_map::RandomState,
+        hash::BuildHasher,
         mem::{align_of, offset_of, size_of},
         ops::Deref,
         process, ptr,
@@ -16,10 +18,10 @@ use {
 };
 
 pub(super) const MAGIC: u64 = u64::from_le_bytes(*b"HYDRJRNL");
-pub(super) const VERSION: u32 = 2;
+pub(super) const VERSION: u32 = 3;
 pub(super) const SOURCE_EXHAUSTED: u32 = 0;
 pub(super) const SHUTDOWN: u32 = 1;
-const INITIAL_HEAD_PAD: usize = 12;
+const GENERATION_PAD: usize = 4;
 const HEAD_LINE_PAD: usize = 56;
 const FLOOR_PAD: usize = 36;
 const EXTENSION_BYTES: usize = 256;
@@ -45,7 +47,9 @@ pub(crate) struct Header {
     pub(super) large_at: u64,
     octave_bytes: u64,
     pub(super) octaves: u32,
-    pad_to_head: [u8; INITIAL_HEAD_PAD],
+    pad_to_generation: [u8; GENERATION_PAD],
+    /// What tells this journal from every other one, of this process or another: drawn once, never zero, and carried by the bell made for it.
+    pub(super) generation: u64,
     pub(super) head: AtomicU64,
     pad_to_tail: [u8; HEAD_LINE_PAD],
     pub(super) tail: AtomicU64,
@@ -67,6 +71,8 @@ unsafe impl Sync for Control {}
 
 impl Header {
     pub(super) fn new(plan: &Plan, shift: u32, record_bytes: usize, schema: u64) -> Self {
+        static DRAWN: AtomicU64 = AtomicU64::new(0);
+        let drawn = (process::id(), DRAWN.fetch_add(1, Relaxed));
         Self {
             magic: MAGIC,
             version: VERSION,
@@ -86,7 +92,8 @@ impl Header {
             large_at: plan.octaves.map_or(0, |_| plan.large_at as u64),
             octave_bytes: plan.octaves.map_or(0, |octaves| octaves.bytes as u64),
             octaves: plan.octaves.map_or(0, |octaves| octaves.count as u32),
-            pad_to_head: [0; INITIAL_HEAD_PAD],
+            pad_to_generation: [0; GENERATION_PAD],
+            generation: RandomState::new().hash_one(drawn).max(1),
             head: AtomicU64::new(0),
             pad_to_tail: [0; HEAD_LINE_PAD],
             tail: AtomicU64::new(0),
@@ -162,6 +169,7 @@ const _: () = {
     assert!(offset_of!(Header, large_at) == 0x060);
     assert!(offset_of!(Header, octave_bytes) == 0x068);
     assert!(offset_of!(Header, octaves) == 0x070);
+    assert!(offset_of!(Header, generation) == 0x078);
     assert!(offset_of!(Header, head) == 0x080);
     assert!(offset_of!(Header, tail) == 0x0C0);
     assert!(offset_of!(Header, complete_from) == 0x0C8);
@@ -213,6 +221,8 @@ mod tests {
         ] {
             assert_eq!(word(bytes, zero) & u64::from(u32::MAX), 0, "{zero:#x}");
         }
+        assert_eq!(word(bytes, 0x074) & u64::from(u32::MAX), 0);
+        assert_ne!(word(bytes, 0x078), 0);
         assert!(bytes[0x100..].iter().all(|byte| *byte == 0));
         assert!(bytes[0x0DC..0x100].iter().all(|byte| *byte == 0));
     }

@@ -8,14 +8,14 @@ mod linux {
     use {
         super::super::{
             AttachError, Parked, Why,
-            geometry::{HEAD_AT, LARGE_AT_AT, OCTAVES_AT},
+            geometry::{GENERATION_AT, HEAD_AT, LARGE_AT_AT, OCTAVES_AT},
             transport::{Spare, Transport, Width, load_mapped},
         },
         crate::{
             journal::{
                 bell::{
-                    BELL_BYTES, BELL_LINK, BELL_MAGIC, BELL_VERSION, Head, MAGIC_AT, VERSION_AT,
-                    sleep_on,
+                    BELL_BYTES, BELL_LINK, BELL_MAGIC, BELL_VERSION,
+                    GENERATION_AT as BELL_GENERATION_AT, Head, MAGIC_AT, VERSION_AT, sleep_on,
                 },
                 futex::{Kernel, Waited},
                 region::CONTROL_BYTES,
@@ -208,12 +208,22 @@ mod linux {
                 return Ok(None);
             };
             let punched_from = Self::punched_from(&journal, len)?;
+            let mapped = Mapping::of(&journal, punched_from, Access::Read)?;
+            if !Self::rings_for(&bell, &mapped) {
+                return Ok(None);
+            }
             Ok(Some(Self {
-                mapped: Mapping::of(&journal, punched_from, Access::Read)?,
+                mapped,
                 bell,
                 journal,
                 daemon,
             }))
+        }
+
+        // a daemon that serves again in one process publishes the bell of its next journal under the same pid, between this follower's open of the journal and its read of the bell link: both are asked for the generation only once they are mapped, so a bell made for another journal is never waited on, and the attach looks again
+        fn rings_for(bell: &Mapping, journal: &Mapping) -> bool {
+            let rung = bell.atomic::<AtomicU64>(BELL_GENERATION_AT).load(SeqCst);
+            rung == journal.load(GENERATION_AT, Width::Whole)
         }
 
         fn bell_of(dir: &Path, pid: u32) -> Result<Option<Mapping>, AttachError> {

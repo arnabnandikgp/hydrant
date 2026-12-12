@@ -87,7 +87,7 @@ pub fn open<M: Meta>(config: JournalConfig) -> Result<Opened<M>, ConfigError> {
         Some(_) => Backing::Shared,
         None => Backing::Private,
     };
-    let bell = Bell::new(backing).map_err(ConfigError::Share)?;
+    let bell = Bell::new(backing, layout.control.generation).map_err(ConfigError::Share)?;
     let mut opened = assemble(layout, config.ports, bell);
     if let Some(share) = &config.share {
         opened
@@ -101,8 +101,7 @@ pub fn open<M: Meta>(config: JournalConfig) -> Result<Opened<M>, ConfigError> {
 #[cfg(any(test, feature = "fuzzing"))]
 pub(crate) fn open_tiny<M: Meta>(segment_bytes: usize, pool: usize, ports: usize) -> Opened<M> {
     let layout = Layout::build::<M>(segment_bytes, pool, ports, layout::Site::PRIVATE);
-    let bell = Bell::new(Backing::Private).expect("a private bell");
-    assemble(layout.expect("a private region"), ports, bell)
+    private(layout.expect("a private region"), ports)
 }
 
 #[cfg(test)]
@@ -117,8 +116,7 @@ pub(crate) fn open_tiny_slotted<M: Meta>(
         ..layout::Site::PRIVATE
     };
     let layout = Layout::build::<M>(segment_bytes, pool, ports, site);
-    let bell = Bell::new(Backing::Private).expect("a private bell");
-    assemble(layout.expect("a private region"), ports, bell)
+    private(layout.expect("a private region"), ports)
 }
 
 /// A journal whose large area has `open_drafts` slots in the octave of its largest draft and no more, as on a machine without memory.
@@ -131,6 +129,12 @@ pub(crate) fn open_tiny_with_slots<M: Meta>(
 ) -> Opened<M> {
     let octaves = area::Octaves::sized(0, largest_draft, open_drafts).expect("a small area");
     open_tiny_slotted(segment_bytes, pool, 1, octaves)
+}
+
+#[cfg(any(test, feature = "fuzzing"))]
+fn private<M: Meta>(layout: Layout, ports: usize) -> Opened<M> {
+    let bell = Bell::new(Backing::Private, layout.control.generation).expect("a private bell");
+    assemble(layout, ports, bell)
 }
 
 fn assemble<M: Meta>(layout: Layout, ports: usize, bell: Bell) -> Opened<M> {
