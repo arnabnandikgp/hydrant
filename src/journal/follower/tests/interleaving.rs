@@ -115,6 +115,37 @@ fn a_segment_recycled_after_the_payload_copy_makes_the_copy_lapped() {
     assert!(matches!(follower.next(), Next::Lapped { .. }));
 }
 
+// the segment after the evicted one is still kept, so only the follower can say that the event was lost
+#[test]
+fn a_copy_lapped_on_the_last_record_a_segment_can_hold_is_followed_by_lapped() {
+    let rig = Rig::new();
+    let mut follower = rig.follower_from_start();
+    let capacity = follower.geometry.capacity();
+    let shift = follower.geometry.shift;
+    rig.put_many(capacity as usize + 1, 0);
+    assert_eq!(
+        rig.observer.head(),
+        capacity + 1,
+        "one record past a full segment"
+    );
+    for _ in 1..capacity {
+        assert!(matches!(follower.next(), Next::Event(_)));
+    }
+    assert!(matches!(follower.next(), Next::Event(last) if last.seq == capacity - 1));
+    while rig.observer.tail() >> shift == 0 {
+        rig.put_many(1, SMALL);
+    }
+    assert_eq!(
+        rig.observer.tail() >> shift,
+        1,
+        "only the first segment is evicted"
+    );
+
+    assert_eq!(follower.copy(0..0, &mut []), Copied::Lapped);
+    assert!(matches!(follower.next(), Next::Lapped { .. }));
+    assert!(matches!(follower.next(), Next::Event(first_kept) if first_kept.seq == capacity));
+}
+
 fn setup() -> (Rig, Reader) {
     let rig = Rig::new();
     let follower = rig.follower_from_start();

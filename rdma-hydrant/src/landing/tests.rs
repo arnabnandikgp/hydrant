@@ -291,7 +291,7 @@ fn a_reader_that_never_consumes_delays_no_other_reader_and_is_told_lapped_when_i
     assert_eq!(
         rig.drain(1),
         [
-            Got::Lapped(position_of(FLOOD - 1)),
+            Got::Lapped(Some(position_of(FLOOD - 1))),
             Got::event(FLOOD - 1, TINY)
         ]
     );
@@ -326,7 +326,7 @@ fn a_lapped_reader_restarts_at_an_event_whose_position_its_lap_carries() {
     let Got::Event { position, .. } = got[1] else {
         panic!("an event after the lap: {got:?}");
     };
-    assert_eq!(resume, position);
+    assert_eq!(resume, Some(position));
 }
 
 #[test]
@@ -653,12 +653,14 @@ fn a_turn_after_every_reader_caught_up_visits_no_reader_and_new_work_visits_only
 }
 
 #[test]
-fn gaps_laps_and_the_end_are_forwarded_and_nothing_is_pulled_after_the_end() {
+fn gaps_laps_with_and_without_a_floor_and_the_end_are_forwarded_and_nothing_is_pulled_after_the_end()
+ {
     let mut rig = Rig::new(small(), Landing::Whole, 1);
     let dropped = Cause::Dropped { lane: 3, events: 9 };
     rig.push(Item::Gap(dropped, 77));
     rig.push(Item::Gap(Cause::Torn { lane: 2 }, 78));
-    rig.push(Item::Lapped(88));
+    rig.push(Item::Lapped(Some(88)));
+    rig.push(Item::Lapped(None));
     rig.push(Item::event(1, TINY));
     rig.push(Item::Ended(Ended::Shutdown));
     rig.push(Item::event(2, TINY));
@@ -673,7 +675,8 @@ fn gaps_laps_and_the_end_are_forwarded_and_nothing_is_pulled_after_the_end() {
         vec![
             Got::Gap(dropped, 77),
             Got::Gap(Cause::Torn { lane: 2 }, 78),
-            Got::Lapped(88),
+            Got::Lapped(Some(88)),
+            Got::Lapped(None),
             Got::event(1, TINY),
             Got::Ended(Ended::Shutdown)
         ]
@@ -698,7 +701,7 @@ fn the_end_reaches_every_reader_whether_following_lapped_or_joining_late() {
     assert_eq!(got[0][..kept], events(0..kept as u64, |_| TINY));
     assert_eq!(
         got[0][kept..],
-        [Got::Lapped(horizon_of(FLOOD - 1)), Got::Gone]
+        [Got::Lapped(Some(horizon_of(FLOOD - 1))), Got::Gone]
     );
     assert_eq!(got[1], [Got::Gone]);
     assert_eq!(rig.turn(), Turned::Ended);

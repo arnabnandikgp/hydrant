@@ -36,7 +36,7 @@ pub struct Cursor {
 /// A replay from the position asked for would miss events, or nothing says it would not.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Incomplete {
-    /// The lowest position a replay is complete from now, or `None` while the journal has set none. At `u64::MAX` no replay is complete.
+    /// The lowest position a replay is complete from now, or `None` while the journal has set none. At [`NO_COMPLETE_REPLAY`](super::NO_COMPLETE_REPLAY) no replay is complete.
     pub complete_from: Option<u64>,
 }
 
@@ -47,7 +47,7 @@ impl Incomplete {
     /// the floor is one `u64` in the journal's control page, which a follower in another process reads and which the wire carries as it is, and the step past a horizon at the largest position saturates to the same value as the step past the one below it.
     /// Telling the two apart takes a bit the page and the wire do not have, so the ambiguous value is read as the case in which a replay would miss events.
     pub(super) fn refuses(floor: u64, position: u64) -> bool {
-        position < floor || floor == u64::MAX
+        position < floor || floor == super::NO_COMPLETE_REPLAY
     }
 }
 
@@ -59,8 +59,8 @@ pub enum Read<'p, M> {
     Idle,
     /// The record at the cursor was evicted. The cursor has moved to the tail, the oldest record kept.
     Lapped {
-        /// The replay floor at that moment: the lowest position a replay is complete from, or 0 while the journal has set none.
-        resume: u64,
+        /// The replay floor at that moment, as `complete_from` gives it: the lowest position a replay is complete from, `None` while the journal has set none, and [`NO_COMPLETE_REPLAY`](crate::journal::NO_COMPLETE_REPLAY) when no replay is complete.
+        resume: Option<u64>,
     },
     /// Every record was read and the writer closed the journal.
     Ended(Ended),
@@ -72,8 +72,8 @@ pub enum Lookup<'p, M> {
     Found(RecordRef<'p, M>),
     /// No record is kept there: it was evicted, or none was ever written at the sequence.
     Lapped {
-        /// The replay floor at that moment: the lowest position a replay is complete from, or 0 while the journal has set none.
-        resume: u64,
+        /// The replay floor at that moment, as `complete_from` gives it: the lowest position a replay is complete from, `None` while the journal has set none, and [`NO_COMPLETE_REPLAY`](crate::journal::NO_COMPLETE_REPLAY) when no replay is complete.
+        resume: Option<u64>,
     },
 }
 
@@ -162,13 +162,13 @@ impl Run {
 enum Located {
     Record { seq: u64, pin: Pin, index: usize },
     Idle,
-    Lapped { resume: u64 },
+    Lapped { resume: Option<u64> },
     Ended(Ended),
 }
 
 /// One reader of a journal, in the process of its writer.
 ///
-/// It reads records in place. To do so it pins at most two segments, which the writer does not reuse while they are pinned, so a port that stops reading holds two segments back and never the writer. It is `Send` and not `Sync`.
+/// It reads records in place. To do so it pins at most two segments, which the writer does not reuse while they are pinned, so a port that stops reading, or whose thread stalls or ends without dropping it, holds two segments back and never the writer: the journal has two segments for each port outside its budget. It is `Send` and not `Sync`.
 pub struct Port<M> {
     journal: Arc<Journal<M>>,
     control: Control,
@@ -184,7 +184,7 @@ pub struct Port<M> {
 
 impl Cursor {
     /// The sequence of the record the cursor reads next. It is a sequence of the journal and not a position of an event.
-    pub fn position(&self) -> u64 {
+    pub fn seq(&self) -> u64 {
         self.next
     }
 }
@@ -194,7 +194,7 @@ impl<M> std::fmt::Debug for Read<'_, M> {
         match self {
             Self::Record(record) => record.fmt(out),
             Self::Idle => out.write_str("Idle"),
-            Self::Lapped { resume } => write!(out, "Lapped {{ resume: {resume} }}"),
+            Self::Lapped { resume } => write!(out, "Lapped {{ resume: {resume:?} }}"),
             Self::Ended(ended) => write!(out, "Ended({ended:?})"),
         }
     }
@@ -248,7 +248,7 @@ impl<M: Meta> Port<M> {
         match segment {
             Some(segment) => Lookup::Found(self.record_at(segment, seq)),
             None => Lookup::Lapped {
-                resume: self.control.complete_from.load(Acquire),
+                resume: self.control.complete_from(),
             },
         }
     }
@@ -283,7 +283,7 @@ impl<M: Meta> Port<M> {
     ///
     /// # Errors
     ///
-    /// [`Incomplete`] when the journal holds no event yet, when `position` is below the replay floor, and when the floor is `u64::MAX`.
+    /// [`Incomplete`] when the journal holds no event yet, when `position` is below the replay floor, and when the floor is [`NO_COMPLETE_REPLAY`](super::NO_COMPLETE_REPLAY).
     pub fn cursor_from(&mut self, position: u64) -> Result<Cursor, Incomplete> {
         let unestablished = self.control.complete_from().is_none();
         if unestablished || self.control.head.load(Acquire) & SEQ_MASK == 0 {
@@ -412,7 +412,7 @@ impl<M: Meta> Port<M> {
     fn evicted(&self, cursor: &mut Cursor) -> Located {
         cursor.next = self.control.tail.load(Acquire);
         Located::Lapped {
-            resume: self.control.complete_from.load(Acquire),
+            resume: self.control.complete_from(),
         }
     }
 

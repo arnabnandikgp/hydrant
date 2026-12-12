@@ -27,7 +27,7 @@ impl<M> Observer<M> {
         self.journal.control.tail.load(Acquire)
     }
 
-    /// The replay floor: the lowest position a replay is complete from, `None` until the first event or the first loss sets one, and `u64::MAX` when no replay is.
+    /// The replay floor: the lowest position a replay is complete from, `None` until the first event or the first loss sets one, and [`NO_COMPLETE_REPLAY`](super::NO_COMPLETE_REPLAY) when no replay is.
     pub fn complete_from(&self) -> Option<u64> {
         self.journal.control.complete_from()
     }

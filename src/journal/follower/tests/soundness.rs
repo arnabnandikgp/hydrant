@@ -1,7 +1,7 @@
 use {
     super::{BIG, Id, Rig, SCHEMA, SMALL, drain},
     crate::journal::{
-        Cause, Lost,
+        Cause, Ended, Lost,
         follower::{
             Copied, Follower, Next, Parked, Spare, Width,
             geometry::FILE_LEN_AT,
@@ -119,6 +119,42 @@ fn a_transport_that_reports_success_without_writing_exposes_no_bytes() {
     let mut follower = Follower::<Id, _>::over(Silent(rig.memory()), 0).unwrap();
     follower.cursor = 0;
 
+    assert!(matches!(follower.next(), Next::Gone));
+}
+
+/// A journal whose records can be read and whose payloads cannot.
+struct PayloadsUnreadable(Memory<Id>);
+
+impl Transport for PayloadsUnreadable {
+    fn load(&self, at: usize, width: Width) -> u64 {
+        self.0.load(at, width)
+    }
+
+    fn copy(&self, at: u64, out: &mut Spare<'_>) -> io::Result<()> {
+        match out.remaining() {
+            SMALL => Err(io::ErrorKind::UnexpectedEof.into()),
+            _ => self.0.copy(at, out),
+        }
+    }
+
+    fn park(&self, seen: u64) -> Parked {
+        self.0.park(seen)
+    }
+}
+
+#[test]
+fn a_payload_the_transport_fails_to_read_ends_the_follower_before_it_returns_the_next_event() {
+    let rig = Rig::new();
+    rig.put_many(2, SMALL);
+    let mut follower = Follower::<Id, _>::over(PayloadsUnreadable(rig.memory()), 0).unwrap();
+    follower.cursor = 0;
+    assert!(matches!(follower.next(), Next::Event(_)));
+
+    assert_eq!(follower.copy(0..SMALL, &mut [0; SMALL]), Copied::Lapped);
+
+    assert!(matches!(follower.next(), Next::Gone));
+    let writer = Rc::into_inner(rig.writer).expect("the only writer");
+    writer.into_inner().close(Ended::Shutdown);
     assert!(matches!(follower.next(), Next::Gone));
 }
 

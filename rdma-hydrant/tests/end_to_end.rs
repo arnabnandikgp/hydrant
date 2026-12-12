@@ -269,7 +269,7 @@ fn a_reader_that_stops_consuming_is_lapped_and_the_others_are_neither_delayed_no
     assert!(fast[0].intact);
     assert_eq!(fast[0].laps, 0);
     let (resume, first_after) = resumed_at.expect("the stalled reader is told it was lapped");
-    assert_eq!(first_after, resume);
+    assert_eq!(resume, Some(first_after));
     assert!(slow_ids.windows(2).all(|pair| pair[0] < pair[1]));
     assert_eq!(slow_ids.last(), Some(&(LAG_EVENTS - 1)));
     assert!(snapshot.lapped >= 1);
@@ -1004,7 +1004,10 @@ fn follow_seeking_back(remote: &mut Remote<Id>, last: u64) -> (Vec<Row>, usize) 
             }
             Next::Lapped { resume } => {
                 let wanted = rows.last().map_or(0, |row: &Row| row.meta + 1);
-                assert!(resume >= wanted, "resume {resume} behind {wanted}");
+                assert!(
+                    resume.unwrap_or_default() >= wanted,
+                    "resume {resume:?} behind {wanted}"
+                );
                 laps += 1;
                 remote.seek(wanted).unwrap();
                 continue;
@@ -1105,7 +1108,10 @@ fn round_robin(group: &mut [Tracked], last: u64, payload: fn(u64) -> Vec<u8>) {
     }
 }
 
-fn drain_through_a_lap(remote: &mut Remote<Id>, last: u64) -> (Vec<u64>, Option<(u64, u64)>) {
+fn drain_through_a_lap(
+    remote: &mut Remote<Id>,
+    last: u64,
+) -> (Vec<u64>, Option<(Option<u64>, u64)>) {
     let started = Instant::now();
     let (mut ids, mut lapped, mut resumed_at) = (Vec::new(), None, None);
     while ids.last() != Some(&last) && started.elapsed() < PATIENCE {

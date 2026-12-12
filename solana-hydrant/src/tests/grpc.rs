@@ -237,7 +237,7 @@ async fn two_clients_on_different_shards_both_receive_everything() {
         report
             .shards
             .iter()
-            .all(|shard| shard.delivered == a.len() as u64)
+            .all(|shard| shard.routed == a.len() as u64)
     );
 }
 

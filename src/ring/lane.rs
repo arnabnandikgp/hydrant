@@ -37,6 +37,8 @@ impl<E: Publishable> Stream<E> {
 /// One publishing thread's slot of a ring.
 ///
 /// It numbers its publishes, the refused ones too, and carries the number in every cell, so the reader counts exactly how many publishes it did not receive.
+///
+/// A publish refused for its length is numbered like one a full ring refused, although no cell of it was ever sent. That is decided, not an accident of the order: the caller held an update that its readers will never have, the error it gets back reaches none of them, and a gap is the only way a reader learns that what it holds is behind the publisher. So a gap counts every update the lane was asked to publish and did not deliver, whatever refused it, and its bound covers the position of each.
 pub struct Lane<E: Publishable> {
     publisher: Publisher<ChunkView<E>>,
     views: Vec<ChunkView<E>>,
@@ -68,6 +70,7 @@ impl<E: Publishable> Lane<E> {
         data: &[u8],
         send: impl FnOnce(&mut Publisher<ChunkView<E>>, &[ChunkView<E>]) -> Result<(), PublishError>,
     ) -> Result<(), PublishError> {
+        // numbered before the length is checked, so that the reader counts an update refused for its length as dropped: see `Lane`
         let origin = self.next_origin(header);
         if E::chunks_for(data.len()) > E::MAX_CHUNKS as usize {
             return Err(oversized::<E>(data.len()));
@@ -224,6 +227,44 @@ mod tests {
             )) if (needed, limit) == (largest + 1, largest)
         ));
         assert_eq!(lane.seq, 1);
+    }
+
+    #[test]
+    fn a_reader_counts_an_update_refused_for_its_length_as_one_dropped_below_its_position() {
+        use crate::{
+            journal::{Cause, Lost},
+            ring::{Delivery, Lanes, toy::with_writer},
+        };
+
+        const TOO_LONG_AT: u32 = 7;
+        let (_stream, mut lane) = lane();
+        let mut cells = Vec::new();
+        let too_long = vec![0; Toy::LARGEST_UPDATE + 1];
+        for (version, data) in [(1, &b"kept"[..]), (TOO_LONG_AT, &too_long), (2, b"kept")] {
+            let header = ToyHeader { key: 1, version };
+            let _ = lane.attempt(&header, data, |_, views| {
+                cells.extend(views.iter().map(|view| wincode::serialize(view).unwrap()));
+                Ok(())
+            });
+        }
+
+        let mut lanes = Lanes::<Toy>::default();
+        let gaps = with_writer(|writer| {
+            for cell in &cells {
+                lanes.accept(0, Cell::decode(cell), writer);
+            }
+            lanes.idle();
+            let mut gaps = Vec::new();
+            for delivery in lanes.drain() {
+                match delivery {
+                    Delivery::Update { output, .. } => writer.commit(output),
+                    Delivery::Gap(cause, lost) => gaps.push((cause, lost)),
+                }
+            }
+            gaps
+        });
+        let dropped = Cause::Dropped { lane: 0, events: 1 };
+        assert_eq!(gaps, [(dropped, Lost::AtMost(u64::from(TOO_LONG_AT)))]);
     }
 
     #[test]

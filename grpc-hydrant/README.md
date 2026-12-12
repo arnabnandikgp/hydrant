@@ -55,7 +55,7 @@ message Update {
 }
 ```
 
-`header` is the wincode encoding of the event header. An empty `Update` is a keepalive ping. When the server closes a stream, the `x-hydrant-resume` trailer holds the position to resume from.
+`header` is the wincode encoding of the event header. An empty `Update` is a keepalive ping. When the server closes a stream, the `x-hydrant-resume` trailer holds the position to resume from. When no replay is complete it has no trailer, and the status ends with `, no replay is complete`.
 
 ## Your own wire format
 

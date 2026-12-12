@@ -1,6 +1,6 @@
 use {
     super::{Event, Received},
-    crate::journal::{AttachError, Copied, Follower, Next, Plain, Source},
+    crate::journal::{AttachError, Cause, Copied, Follower, Next, Plain, Source},
     std::{marker::PhantomData, path::Path},
 };
 
@@ -43,22 +43,33 @@ impl<E: Event + Plain, S: Source<E>> Subscriber<E, S> {
 
     /// The next event, gap or other answer. It never blocks.
     ///
-    /// The payload is lent by the source when it can lend, and otherwise copied into a buffer the subscriber keeps. An event whose payload was evicted before it could be copied whole is not returned: the call goes on to what follows, which is the `Lapped` that reports it.
+    /// The payload is lent by the source when it can lend, and otherwise copied into a buffer the subscriber keeps. No event is passed over in silence:
+    ///
+    /// - An event whose payload was evicted before it could be copied whole is not returned: the call goes on to what follows, which is the `Lapped` that reports it, or `Ended` when the journal could not be read.
+    /// - An event whose payload the source refuses to copy, because the buffer could not grow to hold it or because the record places its payload outside the journal, is returned as a `Gap` of cause [`Cause::Abandoned`] that resumes one past the event's horizon, and the subscriber reads on.
     #[expect(clippy::should_implement_trait, reason = "next borrows the subscriber")]
     pub fn next(&mut self) -> Received<'_, E> {
         loop {
-            let (header, len) = match self.source.next() {
-                Next::Event(event) => (*event.meta, event.len),
+            let (header, len, horizon) = match self.source.next() {
+                Next::Event(event) => (*event.meta, event.len, event.horizon),
                 Next::Gap { cause, resume } => return Received::Gap { cause, resume },
                 Next::Lapped { resume } => return Received::Lapped { resume },
                 Next::Idle => return Received::Idle,
                 Next::Ended(_) | Next::Gone => return Received::Ended,
             };
-            if self.source.lend(0..len).is_some() || self.copy(len) {
-                return Received::Event {
-                    header,
-                    payload: self.payload(len),
-                };
+            let copied = match self.source.lend(0..len) {
+                Some(_) => Copied::Whole,
+                None => self.source.copy_into(0..len, &mut self.payload),
+            };
+            match copied {
+                Copied::Whole => {
+                    return Received::Event {
+                        header,
+                        payload: self.payload(len),
+                    };
+                }
+                Copied::Lapped => {}
+                Copied::Refused => return unreadable(horizon),
             }
         }
     }
@@ -68,12 +79,17 @@ impl<E: Event + Plain, S: Source<E>> Subscriber<E, S> {
         self.source.park();
     }
 
-    fn copy(&mut self, len: usize) -> bool {
-        self.source.copy_into(0..len, &mut self.payload) == Copied::Whole
-    }
-
     fn payload(&self, len: usize) -> &[u8] {
         self.source.lend(0..len).unwrap_or(&self.payload)
+    }
+}
+
+// the event is in the journal and this reader cannot have it: the loss is the reader's to report, as the gap the journal itself writes for an update it lost
+#[cold]
+fn unreadable<'r, E>(horizon: u64) -> Received<'r, E> {
+    Received::Gap {
+        cause: Cause::Abandoned,
+        resume: horizon.saturating_add(1),
     }
 }
 

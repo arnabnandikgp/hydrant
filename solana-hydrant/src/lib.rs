@@ -106,4 +106,4 @@ pub mod bench {
 
 pub use account::{AccountMeta, SCHEMA};
 pub use account_event::{AccountHeader, AccountPublisher};
-pub use client::{Account, AttachError, Cause, Incomplete, Received, Receiver};
+pub use client::{Account, AttachError, Cause, Incomplete, NO_COMPLETE_REPLAY, Received, Receiver};

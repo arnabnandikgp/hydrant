@@ -69,7 +69,7 @@ pub(super) enum Item<M> {
         whole_until: usize,
     },
     Gap(Cause, u64),
-    Lapped(u64),
+    Lapped(Option<u64>),
     Ended(Ended),
     Gone,
 }
@@ -94,7 +94,7 @@ pub(super) enum Got<M> {
         payload: Vec<u8>,
     },
     Gap(Cause, u64),
-    Lapped(u64),
+    Lapped(Option<u64>),
     Ended(Ended),
     Gone,
 }

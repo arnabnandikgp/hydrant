@@ -1,7 +1,7 @@
 use {
     crate::protocol::Protocol,
     hydrant::{
-        journal::Cause,
+        journal::{Cause, NO_COMPLETE_REPLAY},
         shard::{Close, Reason},
     },
     tonic::{Code, Status, metadata::MetadataValue},
@@ -43,8 +43,10 @@ fn cause_text<P: Protocol>(cause: Cause) -> String {
 fn not_available(from: Option<u64>, last_available: Option<u64>) -> String {
     let from = from.unwrap_or_default();
     match last_available {
-        Some(last) => format!("broadcast from {from} is not available, last available: {last}"),
-        None => format!("broadcast from {from} is not available"),
+        Some(last) if last != NO_COMPLETE_REPLAY => {
+            format!("broadcast from {from} is not available, last available: {last}")
+        }
+        _ => format!("broadcast from {from} is not available"),
     }
 }
 
@@ -62,6 +64,9 @@ pub fn request_read<P: Protocol>(status: Status) -> Status {
 pub fn closed<P: Protocol>(close: Close, from: Option<u64>) -> Status {
     let (code, text) = describe::<P>(close, from);
     match close.resume {
+        Some(NO_COMPLETE_REPLAY) if code != Code::Ok => {
+            Status::new(code, format!("{text}, no replay is complete"))
+        }
         Some(resume) if code != Code::Ok => {
             let resubscribe = format!("{text}, resubscribe with {} {resume}", P::FROM);
             let mut status = Status::new(code, resubscribe);
@@ -129,6 +134,28 @@ mod tests {
         assert_eq!(oversized.code(), Code::ResourceExhausted);
         let named = format!("{} is too large: ", Echo::REQUEST);
         assert!(oversized.message().starts_with(&named));
+    }
+
+    #[test]
+    fn a_status_at_a_floor_past_every_position_says_no_replay_is_complete_and_names_no_position() {
+        for reason in every_reason() {
+            let status = closing(reason, Some(NO_COMPLETE_REPLAY));
+            assert!(!status.message().contains(&resubscribe()), "{reason:?}");
+            assert!(
+                !status.message().contains(&NO_COMPLETE_REPLAY.to_string()),
+                "{reason:?}"
+            );
+            assert!(
+                status.metadata().get(Echo::RESUME_HEADER).is_none(),
+                "{reason:?}"
+            );
+            if status.code() != Code::Ok {
+                assert!(
+                    status.message().ends_with(", no replay is complete"),
+                    "{reason:?}"
+                );
+            }
+        }
     }
 
     #[test]

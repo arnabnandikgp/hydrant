@@ -66,6 +66,11 @@ impl<M: Meta> Writer<M> {
         }
     }
 
+    /// A slot for the next segment. A port that stopped reading, or whose thread is descheduled or gone, never keeps the writer here.
+    ///
+    /// The pool holds `PIN_SLOTS` segments for each port beyond those the budget keeps live, and `make_room` has just brought the sealed segments below the number the budget keeps live. So when no slot is free, more segments are draining than `PIN_SLOTS` for each port, a port counts on at most `PIN_SLOTS` segments at any instant, since it gives a pin up before it takes the next, and at least one draining segment is unpinned. A port that holds still leaves that one for `reap` to find at once.
+    ///
+    /// The yield is taken only when a pass of `reap` was overtaken by a port that moved a pin across it, which the port does a few instructions at a time and only while it reads on; the next pass finds the segment it left. Only ports pin: a follower in another process and a client on the network hold nothing the writer needs.
     pub(super) fn take_free(&mut self) -> usize {
         loop {
             self.reap();
