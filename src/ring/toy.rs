@@ -1,3 +1,6 @@
+//! Toy events, a toy stream and scratch directories for the crate's tests and fuzz targets. It is built only for tests and with the `fuzzing` feature and is no part of the library's interface.
+//!
+
 #[cfg(target_os = "linux")]
 use {
     super::Stream,
@@ -23,12 +26,14 @@ use {
     },
 };
 
+/// The config of the toy stream: 64 cells, eight publisher slots and the one subscriber slot.
 pub const TOY_CONFIG: StreamConfig = StreamConfig {
     capacity: 64,
     publisher_slots: 8,
     subscriber_slots: 1,
 };
 
+/// The segment size, in bytes, of the small journals the toys are written to.
 pub const TOY_SEGMENT: usize = 4096;
 const TOY_POOL: usize = 8;
 
@@ -37,6 +42,7 @@ thread_local! {
         RefCell::new(open_tiny::<ToyMeta>(TOY_SEGMENT, TOY_POOL, 1).writer);
 }
 
+/// Runs `write` with this thread's writer of a small journal of [`ToyMeta`] records.
 pub fn with_writer<R>(write: impl FnOnce(&mut Writer<ToyMeta>) -> R) -> R {
     WRITER.with_borrow_mut(write)
 }
@@ -48,22 +54,35 @@ pub fn open_wide() -> Opened<WideMeta> {
 
 static FORKS: RwLock<()> = RwLock::new(());
 
+/// Spawns the command while no test is inside [`without_forks`].
+///
+/// # Panics
+///
+/// When the command cannot be spawned.
 #[cfg(target_os = "linux")]
 pub fn spawn(command: &mut Command) -> Child {
     let _forking = FORKS.read().unwrap_or_else(PoisonError::into_inner);
     command.spawn().unwrap()
 }
 
+/// Runs `observe` while no test spawns a process through `spawn`, so that no child inherits the descriptors it opens.
 pub fn without_forks<T>(observe: impl FnOnce() -> T) -> T {
     let _quiet = FORKS.write().unwrap_or_else(PoisonError::into_inner);
     observe()
 }
 
+/// A directory under the system's temporary directory, removed with its ring state directory when the value drops.
 pub struct ScratchDir {
+    /// The path of the directory, which exists.
     pub path: PathBuf,
 }
 
 impl ScratchDir {
+    /// An empty directory named after `name` and this process.
+    ///
+    /// # Panics
+    ///
+    /// When the directory cannot be created.
     pub fn new(name: &str) -> Self {
         let path = std::env::temp_dir().join(format!("hydrant-{name}-{}", std::process::id()));
         let scratch = Self { path };
@@ -84,6 +103,11 @@ impl Drop for ScratchDir {
     }
 }
 
+/// An event system in `events` whose policy enables every stream.
+///
+/// # Panics
+///
+/// When the event system cannot be opened.
 #[cfg(target_os = "linux")]
 pub fn enabled_system(events: &Path) -> EventSystem {
     let system = EventSystem::new(events).unwrap();
@@ -91,6 +115,11 @@ pub fn enabled_system(events: &Path) -> EventSystem {
     system
 }
 
+/// An event system in `events` and the stream of [`Toy`] in it, created with [`TOY_CONFIG`].
+///
+/// # Panics
+///
+/// When either cannot be created.
 #[cfg(target_os = "linux")]
 pub fn toy_stream(events: &Path) -> (EventSystem, Stream<Toy>) {
     let system = enabled_system(events);
@@ -100,18 +129,25 @@ pub fn toy_stream(events: &Path) -> (EventSystem, Stream<Toy>) {
 
 macro_rules! toy_shape {
     ($header:ident, $meta:ident, $wire:ident, $version:ty) => {
+        /// The header of a toy update: a key and a version, which is also its position.
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub struct $header {
+            /// The key. Updates of one key are ordered by version.
             pub key: u8,
+            /// The version, and the position of the update.
             pub version: $version,
         }
 
+        /// The metadata a toy update is stored with: its header.
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub struct $meta {
+            /// The key of the update.
             pub key: u8,
+            /// The version of the update.
             pub version: $version,
         }
 
+        /// The header of a toy update as each cell carries it.
         #[derive(SchemaRead, SchemaWrite)]
         #[wincode(crate = "agave_event_system::wincode")]
         pub struct $wire {
@@ -138,16 +174,26 @@ macro_rules! toy_event {
         );
     };
     ($name:ident, $header:ident, $meta:ident, $wire:ident, $version:ty, $stream:literal, $max_payload:expr) => {
+        /// A toy event in the cell layout the reader expects: the header's fields, the origin, the stamp, the place of the cell in its update, and the data.
         #[event(max_serialized_size = 128)]
         pub struct $name {
+            /// The key of the update.
             pub key: u8,
+            /// The version of the update.
             pub version: $version,
+            /// The nonce of the lane that published the update.
             pub lane_nonce: u32,
+            /// The number of the publish on its lane.
             pub lane_seq: u64,
+            /// The highest position the lane has published.
             pub lane_horizon: u64,
+            /// When the update was published, in nanoseconds of the monotonic clock.
             pub stamp: u64,
+            /// The place of the cell in its update, from 0.
             pub index: u32,
+            /// How many cells the update has.
             pub count: u32,
+            /// The data this cell carries.
             pub data: Vec<u8>,
         }
 
@@ -197,9 +243,13 @@ macro_rules! toy_event {
     };
 }
 
+/// The largest payload of a [`Toy`], in bytes.
 pub const TOY_MAX_PAYLOAD: usize = 10 << 20;
+/// The largest payload of a [`SmallToy`], in bytes.
 pub const SMALL_TOY_MAX_PAYLOAD: usize = 128;
+/// The largest payload of a [`HugeToy`], in bytes.
 pub const HUGE_TOY_MAX_PAYLOAD: usize = 11 << 20;
+/// The largest payload of a [`WideToy`], in bytes.
 pub const WIDE_TOY_MAX_PAYLOAD: usize = 1 << 10;
 
 toy_event!(Toy, "toy.stream", TOY_MAX_PAYLOAD);
@@ -215,12 +265,16 @@ toy_event!(
     WIDE_TOY_MAX_PAYLOAD
 );
 
+/// The largest payload of a [`Note`], in bytes.
 pub const NOTE_MAX_PAYLOAD: usize = 64;
 
+/// A small [`Event`](crate::Event) for the tests of the publisher and the receiver.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, SchemaRead, SchemaWrite)]
 #[wincode(crate = "agave_event_system::wincode")]
 pub struct Note {
+    /// The identifier of the note, and its position.
     pub id: u64,
+    /// The lane the test published the note on.
     pub lane: u8,
 }
 
