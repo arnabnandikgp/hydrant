@@ -30,15 +30,19 @@ pub struct AccountMeta {
 impl AccountMeta {
     /// Builds the meta of an update from its header and the lengths in bytes of the prefix and suffix around its data.
     ///
-    /// Public only for the workspace's own use. Each length is stored in one byte, so it must be below 256: the daemon's encoders write at most 128 bytes each.
+    /// Public only for the workspace's own use.
+    ///
+    /// # Panics
+    ///
+    /// If either length is above 255: each is stored in one byte, and a length cut to fit would locate the data wrongly in every reader. The daemon's encoders write at most 128 bytes each.
     #[cfg(feature = "server")]
     pub fn from_header(header: &AccountHeader, (prefix_len, suffix_len): (usize, usize)) -> Self {
         Self {
             pubkey: header.pubkey,
             owner: header.owner,
             lamports: header.lamports,
-            prefix_len: prefix_len as u8,
-            suffix_len: suffix_len as u8,
+            prefix_len: u8::try_from(prefix_len).expect("a prefix of at most 255 bytes"),
+            suffix_len: u8::try_from(suffix_len).expect("a suffix of at most 255 bytes"),
             executable: u8::from(header.executable),
             signed: u8::from(header.txn_signature.is_some()),
         }
@@ -72,15 +76,12 @@ impl AccountMeta {
         usize::from(self.suffix_len)
     }
 
-    /// The range of the account data in a payload of `wire_len` bytes.
+    /// The range of the account data in a payload of `wire_len` bytes, or `None` when the payload is shorter than [`prefix_len`](Self::prefix_len) plus [`suffix_len`](Self::suffix_len).
     ///
-    /// `wire_len` must be at least [`prefix_len`](Self::prefix_len) plus [`suffix_len`](Self::suffix_len): check it first for a meta read from memory another process writes.
-    ///
-    /// # Panics
-    ///
-    /// In a build with overflow checks, if `wire_len` is below [`suffix_len`](Self::suffix_len). Without them the range returned is not inside the payload.
-    pub fn data_range(&self, wire_len: usize) -> Range<usize> {
-        self.prefix_len()..wire_len - self.suffix_len()
+    /// It never panics, and a range it returns lies inside the payload: a meta read from memory another process writes may name lengths its payload does not hold.
+    pub fn data_range(&self, wire_len: usize) -> Option<Range<usize>> {
+        let end = wire_len.checked_sub(self.suffix_len())?;
+        (self.prefix_len() <= end).then_some(self.prefix_len()..end)
     }
 }
 
@@ -97,7 +98,17 @@ impl AccountMeta {
     ///
     /// If `wire` is shorter than the prefix and suffix the meta names. A payload the daemon journaled with this meta never is.
     pub fn data<'w>(&self, wire: &'w [u8]) -> &'w [u8] {
-        &wire[self.data_range(wire.len())]
+        &wire[self.framed_data(wire.len())]
+    }
+
+    /// As [`data_range`](Self::data_range), for a payload the daemon journaled with this meta.
+    ///
+    /// # Panics
+    ///
+    /// If the payload is shorter than the prefix and suffix the meta names.
+    pub(crate) fn framed_data(&self, wire_len: usize) -> Range<usize> {
+        self.data_range(wire_len)
+            .expect("a payload holds the prefix and the suffix its meta names")
     }
 
     /// The bytes of the payload `wire` after the account data: the write version, the transaction signature, the slot, the bank id and the creation time, as protobuf fields.
@@ -140,3 +151,56 @@ const _: () = {
     assert!(offset_of!(AccountMeta, executable) == 74);
     assert!(offset_of!(AccountMeta, signed) == 75);
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PREFIX: u8 = 10;
+    const SUFFIX: u8 = 20;
+    const FRAMING: usize = PREFIX as usize + SUFFIX as usize;
+
+    #[test]
+    fn the_data_range_of_a_payload_that_holds_its_framing_lies_between_the_prefix_and_the_suffix() {
+        let meta = AccountMeta::framed_by(PREFIX, SUFFIX);
+
+        assert_eq!(meta.data_range(FRAMING), Some(10..10));
+        assert_eq!(meta.data_range(FRAMING + 5), Some(10..15));
+    }
+
+    #[test]
+    fn a_payload_shorter_than_its_framing_has_no_data_range() {
+        let meta = AccountMeta::framed_by(PREFIX, SUFFIX);
+
+        for short in [0, usize::from(SUFFIX) - 1, usize::from(SUFFIX), FRAMING - 1] {
+            assert_eq!(meta.data_range(short), None, "{short}");
+        }
+        assert_eq!(AccountMeta::framed_by(u8::MAX, u8::MAX).data_range(0), None);
+    }
+
+    #[cfg(feature = "server")]
+    mod from_header {
+        use {super::*, crate::tests::support};
+
+        const WIDEST: usize = u8::MAX as usize;
+
+        #[test]
+        fn the_longest_lengths_a_byte_holds_are_kept_whole() {
+            let meta = AccountMeta::from_header(&support::header(7, 1), (WIDEST, WIDEST));
+
+            assert_eq!((meta.prefix_len(), meta.suffix_len()), (WIDEST, WIDEST));
+        }
+
+        #[test]
+        #[should_panic(expected = "a prefix of at most 255 bytes")]
+        fn a_prefix_too_long_for_a_byte_is_refused_and_not_truncated() {
+            AccountMeta::from_header(&support::header(7, 1), (WIDEST + 1, 0));
+        }
+
+        #[test]
+        #[should_panic(expected = "a suffix of at most 255 bytes")]
+        fn a_suffix_too_long_for_a_byte_is_refused_and_not_truncated() {
+            AccountMeta::from_header(&support::header(7, 1), (0, WIDEST + 1));
+        }
+    }
+}

@@ -112,10 +112,10 @@ struct GrpcOptions {
     /// refuse requests naming these accounts
     #[arg(long, value_name = "key,..", value_delimiter = ',')]
     reject_accounts: Option<Vec<Pubkey>>,
-    /// most subscriptions at once, above zero
+    /// subscriptions of one subscriber before --subscription-limit applies, above zero, default 1000
     #[arg(long, value_name = "n")]
     max_subscriptions: Option<NonZeroUsize>,
-    /// log or refuse subscriptions above the maximum
+    /// above --max-subscriptions: log and serve, or refuse, default log
     #[arg(long, value_enum)]
     subscription_limit: Option<Limit>,
     /// most connections from one IP address
@@ -478,6 +478,22 @@ mod tests {
             ]
         );
         assert!(Args::try_parse_from(argv(&["--events-dir", "e", "--listen", "unix://"])).is_err());
+    }
+
+    #[test]
+    fn a_subscriber_over_the_limit_is_logged_and_served_by_default_and_the_help_says_so() {
+        let default = parsed(&["--events-dir", "e"]).config.quotas;
+        let help = Args::command().render_help().to_string();
+
+        assert_eq!(
+            (default.subscriptions, default.enforcement),
+            (1000, Enforcement::Log)
+        );
+        assert!(help.contains(
+            "subscriptions of one subscriber before --subscription-limit applies, above zero, default 1000"
+        ));
+        assert!(help.contains("above --max-subscriptions: log and serve, or refuse, default log"));
+        assert!(!help.contains("most subscriptions at once"));
     }
 
     #[test]

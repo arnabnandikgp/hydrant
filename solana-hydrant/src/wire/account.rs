@@ -103,7 +103,6 @@ mod tests {
 
     fn widest() -> AccountHeader {
         AccountHeader {
-            published_at_ns: u64::MAX,
             slot: u64::MAX,
             bank_id: u64::MAX,
             write_version: u64::MAX,

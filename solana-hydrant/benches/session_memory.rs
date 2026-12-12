@@ -79,7 +79,6 @@ fn main() {
 
 fn append(writer: &mut hydrant::journal::Writer<AccountMeta>, slot: u64) {
     let header = AccountHeader {
-        published_at_ns: 0,
         slot,
         bank_id: 0,
         write_version: slot,

@@ -23,7 +23,7 @@ pub struct Resliced<'n> {
 
 impl<'p> Sliced<'p> {
     pub fn new(meta: &AccountMeta, wire: PayloadRef<'p>, slice: &'p DataSlice) -> Self {
-        let data = meta.data_range(wire.len());
+        let data = meta.framed_data(wire.len());
         let selected = slice.selected_len(&wire.bytes()[data.clone()]);
         Self {
             wire,

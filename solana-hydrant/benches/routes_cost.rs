@@ -268,7 +268,6 @@ fn pulled_live(subscription: Subscription, from: Option<u64>) -> f64 {
 
 fn header_at(slot: u64) -> AccountHeader {
     AccountHeader {
-        published_at_ns: 0,
         slot,
         bank_id: 0,
         write_version: 0,
@@ -304,7 +303,6 @@ fn updates() -> Vec<Update> {
     (0..UPDATES)
         .map(|index| {
             let header = AccountHeader {
-                published_at_ns: 0,
                 slot: 1,
                 bank_id: 0,
                 write_version: index as u64,
@@ -535,7 +533,6 @@ fn account(rng: &mut Rng, index: usize) -> Update {
         data[108] = 1;
     }
     let header = AccountHeader {
-        published_at_ns: 0,
         slot: 1,
         bank_id: 0,
         write_version: index as u64,
