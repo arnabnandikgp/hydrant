@@ -80,7 +80,7 @@ fn receive(
     if let Some(slot) = slot
         && let Err(incomplete) = receiver.seek(slot)
     {
-        eprintln!("no replay: {incomplete:?}");
+        eprintln!("no replay from slot {slot}, printing every update from here on: {incomplete:?}");
     }
     loop {
         match receiver.next() {
