@@ -52,8 +52,13 @@ fn same_file(left: &Metadata, right: &Metadata) -> bool {
 mod tests {
     use {
         super::SlotClaim,
-        crate::ring::toy::{ScratchDir, spawn, without_forks},
-        std::{ffi::OsStr, fs, process::Command},
+        crate::ring::toy::{ScratchDir, without_forks},
+        std::{
+            ffi::OsStr,
+            fs,
+            io::Read,
+            process::{Command, Stdio},
+        },
     };
 
     #[test]
@@ -61,12 +66,25 @@ mod tests {
         let scratch = ScratchDir::new("claim-spawned");
         let (queue, file) = (OsStr::new("queue-1"), scratch.path.join("queue-1"));
         fs::write(&file, b"").unwrap();
-        let claim = SlotClaim::lay(&file, queue).unwrap().unwrap();
-        let mut child = spawn(Command::new("sleep").arg("60"));
 
-        let again = without_forks(|| {
+        // No other test forks while the claim is open, so the only process that can come to hold it is the claimer's own child, spawned here and not through `spawn`, which waits for the guard. `Command::spawn` returns as soon as the child's exec is past the point of no return, before the kernel closes its close-on-exec descriptors, so the child says it is running its new program, which it does only once they are closed.
+        let (mut child, again) = without_forks(|| {
+            let claim = SlotClaim::lay(&file, queue).unwrap().unwrap();
+            let mut child = Command::new("sh")
+                .args(["-c", "echo; exec sleep 60"])
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut running = [0; 1];
+            child
+                .stdout
+                .take()
+                .unwrap()
+                .read_exact(&mut running)
+                .unwrap();
             drop(claim);
-            SlotClaim::lay(&file, queue).map(|claim| claim.is_some())
+            let again = SlotClaim::lay(&file, queue).map(|claim| claim.is_some());
+            (child, again)
         });
         let _ = child.kill();
         let _ = child.wait();

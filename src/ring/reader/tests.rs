@@ -897,6 +897,53 @@ mod linux {
     }
 
     #[test]
+    fn a_subscriber_that_is_not_hydrant_keeps_the_slot_it_took_after_a_hydrant_was_killed_between_its_intent_and_the_join()
+     {
+        let scratch = ScratchDir::new("foreign-after-intent");
+        let (_system, stream) = toy_stream(&scratch.path);
+        let marker = scratch.path.join("child-intends");
+        let mut child = spawn_child(
+            "the_reader_that_the_attach_test_kills",
+            &[
+                (CHILD_ATTACH_EVENTS, scratch.path.as_os_str()),
+                (crash_point::STOP_BEFORE_JOIN, marker.as_os_str()),
+            ],
+        );
+        assert!(await_file(&marker), "the child did not write its intent");
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let mut foreign = published::<Toy>(&scratch.path)
+            .unwrap()
+            .try_connect_typed::<Toy>()
+            .unwrap();
+
+        let (refused, again) = without_forks(|| {
+            (
+                Reader::<Toy>::connect(&scratch.path).err(),
+                Reader::<Toy>::connect(&scratch.path).err(),
+            )
+        });
+
+        assert!(matches!(
+            refused,
+            Some(ConnectError::SlotHeldByAnotherSubscriber)
+        ));
+        assert!(matches!(
+            again,
+            Some(ConnectError::SlotHeldByAnotherSubscriber)
+        ));
+        assert_eq!(lock_stage(&scratch.path), ATTACHING_STAGE);
+        assert_eq!(foreign.slot_index(), ONLY_SUBSCRIBER_SLOT);
+        let mut lane = stream.try_lane().unwrap();
+        lane.publish(&ToyHeader { key: 0, version: 1 }, b"x")
+            .unwrap();
+        assert!(
+            foreign.try_recv().is_ok(),
+            "the foreign subscriber keeps reading"
+        );
+    }
+
+    #[test]
     fn a_full_ring_without_an_interrupted_attach_is_still_a_configuration_error() {
         let scratch = ScratchDir::new("foreign-subscriber");
         let _stream = toy_stream(&scratch.path);
@@ -924,14 +971,18 @@ mod linux {
             .try_connect_typed::<Toy>()
             .unwrap();
 
-        for _ in 0..2 {
-            let refused = Reader::<Toy>::connect(&scratch.path);
-            assert!(matches!(
-                refused,
-                Err(ConnectError::SubscriberSlotsExhausted)
-            ));
-            assert!(lock_record(&scratch.path).is_empty());
-        }
+        // A child forked while one start holds its locks would hold them into the next start, which would then be refused as a running reader.
+        without_forks(|| {
+            for _ in 0..2 {
+                let refused = Reader::<Toy>::connect(&scratch.path);
+                assert!(
+                    matches!(refused, Err(ConnectError::SubscriberSlotsExhausted)),
+                    "{:?}",
+                    refused.err()
+                );
+                assert!(lock_record(&scratch.path).is_empty());
+            }
+        });
         drop(foreign);
     }
 

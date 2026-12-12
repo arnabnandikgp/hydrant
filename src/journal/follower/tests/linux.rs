@@ -156,15 +156,13 @@ fn child_lines(stdout: ChildStdout) -> mpsc::Receiver<String> {
 }
 
 fn spawn_child(role: &str, dir: &Path) -> Reaped {
-    let mut child = Reaped(
+    let mut child = Reaped(crate::ring::toy::spawn(
         Command::new(env::current_exe().unwrap())
             .args(["--exact", CHILD_TEST, "--nocapture", "--test-threads=1"])
             .env(ROLE, role)
             .env(DIR, dir)
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap(),
-    );
+            .stdout(Stdio::piped()),
+    ));
     let lines = child_lines(child.0.stdout.take().unwrap());
     let deadline = Instant::now() + DEADLINE;
     let mut printed = String::new();

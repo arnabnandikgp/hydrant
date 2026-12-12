@@ -34,9 +34,9 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "test-util"] }
 members = ["grpc-hydrant", "rdma-hydrant", "solana-hydrant"]
 
 [patch.crates-io]
-agave-event-system = { git = "https://github.com/loocapro/agave-sdk", rev = "377d3ccf35cf58c04defae64e6bed711370d60f4" }
+agave-event-system = { git = "https://github.com/loocapro/agave-sdk", rev = "c7810ee08a9ab034488ec2efaf511a9a300ba4cd" }
 h2 = { git = "https://github.com/loocapro/h2", rev = "9007b2c58ac9014dc5f3a841fac862990ed21074" }
-shaq = { git = "https://github.com/loocapro/shaq", rev = "b0191ecb560eedf48ba75a410ab9b0d6b780ae3c" }
+shaq = { git = "https://github.com/loocapro/shaq", rev = "691248cbbea43e0dd35700dbdf28f617cc69bc4e" }
 
 [[test]]
 name = "dormant"
