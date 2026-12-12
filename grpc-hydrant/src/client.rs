@@ -1,3 +1,5 @@
+//! A client for the wire format of [`Events`](crate::Events): connect, subscribe from a position, read updates until the server closes the stream.
+
 use {
     crate::events::{RESUME_HEADER, SUBSCRIBE, Subscribe},
     bytes::Bytes,
@@ -19,11 +21,13 @@ const MAX_MESSAGE_BYTES: usize = 64 << 20;
 const COMPRESSIONS: [CompressionEncoding; 2] =
     [CompressionEncoding::Zstd, CompressionEncoding::Gzip];
 
+/// A connection to a server of [`Events<E>`](crate::Events). It accepts zstd and gzip responses, and messages of up to 64 MiB.
 pub struct Client<E> {
     grpc: Grpc<Channel>,
     event: PhantomData<fn() -> E>,
 }
 
+/// The updates of one subscription, in the order the server sent them. Dropping it closes the stream.
 pub struct Updates<E> {
     stream: Streaming<Wire>,
     event: PhantomData<fn() -> E>,
@@ -32,7 +36,9 @@ pub struct Updates<E> {
 /// A later version may add a field: it is read by field and never built or matched in full outside this crate.
 #[non_exhaustive]
 pub struct Update<E> {
+    /// The event header, decoded.
     pub header: E,
+    /// The event payload.
     pub payload: Bytes,
 }
 
@@ -40,7 +46,9 @@ pub struct Update<E> {
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct Closed {
+    /// The status the stream ended with.
     pub status: Status,
+    /// The position to subscribe from to continue, when the server named one in the `x-hydrant-resume` trailer.
     pub resume: Option<u64>,
 }
 
@@ -48,7 +56,9 @@ pub struct Closed {
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum ConnectError {
+    /// The endpoint is not a valid URI. Holds the endpoint as given.
     Endpoint(String),
+    /// The connection could not be established.
     Transport(TransportError),
 }
 
@@ -61,6 +71,11 @@ pub(crate) struct Wire {
 }
 
 impl<E: Event> Client<E> {
+    /// Connects to `endpoint`, a URI such as `http://127.0.0.1:9000`.
+    ///
+    /// # Errors
+    ///
+    /// [`ConnectError::Endpoint`] for an endpoint that is not a URI, [`ConnectError::Transport`] when the connection fails.
     pub async fn connect(endpoint: &str) -> Result<Self, ConnectError> {
         let channel = Channel::from_shared(endpoint.to_owned())
             .map_err(|_| ConnectError::Endpoint(endpoint.to_owned()))?
@@ -72,6 +87,11 @@ impl<E: Event> Client<E> {
         })
     }
 
+    /// Opens a subscription: `Some(position)` replays from that position, `None` delivers only the events that follow.
+    ///
+    /// # Errors
+    ///
+    /// `UNAVAILABLE` when the connection is gone, or the status of a server that answered with no stream. A refusal the server sends on the stream, such as a position it no longer holds, arrives from [`Updates::next`].
     pub async fn subscribe(&mut self, from: Option<u64>) -> Result<Updates<E>, Closed> {
         self.grpc
             .ready()
@@ -95,6 +115,11 @@ impl<E: Event> Client<E> {
 }
 
 impl<E: Event> Updates<E> {
+    /// Waits for the next update, skipping keepalive pings. `Ok(None)` is a stream the server ended with status `OK`.
+    ///
+    /// # Errors
+    ///
+    /// The status the server closed the stream with and the position to resume from when it named one, or `DATA_LOSS` for a header that does not decode as `E`.
     pub async fn next(&mut self) -> Result<Option<Update<E>>, Closed> {
         while let Some(wire) = self.stream.message().await? {
             if let Some(update) = wire.into_update()? {

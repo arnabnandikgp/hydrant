@@ -52,17 +52,26 @@ pub mod probe {
     }
 }
 
+/// One named account filter of a subscription. Public only for the workspace's benches.
+///
+/// An account matches when it satisfies every constraint the filter sets, and a filter that sets none matches every account.
 #[derive(Debug)]
 #[repr(C)]
 pub struct AccountFilter {
+    /// The addresses to match. With `cuckoo`, an address in either matches. Empty with no `cuckoo`: any address.
     pub pubkeys: KeySet<Pubkey>,
+    /// A cuckoo filter of addresses the client sent in place of a list.
     pub cuckoo: Option<Box<CuckooFilter<[u8; 32]>>>,
+    /// The owners to match. Empty: any owner.
     pub owners: KeySet<Pubkey>,
+    /// The constraints on the data, the lamports and the transaction signature.
     pub criteria: Criteria,
+    /// The filter's name already encoded as the `filters` field of a `SubscribeUpdate`, as `filter_name` returns it.
     pub name: Bytes,
 }
 
 impl AccountFilter {
+    /// A filter that matches every account.
     pub fn unconstrained(name: Bytes) -> Self {
         Self {
             name,
@@ -73,6 +82,9 @@ impl AccountFilter {
         }
     }
 
+    /// The index a router files the filter under: its pubkeys, else its owners, else the window of its first memcmp, else its data size.
+    ///
+    /// It is the scan list when the filter has a cuckoo filter, none of those constraints, or one too wide for its index: a memcmp at an offset above `u32::MAX` or of more than 255 bytes, a data size above `u32::MAX`.
     pub fn index(&self) -> Index<'_> {
         if self.cuckoo.is_some() {
             return Index::Scan;
@@ -93,10 +105,12 @@ impl AccountFilter {
         }
     }
 
+    /// Whether the event satisfies every constraint of the filter.
     pub fn matches(&self, event: &EventRef<'_, AccountMeta>) -> bool {
         self.matches_via(event, Via::Scan)
     }
 
+    /// As [`matches`](Self::matches), without checking again the constraint the index `via` found the filter by.
     pub fn matches_via(&self, event: &EventRef<'_, AccountMeta>, via: Via) -> bool {
         let meta = event.meta;
         (via != Via::Scan || self.holds_pubkey(&meta.pubkey))

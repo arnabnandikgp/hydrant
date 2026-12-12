@@ -5,9 +5,12 @@ const TOKEN_ACCOUNT_STATE_OFFSET: usize = 108;
 const MULTISIG_LEN: usize = 355;
 const ACCOUNT_TYPE_ACCOUNT: u8 = 2;
 
+/// A constraint that the account data holds `bytes` at `offset`. Public only for the workspace's benches.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Memcmp {
+    /// Where in the account data the bytes must be.
     pub offset: usize,
+    /// The bytes the data must hold there.
     pub bytes: Vec<u8>,
 }
 
@@ -25,6 +28,7 @@ impl Group {
 }
 
 impl Memcmp {
+    /// The window of the data this comparison reads, by which a router indexes it. `None` when the offset is above `u32::MAX` or the bytes are more than 255.
     pub fn group(&self) -> Option<Group> {
         Some(Group {
             offset: u32::try_from(self.offset).ok()?,

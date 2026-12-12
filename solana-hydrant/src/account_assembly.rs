@@ -13,6 +13,7 @@ use {
 };
 
 pub type AccountReader = Reader<AccountUpdate>;
+/// The lanes that assemble the cells of the account ring into whole updates, in delivery order. Public only for the workspace's benches.
 pub type AccountLanes = Lanes<AccountUpdate>;
 
 impl Assembled for AccountUpdate {

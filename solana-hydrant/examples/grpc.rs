@@ -1,3 +1,4 @@
+//! Prints every account update a daemon serves over Yellowstone gRPC, from a slot if one is given.
 use {
     clap::Parser,
     solana_pubkey::Pubkey,

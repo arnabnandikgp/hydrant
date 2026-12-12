@@ -1,3 +1,4 @@
+//! Publishes a synthetic load or a capture into an events directory, in place of a validator.
 #[path = "../support/mod.rs"]
 mod support;
 

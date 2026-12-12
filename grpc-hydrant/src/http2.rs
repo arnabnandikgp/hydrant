@@ -1,3 +1,5 @@
+//! Serving HTTP/2 on one connection.
+
 use {
     super::connection::Keepalive,
     crate::streams::Streams,
@@ -44,6 +46,9 @@ impl Keepalive {
     }
 }
 
+/// The future that serves HTTP/2 on one connection until the connection ends. It spawns each stream as a local task, so it must run inside a tokio `LocalSet`.
+///
+/// Public for the workspace's own use.
 pub struct Served<I, S>
 where
     S: HttpService<Incoming>,
@@ -81,6 +86,7 @@ where
     S::ResBody: 'static,
     <S::ResBody as Body>::Error: Into<Box<dyn Error + Send + Sync>>,
 {
+    /// Serves `service` on `io` with the settings of `keepalive`, tracking the streams it opens in `streams`. A change of `drain`, or the drop of its sender, starts a graceful shutdown: no new stream is accepted and the connection ends when the open ones have.
     pub fn new(
         io: I,
         service: S,

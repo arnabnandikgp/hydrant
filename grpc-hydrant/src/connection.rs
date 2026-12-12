@@ -1,3 +1,5 @@
+//! One accepted connection: the HTTP/2 keepalive settings, the limit on the wait for the client preface, and the wait for the peer to close after shutdown.
+
 use {
     hydrant::acceptor::Occupancy,
     std::{
@@ -19,26 +21,33 @@ use {
 
 const CLIENT_PREFACE_LEN: usize = 24;
 const DISCARD_BUFFER_LEN: usize = 4096;
+/// The default for [`Keepalive::max_streams`].
 pub const DEFAULT_MAX_STREAMS: u32 = 128;
 
 /// A later version may add a setting: start from `default()` and change settings with the `with_` methods or by assigning the fields.
 #[derive(Clone, Copy)]
 #[non_exhaustive]
 pub struct Keepalive {
+    /// How long a connection may be idle before the server sends it an HTTP/2 ping. Default 30 s.
     pub interval: Duration,
+    /// How long the server waits for the answer to a ping before it closes the connection. Also the limit on the TLS handshake, on the arrival of the HTTP/2 client preface, and on the wait for the peer to close after shutdown. Default 10 s.
     pub timeout: Duration,
+    /// The most streams one connection may have open at once. Default [`DEFAULT_MAX_STREAMS`].
     pub max_streams: u32,
 }
 
 impl Keepalive {
+    /// Sets [`interval`](Self::interval).
     pub fn with_interval(self, interval: Duration) -> Self {
         Self { interval, ..self }
     }
 
+    /// Sets [`timeout`](Self::timeout).
     pub fn with_timeout(self, timeout: Duration) -> Self {
         Self { timeout, ..self }
     }
 
+    /// Sets [`max_streams`](Self::max_streams).
     pub fn with_max_streams(self, max_streams: u32) -> Self {
         Self {
             max_streams,
@@ -110,6 +119,9 @@ enum Phase {
     },
 }
 
+/// A stream with the two waits of a served connection. Reads fail with `TimedOut` once the timeout passes before the 24 bytes of the HTTP/2 client preface were read. Shutdown closes the write side, then reads and discards what the peer still sends until the peer closes or the timeout passes again.
+///
+/// Public for the workspace's own use.
 // closing a socket that holds unread bytes resets the peer and discards what it has not yet received
 pub struct Connection<S = TcpStream> {
     stream: S,
@@ -130,6 +142,7 @@ impl<S> Drop for Connection<S> {
 }
 
 impl<S> Connection<S> {
+    /// Wraps `stream`. `timeout` bounds the wait for the preface, counted from this call, and the wait after shutdown. It starts a timer, so call it inside a tokio runtime.
     pub fn new(stream: S, timeout: Duration) -> Self {
         Self {
             stream,

@@ -12,17 +12,27 @@ use {
     std::{error::Error, fmt, io, marker::PhantomData, net::SocketAddr, path::Path},
 };
 
+/// Serves the events of `E` in the wire format of [`Events<E>`](crate::Events).
 pub struct Server<E>(PhantomData<fn() -> E>);
 
 /// A later version may add a variant: match it with a wildcard arm.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum ServeError {
+    /// The events directory could not be read as a stream of `E`.
     Start(StartError),
+    /// The signal thread, a listener or a server thread could not be started, or a server thread panicked or failed.
     Io(io::Error),
 }
 
 impl<E: Event> Server<E> {
+    /// Serves the events a `Publisher<E>` writes to the directory `events` on the TCP address `listen`, and blocks until SIGINT or SIGTERM. It then drains for up to 5 s and returns what the threads counted.
+    ///
+    /// It blocks both signals in the calling thread and handles them on a thread of its own; a second signal exits the process. It runs one shard per available CPU beyond three, at least one, over a journal sized for `E::MAX_PAYLOAD`, with the defaults of [`ServeConfig`]: no TLS, no metrics endpoint, no token. Use [`serve::start`] to set those.
+    ///
+    /// # Errors
+    ///
+    /// [`ServeError::Start`] when `events` cannot be read as a stream of `E`, [`ServeError::Io`] for everything [`serve::start`] and [`serve::Server::join`] refuse.
     pub fn serve(events: &Path, listen: SocketAddr) -> Result<ServeReport, ServeError> {
         let shutdown = Signals::spawn()?.signal();
         Ok(Self::start(events, Endpoint::Tcp(listen), shutdown)?.join()?)

@@ -21,6 +21,7 @@ use {
 const DOOR_THREAD: &str = "rdma-hydrant-door";
 const REAPER_THREAD: &str = "rdma-hydrant-reaper";
 
+/// The settings of an [`Exporter`], started by [`Exporter::binding`] and finished by [`Binding::bind`].
 pub struct Binding<M: Plain> {
     share: PathBuf,
     secret: Option<Secret>,
@@ -39,6 +40,7 @@ impl<M: Plain> Binding<M> {
         }
     }
 
+    /// Admits only readers that prove they hold `secret`, and proves it to them. Without one, any caller that reaches the address is admitted. The secret is cloned, and the clone is wiped when the exporter is done with it.
     pub fn secret(self, secret: &Secret) -> Self {
         Self {
             secret: Some(secret.clone()),
@@ -73,6 +75,13 @@ impl<M: Plain> Binding<M> {
         Self { limits, ..self }
     }
 
+    /// Binds the TCP listener that readers call. `addr` is a concrete address of the RDMA interface, or `0.0.0.0` or `::`: the exporter finds the device from the local address of each connection.
+    ///
+    /// No RDMA device is opened and the journal is not attached before a reader calls, so the journal need not be served yet. A reader that calls before it is gets [`ConnectError::NotServing`](crate::ConnectError::NotServing).
+    ///
+    /// # Errors
+    ///
+    /// The error of binding the listener. On platforms other than Linux, always an error of kind `Unsupported`.
     pub fn bind(self, addr: impl ToSocketAddrs) -> io::Result<Exporter<M>> {
         let addrs: Vec<SocketAddr> = addr.to_socket_addrs()?.collect();
         let listener = TcpListener::bind(&addrs[..]).map_err(|error| {
@@ -92,6 +101,11 @@ impl<M: Plain> Binding<M> {
     }
 }
 
+/// The exporting end: follows the journal shared in a directory and pushes its events into the ring of every [`Remote`](crate::Remote) that connects.
+///
+/// `M` is the metadata type of the journal's records. A reader names the schema of its own type in the handshake, and is refused with [`ConnectError::Mismatch`](crate::ConnectError::Mismatch) when the journal was shared under another.
+///
+/// One thread serves every reader from one copy of each event. Readers at the head of the journal are not capped. Readers that started from a slot each take a seat, and [`Binding::slot_readers`] caps the seats.
 pub struct Exporter<M: Plain> {
     listener: TcpListener,
     share: PathBuf,
@@ -104,6 +118,7 @@ pub struct Exporter<M: Plain> {
 }
 
 impl<M: Plain> Exporter<M> {
+    /// Starts the settings of an exporter of the journal shared in `dir`, the directory the journal's owner shares it in, for example with `hydrant::Pumped::shared`. No secret and the default limits unless set.
     pub fn binding(dir: &Path) -> Binding<M> {
         Binding {
             share: dir.to_path_buf(),
@@ -118,23 +133,33 @@ impl<M: Plain> Exporter<M> {
         }
     }
 
+    /// An exporter with no secret and the default limits: `Exporter::binding(dir).bind(addr)`. See [`Binding::bind`].
     pub fn bind(dir: &Path, addr: impl ToSocketAddrs) -> io::Result<Self> {
         Self::binding(dir).bind(addr)
     }
 
+    /// The address the listener is bound to, which tells the port when the exporter was bound to port 0.
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
         self.listener.local_addr()
     }
 
+    /// A handle that stops this exporter from another thread. Take it before [`Exporter::serve`], which consumes the exporter.
     pub fn stopper(&self) -> Stop {
         self.stop.clone()
     }
 
+    /// A handle that reads what this exporter counts. Take it before [`Exporter::serve`], which consumes the exporter.
     pub fn counters(&self) -> Counters {
         self.counters.clone()
     }
 
     /// Serves until stopped or until serving fails. Once stopped it returns within a bounded time: readers get about a second to take the end, and a reader's queue pair the device does not destroy is waited for only while others still are.
+    ///
+    /// Blocks the calling thread, which serves every reader, and runs two more threads until it returns: one for the handshakes and the liveness of the connections, one that destroys the queue pairs of the readers that left. A reader that cannot be served is dropped, with a line on standard error, and the serving goes on.
+    ///
+    /// # Errors
+    ///
+    /// An error of the device or of spawning a thread ends the serving. After a stop, an error of kind `TimedOut` means the device destroyed no queue pair for two seconds, and the memory those queue pairs used is left mapped.
     pub fn serve(self, pace: Pace) -> io::Result<()> {
         let key = Key::random();
         let (arrive, arrivals) = mpsc::channel();

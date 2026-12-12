@@ -1,3 +1,4 @@
+//! Serves a capture as the daemon does, with the daemon's flags, and prints how many allocations and bytes the run made.
 #[path = "support/mod.rs"]
 mod support;
 

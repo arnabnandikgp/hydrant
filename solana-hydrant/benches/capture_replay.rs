@@ -1,3 +1,4 @@
+//! Runs a capture through the in-process pipeline at full speed and prints its report.
 #[path = "support/mod.rs"]
 mod support;
 

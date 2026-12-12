@@ -309,9 +309,11 @@ impl<P: Protocol> Clone for Service<P> {
 
 type Responding = Pin<Box<dyn Future<Output = Response<tonic::body::Body>>>>;
 
+/// A unary gRPC method a protocol serves beside its subscribe stream, returned from [`Protocol::unary`](crate::protocol::Protocol::unary).
 pub struct Unary(Box<dyn FnOnce(Request<Incoming>, usize) -> Responding>);
 
 impl Unary {
+    /// Wraps a tonic unary service. Its requests are limited to [`Limits::message_bytes`](crate::protocol::Limits::message_bytes), and it accepts and sends gzip and zstd.
     pub fn new<R, S>(service: S) -> Self
     where
         R: Message + Default + Send + 'static,

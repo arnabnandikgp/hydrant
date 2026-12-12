@@ -30,12 +30,20 @@ pub(super) const UNSETTLED_FOR: Duration = Duration::from_secs(1);
 pub(super) const RECHECK_PER_LINE: Duration = Duration::from_nanos(16);
 pub(super) const RECHECK_AT_LEAST: Duration = Duration::from_micros(10);
 
+/// Where a [`LandingReader`] lends payloads from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Payloads {
+    /// From the reader's own copy of the frame, taken and summed in one pass and checked there. A later write to the ring cannot change what was delivered.
     Copied,
+    /// From the ring itself, with no copy. It is sound only while nothing writes a delivered frame before the reader is next borrowed mutably, which the caller of [`Dialing::trusting`](crate::Dialing::trusting) promises.
     Lent,
 }
 
+/// Reads the frames a wire writes into a ring it owns: the [`Source`] inside a `Remote`, over any [`Liveness`].
+///
+/// It trusts nothing in the ring before both seals and the checksum of a frame match. Bytes that never make such a frame are never delivered. A frame that is sealed and of an unknown kind or a wrong length, or whose checksum still fails one second after its seals matched, ends the stream as [`Next::Gone`], and so does an exporter that [`Liveness`] says has gone once the ring holds no sealed frame.
+///
+/// `next` never blocks. `park` spins for up to 20 ms. `seek` always fails with `Incomplete`: a ring cannot be moved, and its owner connects a new one instead.
 pub struct LandingReader<M: Plain, L: Liveness> {
     region: Region,
     payloads: Payloads,
@@ -57,6 +65,11 @@ pub struct LandingReader<M: Plain, L: Liveness> {
 }
 
 impl<M: Plain, L: Liveness> LandingReader<M, L> {
+    /// A reader of a new zeroed ring of `shape.capacity()` bytes, which expects frames under `key` from sequence zero. A [`Payloads::Copied`] reader also allocates `shape.largest_frame()` bytes for its copy. On Linux the ring is kept out of child processes.
+    ///
+    /// # Errors
+    ///
+    /// The error of mapping the ring.
     pub fn new(shape: Shape, key: Key, liveness: L, payloads: Payloads) -> io::Result<Self> {
         let own = match payloads {
             Payloads::Copied => shape.largest_frame(),
@@ -87,22 +100,27 @@ impl<M: Plain, L: Liveness> LandingReader<M, L> {
         self.now = now;
     }
 
+    /// Where the control area starts: [`CONTROL_BYTES`](super::CONTROL_BYTES) bytes that hold the consumed count, for the exporter to read. Valid for as long as the reader lives.
     pub fn control_at(&self) -> NonNull<u8> {
         self.region.control_at()
     }
 
+    /// Where the ring starts: [`LandingReader::capacity`] bytes for the exporter to write. Valid for as long as the reader lives.
     pub fn ring_at(&self) -> NonNull<u8> {
         self.region.ring_at()
     }
 
+    /// The size of the ring in bytes.
     pub fn capacity(&self) -> usize {
         self.region.capacity()
     }
 
+    /// Where this reader lends payloads from.
     pub fn payloads(&self) -> Payloads {
         self.payloads
     }
 
+    /// Ends the stream as gone: every later `next` returns [`Next::Gone`].
     pub fn close(&mut self) {
         self.finished = Some(Finish::Gone);
     }

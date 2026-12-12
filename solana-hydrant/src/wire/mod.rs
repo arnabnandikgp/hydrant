@@ -36,6 +36,7 @@ const INFO_EXECUTABLE: u32 = 4;
 const INFO_RENT_EPOCH: u32 = 5;
 const INFO_DATA: u32 = 6;
 
+/// The meta and the payload the daemon would journal for an update of `header` and `data`: prefix, data and suffix. Public only for the workspace's benches.
 pub fn framed(header: &AccountHeader, data: &[u8]) -> (AccountMeta, Vec<u8>) {
     let mut prefix = [0; MAX_PREFIX];
     let prefix_len = encode_prefix(header, data.len(), &mut prefix);

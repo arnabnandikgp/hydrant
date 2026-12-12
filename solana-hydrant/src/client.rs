@@ -1,3 +1,7 @@
+//! Reading the daemon's account updates without gRPC: from the journal it shares on the same machine, or from any other [`Source`] of that journal.
+//!
+//! [`Receiver::attach`] opens the directory the daemon was given as `--share-dir`. [`Receiver::over`] takes a source built elsewhere, such as the `Remote` of `rdma-hydrant` on another machine.
+//! The daemon never waits for a receiver: one that falls a whole journal behind is told so with [`Received::Lapped`] and reads on from the oldest update kept.
 pub use hydrant::journal::{AttachError, Cause, Incomplete};
 use {
     crate::{
@@ -9,31 +13,59 @@ use {
     std::{ops::Range, path::Path},
 };
 
+/// One account update, borrowed from the [`Receiver`] until its next call.
 /// A later version may add a field: it is read by field and never built or matched in full outside this crate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Account<'r> {
+    /// The slot the account was written in.
     pub slot: u64,
+    /// The account's address.
     pub pubkey: Pubkey,
+    /// The program that owns the account.
     pub owner: Pubkey,
+    /// The account's balance in lamports.
     pub lamports: u64,
+    /// Whether the account holds a program.
     pub executable: bool,
+    /// The validator's write version of this write. Compare it only among updates of one `bank_id`.
     pub write_version: u64,
+    /// The signature of the transaction that caused the write, `None` when no transaction did.
     pub txn_signature: Option<&'r [u8; 64]>,
+    /// The id of the bank that wrote the account.
     pub bank_id: u64,
+    /// The wall-clock time of the update in nanoseconds since the Unix epoch, which the daemon derives from the validator's publish stamp.
     pub created_at_ns: u64,
+    /// The account data, whole.
     pub data: &'r [u8],
 }
 
+/// What [`Receiver::next`] found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Received<'r> {
+    /// The next account update.
     Account(Account<'r>),
-    Gap { cause: Cause, resume: u64 },
-    Lapped { resume: u64 },
+    /// Updates were lost before the daemon could journal them. The receiver reads on after the gap.
+    Gap {
+        /// Why they were lost.
+        cause: Cause,
+        /// The slot to replay from to miss nothing that follows the gap.
+        resume: u64,
+    },
+    /// The journal evicted updates this receiver had not read yet. It reads on from the oldest update the journal still holds.
+    Lapped {
+        /// The lowest slot from which the journal still holds every update, or 0 when it names none.
+        resume: u64,
+    },
+    /// Nothing new yet. Call [`Receiver::next`] again to spin, or [`Receiver::park`] to sleep until there may be.
     Idle,
+    /// The daemon closed the journal or exited: no update follows, and a new receiver has to attach to the next daemon.
     Ended,
 }
 
+/// Reads account updates from a [`Source`] of the daemon's journal: by default the journal a daemon on the same machine shares.
+///
+/// It starts at the newest update unless [`seek`](Self::seek) moves it back. The daemon never waits for a receiver.
 pub struct Receiver<S: Source<AccountMeta> = Follower<AccountMeta>> {
     source: S,
     buffer: Vec<u8>,
@@ -41,10 +73,17 @@ pub struct Receiver<S: Source<AccountMeta> = Follower<AccountMeta>> {
 }
 
 impl Receiver {
+    /// Attaches to the journal a daemon shares in `share_dir`, the directory it was given as `--share-dir`.
+    ///
+    /// # Errors
+    ///
+    /// [`AttachError::NotServing`] when no daemon serves there, [`AttachError::Mismatch`] when the journal is of another format or schema, and [`AttachError::Io`] otherwise.
+    /// Off Linux it is always [`AttachError::Io`] of kind `Unsupported`: the shared journal is Linux only.
     pub fn attach(share_dir: &Path) -> Result<Self, AttachError> {
         Follower::attach(share_dir, SCHEMA).map(Self::over)
     }
 
+    /// As [`attach`](Self::attach), but while no daemon serves there it tries again every 20 ms. Any other error is returned at once.
     /// It blocks the calling thread until a daemon serves.
     pub fn attach_when_serving(share_dir: &Path) -> Result<Self, AttachError> {
         Follower::attach_when_serving(share_dir, SCHEMA).map(Self::over)
@@ -52,6 +91,7 @@ impl Receiver {
 }
 
 impl<S: Source<AccountMeta>> Receiver<S> {
+    /// A receiver over a source that is already connected, starting where the source stands.
     pub fn over(source: S) -> Self {
         Self {
             source,
@@ -60,12 +100,19 @@ impl<S: Source<AccountMeta>> Receiver<S> {
         }
     }
 
+    /// Moves back to replay from `slot`, if the journal still holds every update from that slot on.
+    ///
+    /// On `Incomplete` the receiver reads on from where it stood, and `complete_from` is the lowest slot a replay can start at, if there is one.
+    /// On either outcome the slot stays a floor.
     /// Updates below the slot are skipped until the first gap.
     pub fn seek(&mut self, slot: u64) -> Result<(), Incomplete> {
         self.floor = slot;
         self.source.seek(slot)
     }
 
+    /// The next update, or why there is none. It never blocks.
+    ///
+    /// The account borrows the receiver until the next call. An update whose data cannot be read whole is skipped: its framing does not fit its payload, or the journal evicted it during the copy.
     #[expect(clippy::should_implement_trait, reason = "next borrows the receiver")]
     pub fn next(&mut self) -> Received<'_> {
         loop {
@@ -87,6 +134,7 @@ impl<S: Source<AccountMeta>> Receiver<S> {
         }
     }
 
+    /// Gives the core up until the source may have something new, for a bounded time: 20 ms on the shared journal.
     pub fn park(&mut self) {
         self.source.park();
     }
