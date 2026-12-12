@@ -2,6 +2,8 @@
 
 To report a vulnerability, use GitHub's private reporting on this repository: Security tab, "Report a vulnerability". Please do not open a public issue.
 
+No version has been released yet. Fixes land on the `main` branch, and only its latest commit is supported.
+
 In scope:
 
 - the daemon's network listener, including the gRPC and HTTP/2 handling of untrusted requests
