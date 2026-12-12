@@ -25,6 +25,9 @@ const HEADER_FIELD: u32 = 1;
 const PAYLOAD_FIELD: u32 = 2;
 const PING: &[u8] = &[];
 
+/// The default wire format: every subscriber receives every event of `E` as an `Update` message whose `header` is the wincode encoding of the event header and whose `payload` is the event payload.
+///
+/// The service is `hydrant.Events`, a request names an optional `from` position, an empty `Update` is a keepalive ping, and the resume trailer is `x-hydrant-resume`. The header of `E` must have a fixed wincode size, which is checked when the protocol is compiled. Its metrics are `hydrant_lost_events_total`, `hydrant_oldest_position`, `hydrant_retained_positions` and `hydrant_discarded_events_total` beside the ones every protocol shares.
 pub struct Events<E>(PhantomData<fn() -> E>);
 
 #[derive(Clone, PartialEq, prost::Message)]
