@@ -1,3 +1,5 @@
+//! Limits on the subscriptions one subscriber and the connections one address may have open.
+
 use {
     crate::log,
     std::{
@@ -8,14 +10,17 @@ use {
     },
 };
 
+/// The default for [`QuotaConfig::subscriptions`].
 pub const DEFAULT_SUBSCRIPTIONS: usize = 1000;
 
 /// A later version may add a variant: match it with a wildcard arm.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Enforcement {
+    /// Log a line for each subscription over the limit and open it.
     #[default]
     Log,
+    /// Refuse a subscription over the limit with `RESOURCE_EXHAUSTED`.
     Refuse,
 }
 
@@ -23,13 +28,18 @@ pub enum Enforcement {
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
 pub struct QuotaConfig {
+    /// The most subscriptions one subscriber may have open at once. A subscriber is the peer's IP address, or the value of the `x-subscription-id` header when [`trust_subscription_id`](Self::trust_subscription_id) is set and the header is present. A stream with neither is not counted. Default [`DEFAULT_SUBSCRIPTIONS`].
     pub subscriptions: usize,
+    /// What happens to a subscription over [`subscriptions`](Self::subscriptions). Default [`Enforcement::Log`].
     pub enforcement: Enforcement,
+    /// The most connections one IP address may have open at once. One more is closed before it is served and counted in `hydrant_dropped_connections_total`. Default `usize::MAX`, which is no limit.
     pub connections_per_ip: usize,
+    /// Count subscriptions by the `x-subscription-id` request header when it is present, not by address. Any client can send any id, so set it only where the clients are trusted to name themselves. Default false.
     pub trust_subscription_id: bool,
 }
 
 impl QuotaConfig {
+    /// Sets [`subscriptions`](Self::subscriptions).
     pub fn with_subscriptions(self, subscriptions: usize) -> Self {
         Self {
             subscriptions,
@@ -37,6 +47,7 @@ impl QuotaConfig {
         }
     }
 
+    /// Sets [`enforcement`](Self::enforcement).
     pub fn with_enforcement(self, enforcement: Enforcement) -> Self {
         Self {
             enforcement,
@@ -44,6 +55,7 @@ impl QuotaConfig {
         }
     }
 
+    /// Sets [`connections_per_ip`](Self::connections_per_ip).
     pub fn with_connections_per_ip(self, connections_per_ip: usize) -> Self {
         Self {
             connections_per_ip,
@@ -51,6 +63,7 @@ impl QuotaConfig {
         }
     }
 
+    /// Sets [`trust_subscription_id`](Self::trust_subscription_id).
     pub fn with_trust_subscription_id(self, trust_subscription_id: bool) -> Self {
         Self {
             trust_subscription_id,
