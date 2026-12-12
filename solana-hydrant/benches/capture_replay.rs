@@ -79,8 +79,8 @@ impl fmt::Display for Replay {
         for (index, (shard, closed)) in self.shards.iter().zip(&self.closed).enumerate() {
             write!(
                 out,
-                "\nshard {index}: delivered {} overruns {} closed {closed:?}",
-                shard.delivered, shard.overruns
+                "\nshard {index}: routed {} overruns {} closed {closed:?}",
+                shard.routed, shard.overruns
             )?;
         }
         Ok(())

@@ -45,8 +45,8 @@ type Cell<R> = Rc<RefCell<SessionCell<R>>>;
 #[derive(Debug, Default, Clone, Copy)]
 #[non_exhaustive]
 pub struct ShardReport {
-    /// Events read from the port and routed.
-    pub delivered: u64,
+    /// Events read from the port and handed to the router, whether or not a session matched: what the shard read, not what its sessions were sent.
+    pub routed: u64,
     /// Times the shard itself fell behind the journal and was lapped. Each closes the routed sessions as [`Reason::Overrun`].
     pub overruns: u64,
     /// Gap records read. Each closes the routed sessions as [`Reason::Gap`].
@@ -62,7 +62,7 @@ pub struct ShardReport {
 impl ShardReport {
     fn port_stats(&self) -> PortStats {
         PortStats {
-            delivered: self.delivered,
+            routed: self.routed,
             overruns: self.overruns,
             gaps: self.gaps,
             lagged: self.lagged,
@@ -127,7 +127,7 @@ impl<R: Router> Routing<R> {
     }
 
     fn route_event(&mut self, seq: u64, entered: Cursor, event: EventRef<'_, R::Meta>) {
-        self.report.delivered += 1;
+        self.report.routed += 1;
         self.matches.clear();
         self.router.route(event, &mut self.matches);
         for index in 0..self.matches.len() {

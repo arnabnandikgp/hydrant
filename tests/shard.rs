@@ -175,7 +175,7 @@ fn a_gap_record_closes_sessions_after_the_events_before_it_with_the_gaps_resume_
     };
     let (ids, pulled) = drain(&mut session);
 
-    assert_eq!((report.delivered, report.gaps), (2, 1));
+    assert_eq!((report.routed, report.gaps), (2, 1));
     assert_eq!(ids, [1]);
     let close = close_of(pulled);
     assert_eq!(close.reason, Reason::Gap(Cause::Reconnected));
@@ -648,6 +648,24 @@ fn a_replacement_with_a_slot_below_the_complete_floor_closes_incomplete() {
 
     assert_eq!(refused.reason, Reason::Incomplete);
     assert!(refused.resume.is_some_and(|floor| floor > 2));
+}
+
+#[test]
+fn an_event_no_session_matches_is_counted_as_routed_and_reaches_no_session() {
+    let Rig {
+        mut writer,
+        mut shard,
+        opener,
+        ..
+    } = roomy();
+    let mut even = opener.open(Every(2), None).unwrap();
+    put(&mut writer, 1, 1, 1);
+    put(&mut writer, 2, 3, 1);
+    publish(&mut writer);
+    let _ = poll(&mut shard);
+
+    assert_eq!(drain(&mut even), (vec![], Pulled::Idle));
+    assert_eq!(opener.report().routed, 2);
 }
 
 #[test]

@@ -160,7 +160,7 @@ fn appends_do_not_wake_a_shard_without_a_session() {
 
     assert_eq!(wakes(&counting), 0);
     assert!(poll_with(&mut rig.shard, &waker).is_pending());
-    assert_eq!(rig.opener.report().delivered, 0);
+    assert_eq!(rig.opener.report().routed, 0);
 }
 
 #[test]
@@ -273,7 +273,7 @@ fn the_first_live_session_on_a_dormant_shard_starts_at_the_head() {
     let _ = poll(&mut rig.shard);
 
     assert_eq!(drain(&mut session), (vec![4, 5], Pulled::Idle));
-    assert_eq!(rig.opener.report().delivered, 2);
+    assert_eq!(rig.opener.report().routed, 2);
 }
 
 #[test]
@@ -293,7 +293,7 @@ fn a_session_opened_after_retention_passed_a_dormant_shard_sees_no_overrun() {
 
     assert_eq!(drain(&mut session), (vec![100], Pulled::Idle));
     let report = rig.opener.report();
-    assert_eq!((report.delivered, report.overruns), (2, 0));
+    assert_eq!((report.routed, report.overruns), (2, 0));
 }
 
 fn replayed_from(rig: &mut Rig, from: u64) -> ((Vec<u64>, Pulled), (Vec<u64>, Pulled)) {
@@ -368,7 +368,7 @@ fn a_replay_refused_on_a_dormant_shard_is_refused_as_on_one_that_never_slept() {
         Some(Close::new(Reason::Incomplete, Some(11)))
     );
     assert!(poll(&mut slept.shard).is_pending());
-    assert_eq!(slept.opener.report().delivered, 0);
+    assert_eq!(slept.opener.report().routed, 0);
 }
 
 #[test]
@@ -391,7 +391,7 @@ fn a_shard_sleeps_again_when_its_last_session_closes_and_serves_the_next_one() {
         append(&mut rig.writer, served, 8);
     }
     let report = rig.opener.report();
-    assert_eq!((report.delivered, report.overruns), (CYCLES, 0));
+    assert_eq!((report.routed, report.overruns), (CYCLES, 0));
 }
 
 #[test]
@@ -414,7 +414,7 @@ fn a_dormant_shard_finishes_when_the_journal_ends() {
         let Poll::Ready(report) = poll_with(&mut rig.shard, &waker) else {
             panic!("the shard should finish");
         };
-        assert_eq!((report.delivered, report.overruns), (1, 0));
+        assert_eq!((report.routed, report.overruns), (1, 0));
         let mut late = rig.opener.open(Every(1), None);
         match ended {
             Ended::Shutdown => {
@@ -467,7 +467,7 @@ fn a_shutdown_with_every_shard_dormant_ends_every_shard_thread() {
 
     for _ in 0..SHARDS {
         let report = reports.recv_timeout(PATIENCE).unwrap();
-        assert_eq!((report.delivered, report.overruns), (0, 0));
+        assert_eq!((report.routed, report.overruns), (0, 0));
     }
 }
 
@@ -514,7 +514,7 @@ async fn a_tick_on_a_dormant_shard_reads_nothing() {
             append_past_retention(&mut writer, 1);
             tokio::time::sleep(PING_INTERVAL).await;
             assert!(observer.tail() > 0);
-            assert_eq!(opener.report().delivered, 0);
+            assert_eq!(opener.report().routed, 0);
 
             let mut session = opener.open(Every(1), None).unwrap();
             append(&mut writer, 100, 8);
@@ -522,7 +522,7 @@ async fn a_tick_on_a_dormant_shard_reads_nothing() {
 
             assert_eq!(drain(&mut session), (vec![100], Pulled::Idle));
             let report = opener.report();
-            assert_eq!((report.delivered, report.overruns), (1, 0));
+            assert_eq!((report.routed, report.overruns), (1, 0));
         })
         .await;
 }
