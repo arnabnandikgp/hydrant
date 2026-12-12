@@ -7,22 +7,29 @@ pub(super) const SUBSCRIBER_SLOTS: usize = 1;
 pub(super) const ONLY_SUBSCRIBER_SLOT: usize = 0;
 const MILLIS_PER_SECOND: u128 = 1_000;
 
+/// How a ring is sized, by the publisher that creates it: for how many threads, and for how long a stall of the reader at which rate.
+///
 /// A later version may add a setting: start from `DEFAULT` and change settings with the `with_` methods or by assigning the fields.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct RingPlan {
+    /// How many threads publish at once. Each takes one lane, and the stream has no more. 1 by default.
     pub publishing_threads: usize,
+    /// The highest rate of cells the publishers reach together. An update takes one cell, or one for each [`Publishable::CHUNK_CAPACITY`] bytes of its data. 100,000 by default.
     pub peak_cells_per_second: u64,
+    /// The longest the reader may stop reading, at that rate, before the ring fills and refuses publishes. 100 ms by default.
     pub worst_reader_stall: Duration,
 }
 
 impl RingPlan {
+    /// One publishing thread, 100,000 cells a second and a stall of 100 ms: room for a burst of 10,000 cells.
     pub const DEFAULT: Self = Self {
         publishing_threads: 1,
         peak_cells_per_second: 100_000,
         worst_reader_stall: Duration::from_millis(100),
     };
 
+    /// The plan with this many publishing threads.
     pub const fn with_publishing_threads(self, publishing_threads: usize) -> Self {
         Self {
             publishing_threads,
@@ -30,6 +37,7 @@ impl RingPlan {
         }
     }
 
+    /// The plan with this peak rate, in cells a second.
     pub const fn with_peak_cells_per_second(self, peak_cells_per_second: u64) -> Self {
         Self {
             peak_cells_per_second,
@@ -37,6 +45,7 @@ impl RingPlan {
         }
     }
 
+    /// The plan with this longest stall of the reader.
     pub const fn with_worst_reader_stall(self, worst_reader_stall: Duration) -> Self {
         Self {
             worst_reader_stall,
@@ -44,15 +53,18 @@ impl RingPlan {
         }
     }
 
+    /// The cells published at the peak rate during the longest stall.
     pub const fn burst_cells(&self) -> usize {
         (self.peak_cells_per_second as u128 * self.worst_reader_stall.as_millis()
             / MILLIS_PER_SECOND) as usize
     }
 
+    /// The cells the ring must hold for `E`: the burst and one update of the most cells.
     pub const fn needed_cells<E: Publishable>(&self) -> usize {
         E::MAX_CHUNKS as usize + self.burst_cells()
     }
 
+    /// The config the stream of `E` is created with: a capacity of the needed cells rounded up to a power of two, a publisher slot for each thread and one subscriber slot.
     pub const fn stream_config<E: Publishable>(&self) -> StreamConfig {
         StreamConfig {
             capacity: self.needed_cells::<E>().next_power_of_two(),
@@ -61,6 +73,7 @@ impl RingPlan {
         }
     }
 
+    /// Whether a stream that exists with `config` is one this plan would have made or a larger one: the same slots, and a power-of-two capacity of at least the needed cells.
     pub const fn covers<E: Publishable>(&self, config: &StreamConfig) -> bool {
         config.publisher_slots == self.publishing_threads
             && config.subscriber_slots == SUBSCRIBER_SLOTS
@@ -68,6 +81,7 @@ impl RingPlan {
             && config.capacity >= self.needed_cells::<E>()
     }
 
+    /// The config of a journal that holds the largest update of `E` and one open draft for each publishing thread, which is what a shared journal must name.
     pub fn journal_config<E: Publishable>(&self) -> JournalConfig {
         JournalConfig::sized_for(E::MAX_PAYLOAD, self.publishing_threads)
     }

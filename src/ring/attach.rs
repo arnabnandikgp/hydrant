@@ -21,14 +21,21 @@ use {
 
 const ATTACH_ATTEMPTS: usize = 3;
 
+/// Why a reader could not attach to a stream.
+///
 /// A later version may add a variant: match it with a wildcard arm.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum ConnectError {
+    /// No stream of the name is in the events directory. A source waits for it instead of failing.
     NotPublished,
+    /// The stream's one subscriber slot is taken, and not by a hydrant reader that left it: another kind of subscriber is attached.
     SubscriberSlotsExhausted,
+    /// The stream's schema is not the one of this reader's event.
     SchemaMismatch,
+    /// Another reader of the stream, in this process or another, holds the reader lock.
     ReaderRunning,
+    /// The reader lock could not be opened, locked or written.
     Lock(io::Error),
 }
 

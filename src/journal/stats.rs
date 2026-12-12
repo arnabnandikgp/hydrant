@@ -5,29 +5,47 @@ use {
 
 pub const CAUSES: usize = Cause::KINDS;
 
+/// The counters of a journal's writer, as of the end of its last sweep when read through an [`Observer`](super::Observer). Each but `retained` and `horizon` is a total since the journal was opened.
+///
 /// A later version may add a field: it is read by field and never built or matched in full outside this crate.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct PumpStats {
+    /// Events appended.
     pub appended: u64,
+    /// Bytes of payload of those events, as stored.
     pub bytes: u64,
+    /// Events the publishers lost, as far as they were counted: the sum over the `Dropped` and `MissedBeforeAttach` gaps. It saturates.
     pub lost_events: u64,
+    /// Gap records appended, by [`Cause::index`].
     pub gaps: [u64; CAUSES],
+    /// Sweeps the pump ended.
     pub sweeps: u64,
+    /// Cells the source read from its ring, as it counted them last.
     pub cells: u64,
+    /// Cells the ring refused from its publishers because it was full, as the source counted them last.
     pub rejected_cells: u64,
+    /// Bytes the journal holds now: its segments in use, whole, and the buffers of large payloads.
     pub retained: u64,
+    /// The highest position appended. A reconnect of the publisher sets it to the resume of its gap.
     pub horizon: u64,
 }
 
+/// The counters of what a shard (`hydrant::shard::Shard`) served from one port, which the shard publishes at every poll. A port that is read directly leaves them at 0.
+///
 /// A later version may add a field: it is read by field and never built or matched in full outside this crate.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct PortStats {
+    /// Events the shard read from the port and routed.
     pub delivered: u64,
+    /// Times the shard itself was lapped by the journal.
     pub overruns: u64,
+    /// Gap records the shard read.
     pub gaps: u64,
+    /// Sessions closed as lagged: a record queued for the session was evicted before the session pulled it.
     pub lagged: u64,
+    /// Sessions evicted as stalled.
     pub evicted: u64,
 }
 

@@ -7,12 +7,17 @@ use {
     std::{error::Error, fmt, path::Path},
 };
 
+/// Why a stream could not be created for publishing.
+///
 /// A later version may add a variant: match it with a wildcard arm.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum PublishError {
+    /// The events directory could not be opened as an event system.
     EventSystem(CreateEventSystemError),
+    /// The stream's name could not be made the policy that enables the stream.
     Policy(ParseStreamFilterError),
+    /// The stream could not be created in the events directory.
     Stream(CreateStreamError),
 }
 
@@ -28,12 +33,18 @@ impl fmt::Display for PublishError {
 
 impl Error for PublishError {}
 
+/// A stream created in an events directory and enabled, together with the event system that holds it. It must outlive the lanes taken from it, so a [`Publisher`](crate::Publisher) keeps a share of it beside its lane.
 pub struct PublishedStream<E: Publishable> {
     stream: Stream<E>,
     _system: EventSystem,
 }
 
 impl<E: Publishable> PublishedStream<E> {
+    /// Opens `events_dir` as an event system, enables the stream of `E` in it and creates the stream with the config of `plan`.
+    ///
+    /// # Errors
+    ///
+    /// A [`PublishError`] that names the step that failed.
     pub fn create(events_dir: &Path, plan: RingPlan) -> Result<Self, PublishError> {
         let system = EventSystem::new(events_dir).map_err(PublishError::EventSystem)?;
         let policy = E::STREAM
@@ -49,6 +60,7 @@ impl<E: Publishable> PublishedStream<E> {
         })
     }
 
+    /// A lane of the stream, or `None` when every lane of the plan is taken.
     pub fn try_lane(&self) -> Option<Lane<E>> {
         self.stream.try_lane()
     }

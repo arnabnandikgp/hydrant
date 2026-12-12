@@ -27,13 +27,16 @@ use super::stats::PortStats;
 
 const UNLIMITED: u64 = u64::MAX;
 
+/// Where a reader stands in a journal: the sequence of the record it reads next.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Cursor {
     next: u64,
 }
 
+/// A replay from the position asked for would miss events, or nothing says it would not.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Incomplete {
+    /// The lowest position a replay is complete from now, or `None` while the journal has set none. At `u64::MAX` no replay is complete.
     pub complete_from: Option<u64>,
 }
 
@@ -48,21 +51,38 @@ impl Incomplete {
     }
 }
 
+/// What [`Port::read`] found at a cursor.
 pub enum Read<'p, M> {
+    /// The record at the cursor, which has moved past it.
     Record(RecordRef<'p, M>),
+    /// No record is published at the cursor yet.
     Idle,
-    Lapped { resume: u64 },
+    /// The record at the cursor was evicted. The cursor has moved to the tail, the oldest record kept.
+    Lapped {
+        /// The replay floor at that moment: the lowest position a replay is complete from, or 0 while the journal has set none.
+        resume: u64,
+    },
+    /// Every record was read and the writer closed the journal.
     Ended(Ended),
 }
 
+/// What [`Port::lookup`] found at a sequence.
 pub enum Lookup<'p, M> {
+    /// The record at the sequence.
     Found(RecordRef<'p, M>),
-    Lapped { resume: u64 },
+    /// No record is kept there: it was evicted, or none was ever written at the sequence.
+    Lapped {
+        /// The replay floor at that moment: the lowest position a replay is complete from, or 0 while the journal has set none.
+        resume: u64,
+    },
 }
 
+/// What [`Port::watch`] left the port in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Watched {
+    /// Nothing is published past the cursor. The waker is registered and is woken when the writer publishes or closes.
     Parked,
+    /// A record is published past the cursor or the journal is closed: read again. The waker may be woken all the same.
     Ready,
 }
 
@@ -146,6 +166,9 @@ enum Located {
     Ended(Ended),
 }
 
+/// One reader of a journal, in the process of its writer.
+///
+/// It reads records in place. To do so it pins at most two segments, which the writer does not reuse while they are pinned, so a port that stops reading holds two segments back and never the writer. It is `Send` and not `Sync`.
 pub struct Port<M> {
     journal: Arc<Journal<M>>,
     control: Control,
@@ -160,6 +183,7 @@ pub struct Port<M> {
 }
 
 impl Cursor {
+    /// The sequence of the record the cursor reads next. It is a sequence of the journal and not a position of an event.
     pub fn position(&self) -> u64 {
         self.next
     }
@@ -192,15 +216,21 @@ impl<M: Meta> Port<M> {
         }
     }
 
+    /// A cursor at sequence 0, the first record the journal ever held. Once that record is evicted, a read from it answers `Lapped` and moves to the tail.
     pub fn start(&self) -> Cursor {
         Cursor { next: 0 }
     }
 
+    /// The record at the cursor, which moves past it. It never blocks.
+    ///
+    /// Inside a segment it has located it loads no atomic until the cursor reaches the head it saw last.
     #[inline]
     pub fn read(&mut self, cursor: &mut Cursor) -> Read<'_, M> {
         self.read_within(cursor, UNLIMITED)
     }
 
+    /// The record at `seq`, for a reader that keeps sequences and reads their records later, as the sessions of a shard do.
+    ///
     /// `Lapped` also answers a sequence that no record was written at: one at or past the head, or one past the seal of its segment.
     pub fn lookup(&mut self, seq: u64) -> Lookup<'_, M> {
         let number = seq >> self.journal.layout.shift;
@@ -247,6 +277,13 @@ impl<M: Meta> Port<M> {
         }
     }
 
+    /// A cursor at the first record whose horizon reaches `position`: every event at or above the position follows it, among events below it that the caller skips.
+    ///
+    /// It searches the segments and then the records of one by horizon, in a logarithmic number of loads.
+    ///
+    /// # Errors
+    ///
+    /// [`Incomplete`] when the journal holds no event yet, when `position` is below the replay floor, and when the floor is `u64::MAX`.
     pub fn cursor_from(&mut self, position: u64) -> Result<Cursor, Incomplete> {
         let unestablished = self.control.complete_from().is_none();
         if unestablished || self.control.head.load(Acquire) & SEQ_MASK == 0 {
@@ -269,14 +306,17 @@ impl<M: Meta> Port<M> {
         }
     }
 
+    /// The replay floor: the lowest position a replay is complete from, or `None` until the first event or the first loss sets one.
     pub fn complete_from(&self) -> Option<u64> {
         self.control.complete_from()
     }
 
+    /// The sequence of the oldest record the journal keeps.
     pub fn tail(&self) -> u64 {
         self.control.tail.load(Acquire)
     }
 
+    /// Registers the waker of `cx` to be woken when the writer publishes, then looks at the head once more, so that a record published meanwhile is not slept through. A port has one waker: the last one registered.
     pub fn watch(&mut self, cx: &Context<'_>, cursor: Cursor) -> Watched {
         let slot = &self.journal.slots[self.index];
         slot.waker.register(cx.waker());
@@ -291,6 +331,7 @@ impl<M: Meta> Port<M> {
         }
     }
 
+    /// A cursor at the head, which reads only the records published from now on.
     pub fn head(&mut self) -> Cursor {
         self.refresh_head();
         Cursor {
@@ -298,6 +339,7 @@ impl<M: Meta> Port<M> {
         }
     }
 
+    /// Wakes the ports this one was asked to wake. The writer wakes at most four parked ports itself and leaves each a share of the others, so a port that is woken must call this or [`watch`](Self::watch) soon, as a shard does at every poll.
     pub fn relay(&self) {
         self.journal.relay(self.index);
     }

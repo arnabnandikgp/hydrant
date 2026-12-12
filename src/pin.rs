@@ -1,5 +1,10 @@
+//! Pins a thread to a CPU.
+
 use std::io;
 
+/// Pins the calling thread to `cpu`, and does nothing for `None`.
+///
+/// A failure is not returned: a warning is written to standard error and the thread runs unpinned. That is the outcome for an index at or above `CPU_SETSIZE`, for a CPU outside the process's allowed set, and always off Linux.
 pub fn current_thread(cpu: Option<usize>) {
     if let Some(cpu) = cpu
         && let Err(error) = pin_to(cpu)
