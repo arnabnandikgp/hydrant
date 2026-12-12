@@ -13,11 +13,15 @@ use {
     std::{mem::MaybeUninit, ops::Range, slice},
 };
 
+/// Where an update comes from on its lane. [`Lane::publish`](super::Lane::publish) stamps it on every cell, and the reader counts losses by it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, SchemaRead, SchemaWrite)]
 #[wincode(crate = "agave_event_system::wincode")]
 pub struct Origin {
+    /// A random number drawn when the lane was taken, which tells a publisher from the one that held the lane before it.
     pub nonce: u32,
+    /// How many publishes the lane made before this one, the refused ones included.
     pub seq: u64,
+    /// The highest position the lane has published, this update included.
     pub horizon: u64,
 }
 
@@ -41,6 +45,9 @@ impl CellTail {
     }
 }
 
+/// One cell of the ring, decoded: the header, the origin, the place of the cell in its update and its data.
+///
+/// The reader makes cells from its own copy of the ring's memory. It is public for the tools and tests that feed captured cells to [`Lanes`](super::Lanes).
 pub struct Cell<'m, E: Assembled> {
     header: E::Header,
     tail: CellTail,
@@ -96,6 +103,11 @@ impl<E: Assembled> CellCopy<E> {
 }
 
 impl<'m, E: Assembled> Cell<'m, E> {
+    /// Decodes a cell from `bytes`, as a cell of the ring or a record of a capture holds them. The data borrows `bytes`.
+    ///
+    /// # Errors
+    ///
+    /// A read error when the bytes are cut short, when the index is not below the count, and when the data is longer than [`Publishable::CHUNK_CAPACITY`](super::Publishable::CHUNK_CAPACITY).
     pub fn decode(bytes: &'m [u8]) -> ReadResult<Self> {
         wincode::deserialize(bytes)
     }
@@ -161,26 +173,32 @@ impl<'m, E: Assembled> Cell<'m, E> {
         then(reader, header, tail, len)
     }
 
+    /// The header, as [`Assembled::unwire`] rebuilt it from the cell.
     pub fn header(&self) -> &E::Header {
         &self.header
     }
 
+    /// The origin of the update on its lane.
     pub fn origin(&self) -> Origin {
         self.tail.origin
     }
 
+    /// When the update was published, in nanoseconds of the monotonic clock, equal on every cell of one update.
     pub fn stamp(&self) -> u64 {
         self.tail.stamp
     }
 
+    /// The place of the cell in its update, from 0.
     pub fn index(&self) -> u32 {
         self.tail.index
     }
 
+    /// How many cells the update has.
     pub fn count(&self) -> u32 {
         self.tail.count
     }
 
+    /// The data this cell carries.
     pub fn data(&self) -> &'m [u8] {
         self.data
     }

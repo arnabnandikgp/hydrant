@@ -10,6 +10,10 @@ use {
     std::{mem::size_of, num::NonZeroUsize},
 };
 
+/// An event as the ring carries it: a header that every cell of an update repeats, and data cut over the cells.
+///
+/// Every [`Event`](crate::Event) is carried in a cell layout the crate provides. Implement this, with [`Assembled`], for an event with a cell layout of its own.
+///
 /// A reader attached to a stream whose schema differs from this type's is refused with `ConnectError::SchemaMismatch`.
 pub trait Publishable: CellEvent {
     /// Every cell of one update must yield an equal header, or the update tears.
@@ -23,14 +27,19 @@ pub trait Publishable: CellEvent {
     /// An update longer than this, rounded up to whole cells, is refused at publish, and a head claiming more cells than that tears.
     /// The journal enforces `LARGEST_UPDATES_RESIDENT` times it as its budget minimum only if `JournalConfig::largest_update` is set to it.
     const MAX_PAYLOAD: usize;
+    /// The size of one cell of the ring, in bytes.
     const CELL_SIZE: usize = size_of::<Self::QueueCell>();
+    /// The bytes of data one cell carries: the cell less the header's wire, the tail every cell has and the length of the data.
     const CHUNK_CAPACITY: usize = {
         let (SerializedSize::Static(fixed) | SerializedSize::Dynamic(fixed)) =
             <Self as SchemaDynamic>::SERIALIZED_SIZE;
         Self::CELL_SIZE - fixed - DATA_LENGTH_PREFIX_SIZE
     };
+    /// The most cells one update is cut into.
     const MAX_CHUNKS: u32 = Self::MAX_PAYLOAD.div_ceil(Self::CHUNK_CAPACITY) as u32;
+    /// The longest data an update is published with, in bytes: `MAX_PAYLOAD` rounded up to whole cells.
     const LARGEST_UPDATE: usize = Self::MAX_CHUNKS as usize * Self::CHUNK_CAPACITY;
+    /// The most cells sent as one batch, which is one update. Naming it for an event whose `MAX_PAYLOAD` is 0 does not compile.
     const MAX_PUBLISH_BATCH: NonZeroUsize = match NonZeroUsize::new(Self::MAX_CHUNKS as usize) {
         Some(batch) => batch,
         None => panic!("the largest update occupies at least one cell"),
@@ -42,13 +51,17 @@ pub trait Publishable: CellEvent {
     /// It is read from the header at publish and again from the one `unwire` rebuilds, so it must come out equal on both.
     fn position(header: &Self::Header) -> u64;
 
+    /// The cells an update of `len` bytes of data is cut into, at least one.
     fn chunks_for(len: usize) -> usize {
         len.div_ceil(Self::CHUNK_CAPACITY).max(1)
     }
 }
 
+/// What the ring's reader needs of an event to turn its cells into journal records.
+///
 /// `unwire` runs on every cell and `seal` on every complete update, inline in the reader's poll, so neither may block.
 pub trait Assembled: Publishable {
+    /// The metadata stored in the journal with each update.
     type Meta: Meta;
     /// The most bytes `seal` may put before the data with `put_prefix`; the stored payload is prefix, data and suffix, contiguous.
     /// A longer prefix panics, because the draft reserves exactly this much, so with the default of 0 `seal` writes none.
@@ -67,6 +80,7 @@ pub trait Assembled: Publishable {
     /// A true answer for unrelated updates delays `later` until `earlier` has been delivered or torn.
     fn precedes(earlier: &Self::Header, later: &Self::Header) -> bool;
 
+    /// The room drafted for an update of `data` bytes: the data and both bounds.
     fn room(data: usize) -> Room {
         Room {
             prefix: Self::PREFIX_BOUND,
