@@ -4,7 +4,7 @@ How to start, configure, stop and monitor the `solana-hydrant` daemon.
 
 ## Quick start
 
-Live ring (Linux). Start the publisher first. It creates the stream.
+Live ring (Linux). Start the publisher first. It creates the stream. Start a client once the daemon prints `listening on 127.0.0.1:10000`. The first `cargo run` of the daemon builds it again for some seconds, and a client started before that line is refused the connection.
 
 ```
 EV=/tmp/hydrant-events    # must not hold a stream yet
