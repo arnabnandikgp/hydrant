@@ -31,7 +31,7 @@ pub struct PumpStats {
     pub horizon: u64,
 }
 
-/// The counters of what a [`Shard`](crate::shard::Shard) served from one port, which the shard publishes at every poll. A port that is read directly leaves them at 0.
+/// The counters of what a shard (`hydrant::shard::Shard`) served from one port, which the shard publishes at every poll. A port that is read directly leaves them at 0.
 ///
 /// A later version may add a field: it is read by field and never built or matched in full outside this crate.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
