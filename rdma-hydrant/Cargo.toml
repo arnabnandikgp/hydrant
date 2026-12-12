@@ -7,6 +7,8 @@ license = "Apache-2.0"
 description = "Follow a hydrant journal on another machine through a ring the exporter fills with one-sided RDMA writes."
 repository = "https://github.com/loocapro/hydrant"
 readme = "README.md"
+keywords = ["rdma", "roce", "infiniband", "event-stream"]
+categories = ["network-programming", "os::linux-apis"]
 publish = false
 
 [dependencies]

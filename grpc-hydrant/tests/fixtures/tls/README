@@ -1,0 +1,9 @@
+Test material only. Never use these files outside the tests.
+
+ca.pem      self-signed authority "hydrant test CA"; its private key is not in the repository
+server.pem  certificate for localhost and 127.0.0.1, signed by that authority
+server.key  private key of server.pem, public by being here
+other.key   a private key that matches no certificate, for the test of a mismatched pair
+
+They are read only by the `fixtures` module of grpc-hydrant/src/tls.rs, which is compiled for tests
+and under the `fixtures` feature. Nothing the daemon serves trusts or loads them.

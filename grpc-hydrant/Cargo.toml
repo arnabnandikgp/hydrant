@@ -7,6 +7,8 @@ license = "Apache-2.0"
 description = "Protocol-independent gRPC serving machinery for hydrant daemons."
 repository = "https://github.com/loocapro/hydrant"
 readme = "README.md"
+keywords = ["grpc", "http2", "tls", "streaming"]
+categories = ["network-programming", "web-programming::http-server"]
 publish = false
 
 [dependencies]
@@ -26,6 +28,10 @@ tokio-stream = { version = "0.1", features = ["sync"] }
 tonic = { version = "0.14", default-features = false, features = ["codegen", "gzip", "transport", "zstd"] }
 tonic-prost = "0.14"
 zstd = "0.14"
+
+[features]
+# the test certificate under tests/fixtures/tls and a client that trusts it, for the tests of crates that serve through this one
+fixtures = []
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "test-util"] }

@@ -85,7 +85,8 @@ pub(crate) fn refuse(files: Option<&TlsConfig>) -> io::Result<()> {
     }
 }
 
-#[cfg(any(target_os = "linux", test))]
+/// The certificate and keys under `tests/fixtures/tls`, and a client that trusts their authority. They are public test material: the server key is in the repository, so nothing outside a test may trust the authority or serve the certificate.
+#[cfg(any(test, all(target_os = "linux", feature = "fixtures")))]
 pub mod fixtures {
     pub use super::crypto_info::Cipher;
     use {
