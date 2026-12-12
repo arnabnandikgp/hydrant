@@ -30,15 +30,19 @@ pub struct AccountMeta {
 impl AccountMeta {
     /// Builds the meta of an update from its header and the lengths in bytes of the prefix and suffix around its data.
     ///
-    /// Public only for the workspace's own use. Each length is stored in one byte, so it must be below 256: the daemon's encoders write at most 128 bytes each.
+    /// Public only for the workspace's own use.
+    ///
+    /// # Panics
+    ///
+    /// If either length is above 255: each is stored in one byte, and a length cut to fit would locate the data wrongly in every reader. The daemon's encoders write at most 128 bytes each.
     #[cfg(feature = "server")]
     pub fn from_header(header: &AccountHeader, (prefix_len, suffix_len): (usize, usize)) -> Self {
         Self {
             pubkey: header.pubkey,
             owner: header.owner,
             lamports: header.lamports,
-            prefix_len: prefix_len as u8,
-            suffix_len: suffix_len as u8,
+            prefix_len: u8::try_from(prefix_len).expect("a prefix of at most 255 bytes"),
+            suffix_len: u8::try_from(suffix_len).expect("a suffix of at most 255 bytes"),
             executable: u8::from(header.executable),
             signed: u8::from(header.txn_signature.is_some()),
         }
@@ -172,5 +176,31 @@ mod tests {
             assert_eq!(meta.data_range(short), None, "{short}");
         }
         assert_eq!(AccountMeta::framed_by(u8::MAX, u8::MAX).data_range(0), None);
+    }
+
+    #[cfg(feature = "server")]
+    mod from_header {
+        use {super::*, crate::tests::support};
+
+        const WIDEST: usize = u8::MAX as usize;
+
+        #[test]
+        fn the_longest_lengths_a_byte_holds_are_kept_whole() {
+            let meta = AccountMeta::from_header(&support::header(7, 1), (WIDEST, WIDEST));
+
+            assert_eq!((meta.prefix_len(), meta.suffix_len()), (WIDEST, WIDEST));
+        }
+
+        #[test]
+        #[should_panic(expected = "a prefix of at most 255 bytes")]
+        fn a_prefix_too_long_for_a_byte_is_refused_and_not_truncated() {
+            AccountMeta::from_header(&support::header(7, 1), (WIDEST + 1, 0));
+        }
+
+        #[test]
+        #[should_panic(expected = "a suffix of at most 255 bytes")]
+        fn a_suffix_too_long_for_a_byte_is_refused_and_not_truncated() {
+            AccountMeta::from_header(&support::header(7, 1), (0, WIDEST + 1));
+        }
     }
 }
