@@ -72,14 +72,16 @@ Build from the repository root (Rust 1.98.1 or later):
 cargo build --release -p solana-hydrant --bins --examples
 ```
 
-Serve the bundled capture and read it. This works on any platform:
+On Linux the `solana-rdma` example links `libibverbs.so.1` (package `libibverbs1` on Debian and Ubuntu). The daemon and the other examples do not need it.
+
+Serve the bundled capture and read it. This works on any platform. Start a client once the daemon prints `listening on 127.0.0.1:10000`. The first `cargo run` of the daemon builds it again for some seconds, and a client started before that line is refused the connection.
 
 ```
 cargo run --release -p solana-hydrant -- --capture solana-hydrant/tests/fixtures/capture-small.bin --pace max --wait-for 1
 cargo run --release -p solana-hydrant --example solana-grpc
 ```
 
-Serve live updates on Linux. `publish` stands in for a validator:
+Serve live updates on Linux. `publish` stands in for a validator. It creates the stream and refuses a directory that already holds one, so remove `/tmp/events` before publishing again:
 
 ```
 cargo run --release -p solana-hydrant --example publish -- /tmp/events
@@ -150,7 +152,7 @@ loop {
 With [`rdma-hydrant`](../rdma-hydrant), a program on another machine follows the same journal through a ring the exporter fills with RDMA writes. The reader differs from the same-machine one by its first line:
 
 ```rust
-let mut receiver = Receiver::over(Remote::connect("192.168.1.5:9100")?);
+let mut receiver = Receiver::over(Remote::connect("192.168.1.5:9300")?);
 ```
 
 [`examples/rdma.rs`](examples/rdma.rs) is the complete program: `export` runs next to the daemon and `receive` prints accounts on the other machine.

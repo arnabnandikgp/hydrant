@@ -65,7 +65,7 @@ After a SIGINT or SIGTERM:
 - A partly read update is finished first, since the publisher makes all cells of one update visible at once.
 - The reads stop after the stream's lane count times the cells of the largest update.
 - An update still incomplete then is dropped, and the next reader reports it as one `Torn` gap.
-- The process may keep serving its clients for 5 s after it closes the journal.
+- The process may keep serving its clients until 5 s after the signal.
 
 After a kill -9, updates read but not yet appended are lost.
 

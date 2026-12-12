@@ -84,7 +84,7 @@ Requests may be gzip or zstd. Responses follow the plugin's (tonic's) rule:
 
 - A non-OK status with a resume slot ends with `, resubscribe with from_slot <slot>` and has the trailer `x-hydrant-resume-slot: <slot>`. Resubscribing from it leaves no gap.
 - The resume slot is never one the server would refuse. If the last sent slot is below `first_available`, the status names `first_available`. The rest of the older slot is lost.
-- `<cause>` is the Rust `Debug` text of the cause and may change.
+- `<cause>` is the Rust `Debug` text of the cause, with a lost count named `accounts`, for example `Dropped { lane: 2, accounts: 3 }`. It may change.
 - A `Reconnected` gap starts a new generation. Its resume slot is one above the highest slot held before. New updates sit at or above it in replay order, whatever their own slot. Replays from below it get `OUT_OF_RANGE`. If the first update after the gap has a slot above the resume slot, replays from below that slot get `OUT_OF_RANGE` too. So a client that follows the resume slot misses nothing, even after a validator restart from an older snapshot.
 
 A client that keeps the connection open but stops reading gets no status:
@@ -133,8 +133,8 @@ To resume, keep the slot of the last processed update and call `subscribe()` wit
 - The first slot after the daemon attached is never replayable. The floor is the first record's slot plus one.
 - `from_slot` on an empty journal is refused. The plugin accepts it and goes live.
 - Filter names are alphabetical. The plugin's order is undefined (hash map).
-- A filter change during replay applies to the records the daemon received after the change. The records before it are replayed with the first filters, up to 64 filter sets a stream that is not being read, and the first `from_slot` applies to both. Of two requests read in one poll, only the later filters run, with the first `from_slot`. The plugin finishes the replay with the first filters.
-- No startup snapshot. `x-request-snapshot` is ignored. Startup stores, if the validator fork publishes them, arrive as ordinary updates.
+- A filter change during replay applies to the records the daemon received after the change. The records before it are replayed with the earlier filters, of which a stream that is not being read keeps at most 64 sets, and the first `from_slot` applies to both. Of two requests read in one poll, only the later filters run, with the first `from_slot`. The plugin finishes the replay with the first filters.
+- No startup snapshot. `x-request-snapshot` is ignored. The validator fork does not publish the accounts it restores from a snapshot: it creates the stream after the snapshot has loaded and ignores the restore notifications.
 - `created_at` and the other fields differ as listed in [Field differences](#field-differences).
 - Updates are ordered by publish stamp across ring lanes, with the exceptions under [Order of one account's writes](#order-of-one-accounts-writes).
 - `--max-filters` defaults to 128. The plugin's `accounts.max` defaults to unlimited.
