@@ -7,6 +7,8 @@ license = "Apache-2.0"
 description = "Protocol-independent gRPC serving machinery for hydrant daemons."
 repository = "https://github.com/loocapro/hydrant"
 readme = "README.md"
+keywords = ["grpc", "http2", "tls", "streaming"]
+categories = ["network-programming", "web-programming::http-server"]
 publish = false
 
 [dependencies]

@@ -2,6 +2,9 @@
 name = "hydrant-fuzz"
 version = "0.0.0"
 edition = "2024"
+license = "Apache-2.0"
+description = "Fuzz targets for hydrant, grpc-hydrant and solana-hydrant."
+repository = "https://github.com/loocapro/hydrant"
 publish = false
 
 [package.metadata]
@@ -28,6 +31,12 @@ default = ["server"]
 server = []
 
 [workspace]
+
+# the library includes the solana-hydrant sources, whose tests belong to that crate
+[lib]
+test = false
+doctest = false
+bench = false
 
 [patch.crates-io]
 agave-event-system = { git = "https://github.com/loocapro/agave-sdk", rev = "377d3ccf35cf58c04defae64e6bed711370d60f4" }
