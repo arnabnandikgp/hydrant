@@ -167,7 +167,7 @@ pub enum Copied {
 /// How a park ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Parked {
-    /// The head moved past the cursor, the journal closed, or the sleep ended early. Read again.
+    /// The park ended before its time was up: read again. It is a hint and no proof that a record was published. The head moved past the cursor or the journal closed, or the sleep ended for another reason: a signal interrupted it, the word it sleeps on had already changed when it went to sleep, or the kernel woke it without cause. The `next` that follows may be `Idle`.
     Woken,
     /// Nothing was published within the bounded time of one sleep.
     TimedOut,
@@ -416,6 +416,7 @@ impl<M: Plain, T: Transport> Follower<M, T> {
     /// Waits for the head to pass the cursor: it spins for 12 µs and then sleeps for a bounded time.
     ///
     /// It sleeps until the daemon publishes, so the next event arrives a wake-up later than for a caller that polls `next`.
+    /// `Woken` does not say that the daemon published: a sleep also ends early when it is interrupted, so the `next` after it may be `Idle`.
     /// `Gone` is returned only after the daemon exited, and a follower that never parks learns it from `next` at idle.
     pub fn park(&mut self) -> Parked {
         if self.gone {
