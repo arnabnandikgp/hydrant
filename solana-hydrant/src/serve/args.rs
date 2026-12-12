@@ -59,7 +59,7 @@ pub struct Args {
     /// pin the pump thread to a cpu
     #[arg(long, value_name = "cpu")]
     pin_pump: Option<usize>,
-    /// refuse requests naming these owners
+    /// refuse requests naming these owners, and with --events-dir drop their updates
     #[arg(long, value_name = "key,..", value_delimiter = ',')]
     reject_owners: Option<Vec<Pubkey>>,
     #[command(flatten)]
