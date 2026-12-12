@@ -55,6 +55,17 @@ fn an_idle_follower_spins_for_one_cycle_then_parks_once_on_the_head_word_it_saw(
 }
 
 #[test]
+fn a_sleep_that_ended_early_answers_woken_though_nothing_was_published() {
+    let rig = Rig::new();
+    let mut follower = rig.follower();
+    follower.transport.script_parks([Parked::Woken]);
+
+    assert_eq!(follower.park(), Parked::Woken);
+
+    assert!(matches!(follower.next(), Next::Idle));
+}
+
+#[test]
 fn a_closed_head_returns_woken_at_once() {
     let Opened {
         writer,

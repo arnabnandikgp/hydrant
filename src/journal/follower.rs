@@ -47,6 +47,7 @@ const LARGE_TAG: u32 = 1;
 const EVENT_TAG: u32 = 0;
 const GAP_TAG: u32 = 1;
 const LARGEST_RECORDED: u64 = u32::MAX as u64;
+const UNREADABLE: u64 = u64::MAX;
 
 const _: () = {
     assert!(offset_of!(Record<[u64; 10]>, payload) == PAYLOAD_TAG_AT);
@@ -159,6 +160,8 @@ pub enum Copied {
     /// The whole range was copied, and the payload was still kept after the copy: the bytes are the payload's.
     Whole,
     /// The payload was evicted before or during the copy, or the journal could not be read. What the destination holds is unspecified.
+    ///
+    /// The `next` that follows reports the loss: `Lapped` when the payload was evicted, `Gone` when the journal could not be read.
     Lapped,
     /// Nothing was copied: the range does not lie inside the payload of the event returned last, the destination has another length, or the vector could not grow.
     Refused,
@@ -167,7 +170,7 @@ pub enum Copied {
 /// How a park ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Parked {
-    /// The head moved past the cursor, the journal closed, or the sleep ended early. Read again.
+    /// The park ended before its time was up: read again. It is a hint and no proof that a record was published. The head moved past the cursor or the journal closed, or the sleep ended for another reason: a signal interrupted it, the word it sleeps on had already changed when it went to sleep, or the kernel woke it without cause. The `next` that follows may be `Idle`.
     Woken,
     /// Nothing was published within the bounded time of one sleep.
     TimedOut,
@@ -206,8 +209,8 @@ pub enum Next<'f, M> {
     Idle,
     /// The record to read was evicted. The follower goes on at the tail, the oldest record kept.
     Lapped {
-        /// The replay floor at that moment: the lowest position a replay is complete from, or 0 while the journal has set none.
-        resume: u64,
+        /// The replay floor at that moment, as `complete_from` gives it: the lowest position a replay is complete from, `None` while the journal has set none, and [`NO_COMPLETE_REPLAY`](crate::journal::NO_COMPLETE_REPLAY) when no replay is complete.
+        resume: Option<u64>,
     },
     /// Every record was read and the writer closed the journal.
     Ended(Ended),
@@ -345,7 +348,7 @@ impl<M: Plain, T: Transport> Follower<M, T> {
         match self.advance() {
             Advance::Record(place) => self.deliver(place),
             Advance::Idle => self.idle(),
-            Advance::Ended(ended) => Next::Ended(ended),
+            Advance::Ended(ended) => self.ended_unless_unreadable(ended),
             Advance::Lapped => self.lapped(),
             Advance::Failed => self.fail(),
         }
@@ -408,19 +411,34 @@ impl<M: Plain, T: Transport> Follower<M, T> {
 
     fn fetch(&mut self, held: &Held, at: u64, spare: &mut Spare<'_>) -> Copied {
         if self.transport.copy(at, spare).is_err() || !spare.is_full() {
-            self.gone = true;
-            return Copied::Lapped;
+            return self.unreadable();
         }
         atomic::fence(Acquire);
         match self.holds(held.slot, held.number) {
             true => Copied::Whole,
-            false => Copied::Lapped,
+            false => self.evicted(held),
         }
+    }
+
+    // the cursor goes back to the event, so the `next` that follows finds its segment evicted and answers `Lapped`: left one past the event, it stands in the segment after when the event was the last its own could hold, and that segment may still be kept
+    #[cold]
+    fn evicted(&mut self, held: &Held) -> Copied {
+        self.cursor = held.seq;
+        Copied::Lapped
+    }
+
+    // the cursor goes past any head, so the `next` that follows answers `Gone` and never the event after the one whose payload could not be read: `idle` answers it for a gone follower, and `ended_unless_unreadable` once the journal is closed
+    #[cold]
+    fn unreadable(&mut self) -> Copied {
+        self.gone = true;
+        self.cursor = UNREADABLE;
+        Copied::Lapped
     }
 
     /// Waits for the head to pass the cursor: it spins for 12 µs and then sleeps for a bounded time.
     ///
     /// It sleeps until the daemon publishes, so the next event arrives a wake-up later than for a caller that polls `next`.
+    /// `Woken` does not say that the daemon published: a sleep also ends early when it is interrupted, so the `next` after it may be `Idle`.
     /// `Gone` is returned only after the daemon exited, and a follower that never parks learns it from `next` at idle.
     pub fn park(&mut self) -> Parked {
         if self.gone {
@@ -598,7 +616,15 @@ impl<M: Plain, T: Transport> Follower<M, T> {
     fn lapped(&mut self) -> Next<'_, M> {
         self.cursor = self.word(TAIL_AT);
         Next::Lapped {
-            resume: self.word(COMPLETE_FROM_AT),
+            resume: self.complete_from(),
+        }
+    }
+
+    #[cold]
+    fn ended_unless_unreadable(&self, ended: Ended) -> Next<'_, M> {
+        match self.cursor {
+            UNREADABLE => Next::Gone,
+            _ => Next::Ended(ended),
         }
     }
 

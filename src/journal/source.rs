@@ -19,7 +19,7 @@ pub trait Source<M: Plain> {
         None
     }
 
-    /// It gives the core up until something may be ready, for a bounded time.
+    /// It gives the core up until something may be ready, for a bounded time. `Woken` means only that it is worth calling `next` again, which may still answer `Idle`.
     fn park(&mut self) -> Parked;
 
     /// Events below the slot may still follow; on `Incomplete` the source reads on without the replay.

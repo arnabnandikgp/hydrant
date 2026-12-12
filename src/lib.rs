@@ -13,7 +13,7 @@
 //!
 //! # Platforms
 //!
-//! The ring is the event system of `agave-event-system`, which exists on Linux only. Elsewhere the crate builds and publishing succeeds, but every publish is discarded and no reader ever finds a stream: a [`Receiver`] stays idle. Sharing a journal with other processes needs `memfd` and futexes, so off Linux [`Pumped::shared`] fails with `ConfigError::Share` and [`Subscriber::attach`] with `AttachError::Io`, both of kind `Unsupported`. A journal private to one process, its writer, ports and shards work on every Unix. The crate is built for 64-bit `x86_64` and `aarch64` and does not compile for another processor.
+//! The ring is the event system of `agave-event-system`, which exists on Linux only. Elsewhere the crate builds and publishing succeeds, but every publish is discarded and no reader ever finds a stream: a [`Receiver`] stays idle. [`ring::SUPPORTED`] is the constant that says which. Sharing a journal with other processes needs `memfd` and futexes, so off Linux [`Pumped::shared`] fails with `ConfigError::Share` and [`Subscriber::attach`] with `AttachError::Io`, both of kind `Unsupported`. A journal private to one process, its writer, ports and shards work on every Unix. The crate is built for 64-bit `x86_64` and `aarch64` and does not compile for another processor.
 //!
 //! # Example
 //!
@@ -53,7 +53,7 @@
 //!                 return Ok(());
 //!             }
 //!             Received::Gap { cause, resume } => eprintln!("missed {cause:?}, resume at {resume}"),
-//!             Received::Lapped { resume } => eprintln!("lapped, resume at {resume}"),
+//!             Received::Lapped { resume } => eprintln!("lapped, resume at {resume:?}"),
 //!             Received::Idle => receiver.park(),
 //!             Received::Ended => return Ok(()),
 //!         }

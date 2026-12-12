@@ -72,7 +72,7 @@ fn seek_lands_where_a_port_does_for_every_slot_of_a_capture_with_gaps_and_early_
     let mut port = rig.oracle_port();
 
     for position in 0..80 {
-        let expected = port.cursor_from(position).map(|cursor| cursor.position());
+        let expected = port.cursor_from(position).map(|cursor| cursor.seq());
         assert_eq!(cursor_of(&rig, position), expected, "position {position}");
     }
 }
@@ -112,7 +112,7 @@ fn seek_counts_only_the_sealed_records_of_a_segment_sealed_early_when_the_head_e
 
     assert_eq!(cursor_of(&rig, last), Ok(last));
     for position in 2..8 {
-        let expected = port.cursor_from(position).map(|cursor| cursor.position());
+        let expected = port.cursor_from(position).map(|cursor| cursor.seq());
         assert_eq!(cursor_of(&rig, position), expected, "position {position}");
         assert_eq!(cursor_of(&rig, position), Ok(slots), "position {position}");
     }

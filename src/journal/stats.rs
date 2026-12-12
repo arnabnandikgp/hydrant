@@ -37,8 +37,8 @@ pub struct PumpStats {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct PortStats {
-    /// Events the shard read from the port and routed.
-    pub delivered: u64,
+    /// Events the shard read from the port and handed to its router, whether or not a session matched.
+    pub routed: u64,
     /// Times the shard itself was lapped by the journal.
     pub overruns: u64,
     /// Gap records the shard read.
@@ -64,7 +64,7 @@ pub(in crate::journal) struct PumpCells {
 
 #[derive(Default)]
 pub(in crate::journal) struct PortCells {
-    delivered: AtomicU64,
+    routed: AtomicU64,
     overruns: AtomicU64,
     gaps: AtomicU64,
     lagged: AtomicU64,
@@ -104,7 +104,7 @@ impl PumpCells {
 impl PortCells {
     #[cfg(feature = "tokio")]
     pub(super) fn store(&self, stats: PortStats) {
-        self.delivered.store(stats.delivered, Relaxed);
+        self.routed.store(stats.routed, Relaxed);
         self.overruns.store(stats.overruns, Relaxed);
         self.gaps.store(stats.gaps, Relaxed);
         self.lagged.store(stats.lagged, Relaxed);
@@ -113,7 +113,7 @@ impl PortCells {
 
     pub(super) fn load(&self) -> PortStats {
         PortStats {
-            delivered: self.delivered.load(Relaxed),
+            routed: self.routed.load(Relaxed),
             overruns: self.overruns.load(Relaxed),
             gaps: self.gaps.load(Relaxed),
             lagged: self.lagged.load(Relaxed),

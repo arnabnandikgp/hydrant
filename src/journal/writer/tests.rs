@@ -1266,14 +1266,14 @@ fn a_head_stored_for_an_eviction_covers_every_record_of_the_segments_that_stay()
 
     assert_eq!(observer.tail(), slots, "the first segment was evicted");
     assert_eq!(observer.head(), slots + 1);
-    let mut cursor = ports[0].cursor_from(0).map(|cursor| cursor.position());
+    let mut cursor = ports[0].cursor_from(0).map(|cursor| cursor.seq());
     assert_eq!(
         cursor,
         Err(Incomplete {
             complete_from: Some(2)
         })
     );
-    cursor = ports[0].cursor_from(2).map(|cursor| cursor.position());
+    cursor = ports[0].cursor_from(2).map(|cursor| cursor.seq());
     assert_eq!(cursor, Ok(slots));
     writer.end_sweep(SweepStats::default());
     assert_eq!(observer.head(), 2 * slots + 1);

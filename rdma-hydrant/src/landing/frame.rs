@@ -26,6 +26,8 @@ pub(super) const CAUSE_AT: usize = RESUME_AT + WORD;
 pub(super) const LANE_AT: usize = CAUSE_AT + HALF;
 pub(super) const EVENTS_AT: usize = LANE_AT + HALF;
 pub(super) const FINISH_AT: usize = BODY_AT;
+/// The resume word of a lapped frame whose journal named no replay floor, as the journal's own word says it.
+pub(super) const NO_FLOOR: u64 = 0;
 const _: () = assert!(LAPPED_BODY == JUMP_BODY && frame_bytes(JUMP_BODY) == LINE);
 const _: () = assert!(TRAILER == LINE - SUM_WORD * WORD && frame_bytes(GAP_BODY) == LINE);
 pub(super) const LAPPED_BODY: usize = 2 * WORD;

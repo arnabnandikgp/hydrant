@@ -82,7 +82,7 @@ fn a_slow_cursor_is_evicted_and_told_where_to_resume_while_a_fast_one_sees_every
     let Read::Lapped { resume } = slow.read(&mut slow_cursor) else {
         panic!("a cursor that never read must be evicted");
     };
-    assert_eq!(Some(resume), observer.complete_from());
+    assert_eq!(resume, observer.complete_from());
     let rest = drain_ids(&mut slow, &mut slow_cursor);
     assert!(rest.len() < 10);
     assert_eq!(rest, ((10 - rest.len() as u64)..10).collect::<Vec<_>>());
@@ -171,7 +171,7 @@ fn an_empty_journal_refuses_every_slot_because_it_has_no_complete_history() {
             }
         );
     }
-    assert_eq!(port.start().position(), 0);
+    assert_eq!(port.start().seq(), 0);
 }
 
 #[test]
@@ -345,7 +345,7 @@ fn a_gap_makes_its_own_slot_and_the_slot_of_the_next_record_incomplete() {
     );
     let mut cursor = port.cursor_from(13).unwrap();
     assert!(drain_ids(port, &mut cursor).is_empty());
-    assert_eq!(cursor.position(), observer.head());
+    assert_eq!(cursor.seq(), observer.head());
 }
 
 #[test]
@@ -419,7 +419,7 @@ fn a_request_ahead_of_the_newest_record_starts_at_the_head() {
         put(&mut writer, position, position, 8);
     }
     sweep(&mut writer);
-    assert_eq!(port.cursor_from(99).unwrap().position(), observer.head());
+    assert_eq!(port.cursor_from(99).unwrap().seq(), observer.head());
 }
 
 #[test]
@@ -904,7 +904,7 @@ fn lookup_finds_a_committed_seq_and_reports_an_evicted_one() {
     let port = &mut ports[0];
     let mut cursor = port.start();
     assert!(matches!(port.read(&mut cursor), Read::Lapped { .. }));
-    let first = cursor.position();
+    let first = cursor.seq();
     assert!(matches!(port.lookup(first), Lookup::Found(record) if record.seq() == first));
     assert!(matches!(port.lookup(0), Lookup::Lapped { .. }));
 }
