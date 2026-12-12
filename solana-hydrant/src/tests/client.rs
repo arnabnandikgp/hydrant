@@ -19,7 +19,12 @@ fn data() -> Vec<u8> {
 }
 
 fn stored_of(meta: AccountMeta, len: usize) -> Stored {
-    Stored { slot: 7, meta, len }
+    Stored {
+        slot: 7,
+        horizon: 7,
+        meta,
+        len,
+    }
 }
 
 #[test]

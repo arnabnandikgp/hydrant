@@ -45,7 +45,7 @@ pub struct Account<'r> {
 pub enum Received<'r> {
     /// The next account update.
     Account(Account<'r>),
-    /// Updates were lost before the daemon could journal them. The receiver reads on after the gap.
+    /// Updates were lost before the daemon could journal them, or one is in the journal and this receiver cannot read it, which is of cause [`Cause::Abandoned`]. The receiver reads on after the gap.
     Gap {
         /// Why they were lost.
         cause: Cause,
@@ -112,7 +112,10 @@ impl<S: Source<AccountMeta>> Receiver<S> {
 
     /// The next update, or why there is none. It never blocks.
     ///
-    /// The account borrows the receiver until the next call. An update whose data cannot be read whole is skipped: its framing does not fit its payload, or the journal evicted it during the copy.
+    /// The account borrows the receiver until the next call. No update at or above the floor of a [`seek`](Self::seek) is passed over in silence:
+    ///
+    /// - An update the journal evicted during the copy is not returned: the call goes on to what follows, which is the `Lapped` that reports it, or `Ended` when the journal could not be read.
+    /// - An update whose framing does not fit its payload, or whose copy the source refuses, is returned as a `Gap` of cause [`Cause::Abandoned`] that resumes one past the highest slot journaled up to it, and like any gap it ends the floor.
     #[expect(clippy::should_implement_trait, reason = "next borrows the receiver")]
     pub fn next(&mut self) -> Received<'_> {
         loop {
@@ -126,10 +129,13 @@ impl<S: Source<AccountMeta>> Receiver<S> {
                 Next::Idle => return Received::Idle,
                 Next::Ended(_) | Next::Gone => return Received::Ended,
             };
-            if stored.slot >= self.floor
-                && let Some(data) = self.fetch(&stored)
-            {
-                return self.account(&stored, data);
+            if stored.slot < self.floor {
+                continue;
+            }
+            match self.fetch(&stored) {
+                Ok(data) => return self.account(&stored, data),
+                Err(Copied::Refused) => return self.unreadable(&stored),
+                Err(_) => {}
             }
         }
     }
@@ -139,14 +145,28 @@ impl<S: Source<AccountMeta>> Receiver<S> {
         self.source.park();
     }
 
-    fn fetch(&mut self, stored: &Stored) -> Option<Range<usize>> {
-        let data = stored.data_range()?;
-        let fetched = self.source.lend(data.start..stored.len).is_some()
-            || self
-                .source
-                .copy_into(data.start..stored.len, &mut self.buffer)
-                == Copied::Whole;
-        fetched.then_some(data)
+    fn fetch(&mut self, stored: &Stored) -> Result<Range<usize>, Copied> {
+        let data = stored.data_range().ok_or(Copied::Refused)?;
+        if self.source.lend(data.start..stored.len).is_some() {
+            return Ok(data);
+        }
+        match self
+            .source
+            .copy_into(data.start..stored.len, &mut self.buffer)
+        {
+            Copied::Whole => Ok(data),
+            failed => Err(failed),
+        }
+    }
+
+    // the update is in the journal and this receiver cannot have it: the loss is reported as the gap the journal itself writes for an update it lost
+    #[cold]
+    fn unreadable(&mut self, stored: &Stored) -> Received<'_> {
+        self.floor = 0;
+        Received::Gap {
+            cause: Cause::Abandoned,
+            resume: stored.horizon.saturating_add(1),
+        }
     }
 
     fn account(&self, stored: &Stored, data: Range<usize>) -> Received<'_> {
@@ -175,6 +195,7 @@ impl<S: Source<AccountMeta>> Receiver<S> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Stored {
     pub(crate) slot: u64,
+    pub(crate) horizon: u64,
     pub(crate) meta: AccountMeta,
     pub(crate) len: usize,
 }
@@ -183,6 +204,7 @@ impl From<&Followed<'_, AccountMeta>> for Stored {
     fn from(event: &Followed<'_, AccountMeta>) -> Self {
         Self {
             slot: event.position,
+            horizon: event.horizon,
             meta: *event.meta,
             len: event.len,
         }
@@ -206,6 +228,7 @@ mod tests {
     fn stored_of(len: usize) -> Stored {
         Stored {
             slot: 7,
+            horizon: 7,
             meta: AccountMeta::framed_by(PREFIX, SUFFIX),
             len,
         }
@@ -232,23 +255,48 @@ mod tests {
         held: Option<(u64, Vec<u8>)>,
         meta: AccountMeta,
         hands: Hands,
+        refused: Option<u64>,
+    }
+
+    fn wire(data: &[u8]) -> Vec<u8> {
+        [&[0; PREFIX as usize], data, &captured::full()].concat()
     }
 
     impl Handing {
         fn of(hands: Hands) -> Self {
-            let suffix = captured::full();
-            let wire = |data: &[u8]| [&[0; PREFIX as usize], data, &suffix].concat();
-            Self {
-                updates: vec![(SECOND_SLOT, wire(&DATA[..2])), (FIRST_SLOT, wire(&DATA))],
-                held: None,
-                meta: AccountMeta::framed_by(PREFIX, suffix.len() as u8),
+            Self::in_order(
                 hands,
+                [(FIRST_SLOT, wire(&DATA)), (SECOND_SLOT, wire(&DATA[..2]))],
+            )
+        }
+
+        /// A source that hands the updates in order.
+        fn in_order(hands: Hands, updates: impl IntoIterator<Item = (u64, Vec<u8>)>) -> Self {
+            let mut updates: Vec<_> = updates.into_iter().collect();
+            updates.reverse();
+            Self {
+                updates,
+                held: None,
+                meta: AccountMeta::framed_by(PREFIX, captured::full().len() as u8),
+                hands,
+                refused: None,
+            }
+        }
+
+        /// As it is, refusing to lend or copy the payload of the update of `slot`.
+        fn refusing(self, slot: u64) -> Self {
+            Self {
+                refused: Some(slot),
+                ..self
             }
         }
 
         fn held(&self, range: Range<usize>, wanted: Hands) -> Option<&[u8]> {
-            let (_, wire) = self.held.as_ref().filter(|_| self.hands == wanted)?;
-            wire.get(range)
+            let (slot, wire) = self.held.as_ref().filter(|_| self.hands == wanted)?;
+            match self.refused == Some(*slot) {
+                true => None,
+                false => wire.get(range),
+            }
         }
     }
 
@@ -318,6 +366,50 @@ mod tests {
                 panic!("a second account");
             };
             assert_eq!((account.slot, account.data), (SECOND_SLOT, &DATA[..2]));
+            assert_eq!(receiver.next(), Received::Idle);
+        }
+    }
+
+    const ABANDONED_FIRST: Received<'static> = Received::Gap {
+        cause: Cause::Abandoned,
+        resume: FIRST_SLOT + 1,
+    };
+
+    fn data_of(received: Received<'_>) -> Option<(u64, Vec<u8>)> {
+        match received {
+            Received::Account(account) => Some((account.slot, account.data.to_vec())),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn a_receiver_reports_an_update_whose_framing_does_not_fit_its_payload_as_a_gap_and_reads_on() {
+        for hands in [Hands::Lent, Hands::Copied] {
+            let shorter_than_its_framing = vec![0; PREFIX as usize];
+            let mut receiver = Receiver::over(Handing::in_order(
+                hands,
+                [
+                    (FIRST_SLOT, shorter_than_its_framing),
+                    (SECOND_SLOT, wire(&DATA)),
+                ],
+            ));
+
+            assert_eq!(receiver.next(), ABANDONED_FIRST);
+            assert_eq!(data_of(receiver.next()), Some((SECOND_SLOT, DATA.to_vec())));
+            assert_eq!(receiver.next(), Received::Idle);
+        }
+    }
+
+    #[test]
+    fn a_receiver_reports_an_update_whose_copy_its_source_refuses_as_a_gap_and_reads_on() {
+        for hands in [Hands::Lent, Hands::Copied] {
+            let mut receiver = Receiver::over(Handing::of(hands).refusing(FIRST_SLOT));
+
+            assert_eq!(receiver.next(), ABANDONED_FIRST);
+            assert_eq!(
+                data_of(receiver.next()),
+                Some((SECOND_SLOT, DATA[..2].to_vec()))
+            );
             assert_eq!(receiver.next(), Received::Idle);
         }
     }
@@ -393,6 +485,13 @@ mod tests {
                 self.writer().end_sweep(SweepStats::default());
             }
 
+            /// Journals an update whose payload is shorter than the suffix its meta names.
+            fn put_unframed(&mut self, slot: u64) {
+                let meta = AccountMeta::framed_by(0, captured::full().len() as u8);
+                self.writer().put(&[0; 3], meta, slot);
+                self.writer().end_sweep(SweepStats::default());
+            }
+
             fn restart(&mut self) {
                 self.writer().gap(Cause::Reconnected, Lost::Unknown);
                 self.writer().end_sweep(SweepStats::default());
@@ -465,6 +564,29 @@ mod tests {
             assert_eq!(slot_of(receiver.next()), Some(7));
             assert!(matches!(receiver.next(), Received::Gap { .. }));
             assert_eq!(slot_of(receiver.next()), Some(2));
+        }
+
+        #[test]
+        fn a_receiver_reports_a_journaled_update_it_cannot_frame_as_a_gap_that_ends_the_floor() {
+            let mut served = Served::start();
+            served.restart();
+            served.put(&DATA, 5);
+            served.put(&DATA, 7);
+            let mut receiver = Receiver::attach(&served.dir).unwrap();
+            receiver.seek(7).unwrap();
+            served.put_unframed(9);
+            served.put(&DATA, 2);
+
+            assert_eq!(slot_of(receiver.next()), Some(7));
+            assert_eq!(
+                receiver.next(),
+                Received::Gap {
+                    cause: Cause::Abandoned,
+                    resume: 10
+                }
+            );
+            assert_eq!(slot_of(receiver.next()), Some(2));
+            assert_eq!(receiver.next(), Received::Idle);
         }
     }
 }
