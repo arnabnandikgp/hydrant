@@ -136,6 +136,11 @@ impl<P> Cursor<P> {
         now.saturating_duration_since(since) >= wire.grace(&self.peer)
     }
 
+    /// True while the wire owes this reader a completion: a write still in flight, or the read of how much it consumed.
+    pub(super) fn owed(&self) -> bool {
+        !self.in_flight.is_empty() || self.asked == Asked::Pending
+    }
+
     pub(super) fn writing_below(&self, floor: u64) -> bool {
         self.in_flight.oldest().is_some_and(|oldest| oldest < floor)
     }

@@ -58,6 +58,9 @@ const ACCOUNT_RING: u64 = 64 << 20;
 const ACCOUNT_BYTE: u8 = 0xc3;
 const BURST: u64 = 160;
 const BEFORE_THE_END: Duration = Duration::from_millis(50);
+const FILLING_UPDATE: usize = 4 << 10;
+const OVERFILL: u64 = 300;
+const FILL_ROUNDS: u32 = 100;
 
 #[derive(Clone, Copy)]
 #[repr(C)]
@@ -238,6 +241,26 @@ fn spins_to(remote: &mut Remote<Id>, last: u64, began: Instant) -> Option<Durati
     while began.elapsed() < PATIENCE {
         match remote.next() {
             Next::Event(event) if event.meta.0 == last => return Some(began.elapsed()),
+            Next::Gone | Next::Ended(_) => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Reads without parking until the event at `last`, and returns the longest it waited for an event meanwhile, when the event came.
+fn longest_wait_to(remote: &mut Remote<Id>, last: u64) -> Option<Duration> {
+    let began = Instant::now();
+    let (mut since, mut longest) = (began, Duration::ZERO);
+    while began.elapsed() < PATIENCE {
+        match remote.next() {
+            Next::Event(event) => {
+                longest = longest.max(since.elapsed());
+                since = Instant::now();
+                if event.meta.0 == last {
+                    return Some(longest);
+                }
+            }
             Next::Gone | Next::Ended(_) => return None,
             _ => {}
         }
@@ -679,6 +702,29 @@ fn a_reader_at_the_head_takes_every_event_of_a_closed_journal_before_its_end_whe
 
     assert_eq!(read, Some((first..=last).collect()));
     assert!(matches!(returned, Some(Ok(Ok(())))));
+}
+
+/// A reader's ring holds 1 MiB, which 300 updates of 4 KiB overfill: the exporter waits for the reader to consume, asking the device how much it did, and has to hear the answer though the journal is still. The reader reads the whole ring before the exporter can send the rest, and so waits on it once in each round.
+#[test]
+#[ignore = "needs an RDMA device"]
+fn a_parked_exporter_sends_the_rest_at_once_when_a_reader_consumes_the_ring_it_filled() {
+    let mut served = Served::on_one_seat("full-ring", None, NEVER_CUT);
+    let mut reader = served.follow().unwrap();
+    let payload = [SECRET_BYTE; FILLING_UPDATE];
+
+    let mut waits = Vec::new();
+    for round in 0..FILL_ROUNDS {
+        for _ in 0..OVERFILL {
+            served.write_one(&payload);
+        }
+        thread::sleep(PARKED_AFTER + Duration::from_millis(u64::from(round % REST)));
+        waits.extend(longest_wait_to(&mut reader, served.written));
+    }
+    waits.sort();
+
+    assert_eq!(waits.len(), FILL_ROUNDS as usize);
+    let nine_in_ten = waits[waits.len() * 9 / 10];
+    assert!(nine_in_ten < PROMPT, "{nine_in_ten:?}");
 }
 
 /// Stops an exporter while events of `payload` are written without a pause, and says how many events it had counted by then and how long it took to return.

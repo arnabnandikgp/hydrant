@@ -77,6 +77,7 @@ const FILLING: u64 = 5;
 const LAPPING: u64 = 8;
 const SLOW_LINES: usize = 1024;
 const A_MOMENT: Duration = Duration::from_nanos(1);
+const SETTLED_TURNS: usize = 8;
 
 fn small() -> Shape {
     let largest_frame = frame_bytes(event_body::<u64>(SMALL_PAYLOAD));
@@ -523,6 +524,32 @@ fn readers_that_stop_acknowledging_at_different_points_are_cut_on_one_clock() {
     assert_eq!(rig.tally().dropped, DIES_AT.len() as u64);
     // Under Miri the settling alone runs longer than a grace, so its clock says nothing about how many graces were waited.
     assert!(cfg!(miri) || cut_within < SHORT_GRACE, "{cut_within:?}");
+}
+
+#[test]
+fn a_fan_out_is_in_flight_while_the_wire_owes_a_reader_a_write_or_the_read_of_what_it_consumed() {
+    let mut rig = Rig::new(small(), Landing::Whole, 1);
+    rig.hold_completions();
+    rig.push(Item::event(0, TINY));
+    rig.turn();
+    let writing = rig.in_flight();
+    rig.release_completions();
+    let mut got = rig.settle(&[0]).remove(0);
+    let heard = rig.in_flight();
+    let overfill = (SMALL_RING / tiny_frame()) as u64 + 2;
+    for meta in 1..=overfill {
+        rig.push(Item::event(meta, TINY));
+    }
+    for _ in 0..SETTLED_TURNS {
+        rig.turn();
+    }
+    let asking = rig.in_flight();
+    got.extend(rig.settle(&[0]).remove(0));
+    let consumed = rig.in_flight();
+
+    assert!(writing && !heard, "{writing} {heard}");
+    assert!(asking && !consumed, "{asking} {consumed}");
+    assert_eq!(got, events(0..=overfill, |_| TINY));
 }
 
 #[test]

@@ -220,6 +220,11 @@ impl<M: Plain, S: Source<M>, W: Wire> Fanout<M, S, W> {
         })
     }
 
+    /// True while a turn may move though the source does not: an event is still being copied, or the wire owes a reader a write or the read of how much it consumed. A caller that parks meanwhile hears none of it until the park ends.
+    pub fn in_flight(&self) -> bool {
+        self.copying.is_some() || self.cursors().any(Cursor::owed)
+    }
+
     /// Parks the source: gives the core up until the source may have more, for a bounded time. It does not hear the wire meanwhile.
     pub fn park(&mut self) -> Parked {
         self.source.park()

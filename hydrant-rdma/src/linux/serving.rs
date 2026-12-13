@@ -330,12 +330,22 @@ impl<M: Plain> Serving<M> {
         if !self.waiting.is_empty() {
             return thread::sleep(PARTING_NAP);
         }
+        if self.in_flight() {
+            return;
+        }
         match self.following() {
             Some(fanout) => {
                 fanout.park();
             }
             None => self.wait_for_arrival(),
         }
+    }
+
+    /// True while a fan-out waits on the wire or on its own copy, which a park would not hear for up to 20 ms: the serving thread spins on instead.
+    fn in_flight(&self) -> bool {
+        let shared = self.shared.iter().map(|shared| &shared.fanout);
+        let mut fanouts = shared.chain(self.own.iter().map(|own| &own.fanout));
+        fanouts.any(Fanout::in_flight)
     }
 
     /// A fan-out that still forwards its journal to a reader, to park on: the one the readers at the head share, else one of a reader that started from a slot.

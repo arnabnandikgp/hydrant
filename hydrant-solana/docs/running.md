@@ -56,7 +56,7 @@ The two bench programs run in `hydrant-solana/`, so a relative capture path star
 | `--pin-pump <cpu>`, `--pin-shards <cpu,...>` | none | CPU affinity on Linux, one CPU per shard in order. A warning elsewhere. |
 | `--share-dir DIR` | off | Share the journal locally. See [Sharing the journal](#sharing-the-journal). |
 | `--rdma-listen <addr>` | off | Export the shared journal over RDMA. Needs `--share-dir`, Linux and a build with `--features rdma`. See [Exporting over RDMA](#exporting-over-rdma). |
-| `--rdma-pace spin\|park` | `park` | `spin` keeps the exporter's core busy for the lowest latency. `park` spins 12 µs after the last update, then sleeps until the journal moves. |
+| `--rdma-pace spin\|park` | `park` | `spin` keeps the exporter's core busy for the lowest latency. `park` spins 12 µs after the last update, then sleeps until the journal moves. It spins on while a reader's ring is full, until the reader makes room. |
 | `--rdma-secret-file <file>` | none | Admit only RDMA readers that prove this secret: 64 hex characters or 32 raw bytes. |
 | `--journal-bytes N` | 10737418240 (10 GiB) | Journal budget. Sets the replay depth. See [Sizing the journal](#sizing-the-journal). |
 | `--max-filters N` | 128 | Account filters per request (plugin: `accounts.max`, unlimited there). |
