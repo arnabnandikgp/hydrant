@@ -48,14 +48,15 @@ Publishing costs the validator 326 ns per update with one gRPC client and 312 ns
 
 ### How it was measured
 
-- One machine, an AMD Ryzen 9 9950X (16 cores, 32 threads), Linux 6.8.0-147-generic, hydrant at commit 696359f, 2026-12-12. Every process of a cell is pinned to one half of the machine, cores 0 to 7 and their siblings, and a run that saw other load there was run again. The 2-client cells, measured again at the later commits a5850cc and 42a0f27, agree at p50 within 0.9 µs, and their tails differ about as much as two runs of one commit.
-- A run lasts 100 s on the mainnet-sized load and 60 s on the light load, and starts with an empty journal.
-- RDMA ran through one NIC's loopback, so every reader's bytes cross that NIC. gRPC on the same machine never touches a NIC.
-- The mainnet-sized load stops at 16 clients. At 256 it is 16 GB/s of deliveries.
-- The shared ring column is a spinning reader, which holds a core. A sleeping reader holds none and reads 3.3 µs / 178 µs at 2 clients on the mainnet-sized load, and 5.0 µs / 418 µs among 1,000 on the light load.
-- The daemon starts each update one gRPC client later than the last, so the first client to connect is not favoured: among 1,000 clients the clients' own medians run from 5.7 to 6.2 ms, and the plugin's from 6.5 to 8.7 ms.
-- Where runs differ, the tables give the median. The light load's p99 at 2 clients ranged from 79 to 186 µs for gRPC, 13 to 37 µs for the shared ring and 62 to 110 µs for RDMA between runs. Its p99.9, the 49th slowest of 48,561 updates, ranged from 0.7 to 3.0 ms for gRPC and from 98 µs to 3.6 ms for a sleeping shared-ring reader.
-- Every figure: [measurements](solana-hydrant/docs/benchmarks.md).
+- One machine: AMD Ryzen 9 9950X (16 cores), Linux 6.8, hydrant 696359f, 2026-12-12. Every process runs on cores 0 to 7 and their siblings. Runs disturbed by other load were redone.
+- Each run lasts 100 s (mainnet-sized) or 60 s (light) and starts from an empty journal. The tables show the median run.
+- RDMA goes through one NIC in loopback. gRPC never touches a NIC.
+- The mainnet-sized load stops at 16 clients: 256 would be 16 GB/s.
+- The shared ring column is a spinning reader, which uses a whole core. A sleeping reader uses none and reads 3.3 µs / 178 µs (mainnet-sized, 2 clients) and 5.0 µs / 418 µs (light, 1,000 clients).
+- gRPC rotates which client gets each update first, so no client is favoured. At 1,000 clients each client's median is 5.7 to 6.2 ms, against 6.5 to 8.7 ms with the plugin.
+- Tails vary between runs. Light load, 2 clients, p99: gRPC 79 to 186 µs, shared ring 13 to 37 µs, RDMA 62 to 110 µs.
+- Checked again at a5850cc and 42a0f27: p50 within 0.9 µs.
+- All figures: [measurements](solana-hydrant/docs/benchmarks.md).
 
 ## Features
 
