@@ -2,11 +2,9 @@
 
 ![hydrant-solana: the validator publishes account updates into a shaq ring; the daemon reassembles them, appends each once to a journal, and serves gRPC, the share dir and RDMA](docs/overview.svg)
 
-The validator publishes each account update into a shared-memory ring; a large account spans several cells. The daemon reassembles each update and appends it once to a journal, which serves gRPC clients (`--listen`), programs on the same machine through the share dir (`--share-dir`), and readers on other machines through its RDMA exporter (`--rdma-listen`).
-
 A daemon built on [hydrant](../README.md) that serves a Solana validator's account updates from outside the validator, in place of the Yellowstone geyser plugin.
 
-The validator writes each update once into a shared-memory ring. The daemon reads the ring and serves the updates over gRPC to clients anywhere and through a shared ring to programs on the validator's machine. An [`hydrant-rdma`](../hydrant-rdma) exporter next to the daemon serves readers on other machines.
+The validator publishes each account update once into a shared-memory ring; a large account spans several cells. The daemon reassembles each update and appends it once to a journal, which serves gRPC clients anywhere (`--listen`), programs on the same machine through the share dir (`--share-dir`), and readers on other machines through its [`hydrant-rdma`](../hydrant-rdma) exporter (`--rdma-listen`).
 
 ## Against the geyser plugin
 

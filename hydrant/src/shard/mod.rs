@@ -456,7 +456,7 @@ impl<R: Router> Opener<R> {
     ///
     /// # Errors
     ///
-    /// A [`Close`] with [`Reason::Shutdown`] when the journal has ended by a shutdown, and with [`Reason::Incomplete`] when the journal cannot replay from `from` without missing events. Its `resume` is the lowest position it can replay from, if any.
+    /// A [`Close`] with [`Reason::Shutdown`] when the journal has ended by a shutdown, and with [`Reason::Incomplete`] when the journal cannot replay from `from` without missing events. Its `resume` is the lowest position it can replay from, if any, and [`NO_COMPLETE_REPLAY`](crate::journal::NO_COMPLETE_REPLAY) when no replay is complete.
     pub fn open(
         &self,
         subscription: R::Subscription,
@@ -500,7 +500,7 @@ impl<R: Router> Opener<R> {
         self.core.0.borrow().routing.report
     }
 
-    /// The replay floor of the journal: the lowest position a session can be opened from, or `None` until the journal has set one.
+    /// The replay floor of the journal: the lowest position a session can be opened from, `None` until the journal has set one, and [`NO_COMPLETE_REPLAY`](crate::journal::NO_COMPLETE_REPLAY) when no replay is complete.
     pub fn complete_from(&self) -> Option<u64> {
         self.core.0.borrow().port.complete_from()
     }

@@ -9,6 +9,8 @@ pub struct Close {
     /// Why the session ended.
     pub reason: Reason,
     /// The position to resume from, when one is known. It is never below the journal's replay floor of the moment the close was made, so a session opened from it then is complete.
+    ///
+    /// It is [`NO_COMPLETE_REPLAY`](crate::journal::NO_COMPLETE_REPLAY) when the floor was, so no replay is complete: a client then opens live, from no position.
     pub resume: Option<u64>,
 }
 

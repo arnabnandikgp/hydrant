@@ -52,10 +52,13 @@ pub enum Received<'r> {
         /// The slot to replay from to miss nothing that follows the gap.
         resume: u64,
     },
-    /// The journal evicted updates this receiver had not read yet. It reads on from the oldest update the journal still holds.
+    /// The journal evicted updates this receiver had not read yet, or, over RDMA, the receiver's own landing ring was overrun. It reads on from the oldest update still held.
     Lapped {
-        /// The lowest slot from which the journal still holds every update, the slot [`Receiver::seek`] can replay from, or `None` when the journal names none.
-        /// It is the `complete_from` of an [`Incomplete`], read at the lap: at [`NO_COMPLETE_REPLAY`] no replay is complete.
+        /// Where the source resumes, or `None` when it names nothing.
+        ///
+        /// - From a journal on this machine: the lowest position from which the journal still holds every update, the one [`Receiver::seek`] can replay from. It is the `complete_from` of an [`Incomplete`], read at the lap: at [`NO_COMPLETE_REPLAY`] no replay is complete.
+        /// - Over RDMA, when the exporter lapped the journal: the same floor as the exporter read it.
+        /// - Over RDMA, when the reader's own landing ring was overrun: the position of the next update it receives, not a replay floor; an update at position 0 reads as `None`.
         resume: Option<u64>,
     },
     /// Nothing new yet. Call [`Receiver::next`] again to spin, or [`Receiver::park`] to sleep until there may be.
