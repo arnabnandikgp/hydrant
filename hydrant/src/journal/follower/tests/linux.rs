@@ -5,17 +5,22 @@ use {
             Share, SweepStats, Why, Writer,
             bell::tag,
             follower::{
+                Spare, Transport, Width,
                 geometry::{LARGE_AT_AT, SEGMENT_BYTES_AT},
                 same_box::SameBox,
             },
             open,
         },
-        ring::toy::{Spawned, TempPath, spawn},
+        ring::{
+            reader::PARK,
+            toy::{Spawned, TempPath, spawn},
+        },
     },
     std::{
+        cell::RefCell,
         env, fs,
         fs::{File, OpenOptions},
-        io::{BufRead, BufReader, Write},
+        io::{self, BufRead, BufReader, Write},
         os::{
             fd::{AsRawFd, FromRawFd, OwnedFd},
             unix::fs::{FileExt, MetadataExt, symlink},
@@ -149,6 +154,7 @@ fn spawn_child(role: &str, dir: &Path) -> Spawned {
             .args(["--exact", CHILD_TEST, "--nocapture", "--test-threads=1"])
             .env(ROLE, role)
             .env(DIR, dir)
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped()),
     );
     let lines = child_lines(child.stdout.take().unwrap());
@@ -177,6 +183,7 @@ fn child_main() {
     match role.as_str() {
         "parker" => parker(&dir),
         "daemon" => daemon(&dir),
+        "closer" => closer(&dir),
         other => panic!("no role {other}"),
     }
 }
@@ -206,6 +213,21 @@ fn daemon(dir: &Path) {
     writer.end_sweep(SweepStats::default());
     announce_ready();
     thread::sleep(Duration::from_secs(600));
+}
+
+// a daemon that, once told to, publishes its last events, shuts the journal down and exits
+fn closer(dir: &Path) {
+    let Opened {
+        mut writer,
+        ports,
+        observer,
+    } = shared(dir);
+    announce_ready();
+    io::stdin().read_line(&mut String::new()).unwrap();
+    (0..THREE as u64).for_each(|id| append(&mut writer, id));
+    writer.end_sweep(SweepStats::default());
+    writer.close(Ended::Shutdown);
+    drop((ports, observer));
 }
 
 #[test]
@@ -917,4 +939,51 @@ mod large_in_the_file {
         assert_eq!(follower.copy(0..len, &mut payload), Copied::Whole);
         assert!(payload.iter().all(|byte| *byte == 9));
     }
+}
+
+/// The journal of a spawned daemon that publishes its last events, shuts down and exits between the follower's load of the head and its question whether the daemon exited.
+struct ExitsWhenAsked {
+    same_box: SameBox,
+    daemon: RefCell<Option<Spawned>>,
+}
+
+impl Transport for ExitsWhenAsked {
+    fn load(&self, at: usize, width: Width) -> u64 {
+        self.same_box.load(at, width)
+    }
+
+    fn copy(&self, at: u64, out: &mut Spare<'_>) -> io::Result<()> {
+        self.same_box.copy(at, out)
+    }
+
+    fn park(&self, seen: u64) -> Parked {
+        self.same_box.park(seen)
+    }
+
+    fn gone(&self) -> bool {
+        if let Some(mut daemon) = self.daemon.take() {
+            writeln!(daemon.stdin.as_mut().unwrap()).unwrap();
+            assert!(daemon.wait().unwrap().success());
+        }
+        self.same_box.gone()
+    }
+}
+
+#[test]
+fn a_daemon_that_exited_after_its_last_events_and_its_shutdown_is_read_to_the_end_by_a_follower_that_saw_it_exit()
+ {
+    let dir = scratch();
+    let daemon = RefCell::new(Some(spawn_child("closer", &dir)));
+    let same_box = SameBox::open(&dir).unwrap();
+    let mut follower =
+        Follower::<Tick, _>::over(ExitsWhenAsked { same_box, daemon }, SCHEMA).unwrap();
+    thread::sleep(PARK);
+
+    assert!(matches!(follower.next(), Next::Idle));
+
+    for id in 0..THREE as u64 {
+        assert!(matches!(follower.next(), Next::Event(event) if event.meta.0 == id));
+    }
+    assert!(matches!(follower.next(), Next::Ended(Ended::Shutdown)));
+    assert!(follower.transport.same_box.gone());
 }

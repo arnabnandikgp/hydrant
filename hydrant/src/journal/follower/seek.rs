@@ -12,8 +12,10 @@ const HORIZON_BYTES: usize = size_of::<u64>();
 
 impl<M: Plain, T: Transport> Follower<M, T> {
     /// Events with a position below the slot asked for may still follow, and the caller skips them.
+    ///
+    /// A follower whose journal could not be read stays gone: it refuses every seek, with no floor.
     pub fn seek(&mut self, position: u64) -> Result<(), Incomplete> {
-        if self.complete_from().is_none() || self.head() == 0 {
+        if self.lost() || self.complete_from().is_none() || self.head() == 0 {
             return Err(Incomplete {
                 complete_from: None,
             });
@@ -39,7 +41,7 @@ impl<M: Plain, T: Transport> Follower<M, T> {
             if let Some(next) = self.first_reaching(position) {
                 return Some(next);
             }
-            if self.gone {
+            if self.lost() {
                 break;
             }
         }
@@ -114,7 +116,7 @@ impl<M: Plain, T: Transport> Follower<M, T> {
         let mut horizon = [0; HORIZON_BYTES];
         let mut spare = Spare::of_initialised(&mut horizon);
         if self.transport.copy(at, &mut spare).is_err() || !spare.is_full() {
-            self.gone = true;
+            self.lose();
             return None;
         }
         std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);

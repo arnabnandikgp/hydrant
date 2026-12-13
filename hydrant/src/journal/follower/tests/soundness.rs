@@ -1,7 +1,7 @@
 use {
     super::{BIG, Id, Rig, SCHEMA, SMALL, drain},
     crate::journal::{
-        Cause, Ended, Lost,
+        Cause, Ended, Incomplete, Lost,
         follower::{
             Copied, Follower, Next, Parked, Spare, Width,
             geometry::FILE_LEN_AT,
@@ -9,7 +9,7 @@ use {
             transport::{Transport, load_mapped},
         },
     },
-    std::{io, mem::MaybeUninit, rc::Rc, sync::atomic::Ordering::Relaxed},
+    std::{cell::Cell, io, mem::MaybeUninit, rc::Rc, sync::atomic::Ordering::Relaxed},
 };
 
 const PAYLOAD_TAG_AT: usize = 16;
@@ -17,6 +17,7 @@ const PAYLOAD_LEN_AT: usize = 28;
 const KIND_AT: usize = 40;
 const CAUSE_TAG_AT: usize = 48;
 const NOT_A_TAG: u32 = 99;
+const HORIZON_BYTES: usize = size_of::<u64>();
 
 fn first_record(rig: &Rig) -> usize {
     let slot = rig.observer.journal.layout.table[0].load(Relaxed) as usize;
@@ -156,6 +157,108 @@ fn a_payload_the_transport_fails_to_read_ends_the_follower_before_it_returns_the
     let writer = Rc::into_inner(rig.writer).expect("the only writer");
     writer.into_inner().close(Ended::Shutdown);
     assert!(matches!(follower.next(), Next::Gone));
+}
+
+#[test]
+fn a_follower_whose_payload_could_not_be_read_refuses_a_seek_and_stays_gone() {
+    let rig = Rig::new();
+    rig.put_many(3, SMALL);
+    rig.flood();
+    let floor = rig.observer.complete_from().unwrap();
+    let mut follower = Follower::<Id, _>::over(PayloadsUnreadable(rig.memory()), 0).unwrap();
+    rig.put_many(2, SMALL);
+    assert!(matches!(follower.next(), Next::Event(_)));
+    assert_eq!(follower.copy(0..SMALL, &mut [0; SMALL]), Copied::Lapped);
+
+    assert_eq!(
+        follower.seek(floor),
+        Err(Incomplete {
+            complete_from: None
+        })
+    );
+
+    assert!(matches!(follower.next(), Next::Gone));
+    assert_eq!(follower.park(), Parked::Gone);
+}
+
+/// A journal one copy of whose records fails, and every other read succeeds.
+struct FailsOnce {
+    memory: Memory<Id>,
+    failed: Cell<bool>,
+}
+
+impl Transport for FailsOnce {
+    fn load(&self, at: usize, width: Width) -> u64 {
+        self.memory.load(at, width)
+    }
+
+    fn copy(&self, at: u64, out: &mut Spare<'_>) -> io::Result<()> {
+        match self.failed.replace(true) {
+            false => Err(io::ErrorKind::UnexpectedEof.into()),
+            true => self.memory.copy(at, out),
+        }
+    }
+
+    fn park(&self, seen: u64) -> Parked {
+        self.memory.park(seen)
+    }
+}
+
+#[test]
+fn a_record_the_transport_failed_to_copy_once_ends_the_follower_for_good() {
+    let rig = Rig::new();
+    rig.put_many(2, SMALL);
+    let memory = rig.memory();
+    let failed = Cell::new(false);
+    let mut follower = Follower::<Id, _>::over(FailsOnce { memory, failed }, 0).unwrap();
+    follower.cursor = 0;
+
+    assert!(matches!(follower.next(), Next::Gone));
+
+    assert!(matches!(follower.next(), Next::Gone));
+    let writer = Rc::into_inner(rig.writer).expect("the only writer");
+    writer.into_inner().close(Ended::Shutdown);
+    assert!(matches!(follower.next(), Next::Gone));
+    assert_eq!(
+        follower.seek(0).map_err(|refused| refused.complete_from),
+        Err(None)
+    );
+    assert!(matches!(follower.next(), Next::Gone));
+}
+
+/// A journal whose records can be read and whose horizons, read alone by a seek, cannot.
+struct HorizonsUnreadable(Memory<Id>);
+
+impl Transport for HorizonsUnreadable {
+    fn load(&self, at: usize, width: Width) -> u64 {
+        self.0.load(at, width)
+    }
+
+    fn copy(&self, at: u64, out: &mut Spare<'_>) -> io::Result<()> {
+        match out.remaining() {
+            HORIZON_BYTES => Err(io::ErrorKind::UnexpectedEof.into()),
+            _ => self.0.copy(at, out),
+        }
+    }
+
+    fn park(&self, seen: u64) -> Parked {
+        self.0.park(seen)
+    }
+}
+
+#[test]
+fn a_seek_that_could_not_read_a_horizon_ends_the_follower_before_it_returns_the_next_event() {
+    let rig = Rig::new();
+    rig.put_many(3, SMALL);
+    rig.flood();
+    let floor = rig.observer.complete_from().unwrap();
+    let mut follower = Follower::<Id, _>::over(HorizonsUnreadable(rig.memory()), 0).unwrap();
+    rig.put_many(2, SMALL);
+
+    assert!(follower.seek(floor).is_err());
+
+    assert!(matches!(follower.next(), Next::Gone));
+    assert_eq!(follower.park(), Parked::Gone);
 }
 
 #[test]

@@ -175,7 +175,7 @@ pub enum Parked {
     Woken,
     /// Nothing was published within the bounded time of one sleep.
     TimedOut,
-    /// The process that shared the journal has exited.
+    /// The process that shared the journal has exited and left no record unread, or the journal could not be read.
     Gone,
 }
 
@@ -431,22 +431,43 @@ impl<M: Plain, T: Transport> Follower<M, T> {
         Copied::Lapped
     }
 
-    // the cursor goes past any head, so the `next` that follows answers `Gone` and never the event after the one whose payload could not be read: `idle` answers it for a gone follower, and `ended_unless_unreadable` once the journal is closed
     #[cold]
     fn unreadable(&mut self) -> Copied {
+        self.lose();
+        Copied::Lapped
+    }
+
+    // the cursor goes past any head, so no `next` that follows reads a record: `locate` finds nothing past it, `idle` answers `Gone` for a gone follower and `ended_unless_unreadable` once the journal is closed, `park` answers `Gone` without loading the head, and `seek` refuses to move it
+    #[cold]
+    fn lose(&mut self) {
         self.gone = true;
         self.cursor = UNREADABLE;
-        Copied::Lapped
+    }
+
+    fn lost(&self) -> bool {
+        self.cursor == UNREADABLE
+    }
+
+    // a daemon publishes its last records, and closes the journal, before it exits: the head is loaded after the exit was seen, so what it published last is read before `Gone`
+    fn left_unread(&self) -> bool {
+        !self.lost() && self.passed(self.word(HEAD_AT))
+    }
+
+    fn gone_unless_left_unread(&self) -> Parked {
+        match self.left_unread() {
+            true => Parked::Woken,
+            false => Parked::Gone,
+        }
     }
 
     /// Waits for the head to pass the cursor: it spins for 12 µs and then sleeps for a bounded time.
     ///
     /// It sleeps until the daemon publishes, so the next event arrives a wake-up later than for a caller that polls `next`.
     /// `Woken` does not say that the daemon published: a sleep also ends early when it is interrupted, so the `next` after it may be `Idle`.
-    /// `Gone` is returned only after the daemon exited, and a follower that never parks learns it from `next` at idle.
+    /// `Gone` is returned only after the daemon exited and every record it published was read, and a follower that never parks learns it from `next` at idle.
     pub fn park(&mut self) -> Parked {
         if self.gone {
-            return Parked::Gone;
+            return self.gone_unless_left_unread();
         }
         let started = Instant::now();
         loop {
@@ -462,9 +483,13 @@ impl<M: Plain, T: Transport> Follower<M, T> {
     }
 
     fn sleep(&mut self, word: u64) -> Parked {
-        let parked = self.transport.park(word);
-        self.gone |= parked == Parked::Gone;
-        parked
+        match self.transport.park(word) {
+            Parked::Gone => {
+                self.gone = true;
+                self.gone_unless_left_unread()
+            }
+            parked => parked,
+        }
     }
 
     fn passed(&self, word: u64) -> bool {
@@ -603,7 +628,7 @@ impl<M: Plain, T: Transport> Follower<M, T> {
 
     fn idle(&mut self) -> Next<'_, M> {
         self.check_daemon();
-        match self.gone {
+        match self.gone && !self.left_unread() {
             true => Next::Gone,
             false => Next::Idle,
         }
@@ -633,7 +658,7 @@ impl<M: Plain, T: Transport> Follower<M, T> {
     }
 
     fn fail(&mut self) -> Next<'_, M> {
-        self.gone = true;
+        self.lose();
         Next::Gone
     }
 
