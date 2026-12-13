@@ -356,6 +356,33 @@ pub fn start<P: Protocol>(
     })
 }
 
+/// Spawns the metrics endpoint of a process that serves no gRPC listener, and wraps `source` as [`start`] wraps its own: once a stop is requested, the source ends and its finish waits for the endpoint to close before the pump drops it.
+///
+/// A source that holds a lock, such as the reader lock of a ring, so releases it only after the metrics address is free, and a successor that takes the lock can bind the same address.
+///
+/// # Errors
+///
+/// When the endpoint's thread cannot be started.
+pub fn closing_scrapes_first<S: Source, M: Send + Sync + 'static>(
+    source: S,
+    scrapes: Option<Scrapes<M>>,
+    shutdown: ShutdownSignal,
+) -> io::Result<impl Source<Meta = S::Meta>> {
+    // the endpoint is the only listener, and it closes on `shutdown`: nothing waits on this trigger
+    let (_, unused) = ShutdownSignal::manual();
+    let (listeners, open) = Listeners::stopped_by(unused);
+    if let Some(scrapes) = scrapes {
+        scrapes.spawn_holding(Some(open))?;
+    }
+    Ok(StartGate::new(
+        source,
+        Subscribers::default(),
+        0,
+        shutdown,
+        listeners,
+    ))
+}
+
 #[cfg(target_os = "linux")]
 type Tls = Option<tls::Certified>;
 #[cfg(not(target_os = "linux"))]
