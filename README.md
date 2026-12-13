@@ -86,11 +86,55 @@ hydrant serves its clients outside the validator. The plugin serves them inside 
 
 ## Usage
 
-Three runnable examples (Linux, Rust 1.98.1 or later):
+### With a Solana validator
 
-- [`hydrant/examples/ring`](hydrant/examples/ring): publish events and receive them on the same machine.
-- [`hydrant/examples/grpc`](hydrant/examples/grpc): serve them to gRPC clients.
-- [`hydrant/examples/rdma`](hydrant/examples/rdma): serve them to a reader on another machine.
+Three parts. The validator and the daemon run on the same machine; clients run anywhere.
+
+1. **The validator** writes every account update into shared memory. Build `agave-validator` from [`loocapro/hydrant-account-publisher`](https://github.com/loocapro/agave/tree/loocapro/hydrant-account-publisher) and start it with the stream on. The stream lives in `<ledger>/events`.
+
+   ```
+   AGAVE_EVENTS=accounts.update agave-validator --ledger <ledger> --account-update-stream …
+   ```
+
+2. **The daemon**, `hydrant-solana`, reads the stream, keeps a journal and serves clients. Run it as the validator's user:
+
+   ```
+   cargo build --release -p hydrant-solana --features rdma
+   ./target/release/hydrant-solana --events-dir <ledger>/events \
+       --listen 0.0.0.0:10000 --share-dir /run/hydrant --rdma-listen 10.0.0.5:9300
+   ```
+
+   - `--listen` serves gRPC.
+   - `--share-dir` shares the journal with readers on the same machine.
+   - `--rdma-listen` serves readers on other machines. It needs `--share-dir` and the `rdma` feature, which links `libibverbs.so.1` (`libibverbs1` on Debian and Ubuntu). Without the feature the daemon needs no RDMA library.
+
+   Leave out a flag to leave out that way. The daemon restarts without restarting the validator. Flags, TLS, journal sizing, metrics and restarts without losing updates: [running.md](hydrant-solana/docs/running.md).
+
+3. **Clients** pick a way to read:
+
+   | Way | Client runs | p50, 2 clients | Connect with |
+   |---|---|---|---|
+   | gRPC | anywhere | 8.6 µs | any Yellowstone client, at `http://<host>:10000` |
+   | shared ring | on the validator's machine | 2.2 µs | `Receiver::attach_when_serving("/run/hydrant".as_ref())` |
+   | RDMA | another machine with an RDMA NIC | 4.3 µs | `Receiver::over(Remote::connect("10.0.0.5:9300")?)` |
+
+   Complete clients: [grpc](hydrant-solana/examples/grpc.rs), [ring](hydrant-solana/examples/ring.rs), [rdma](hydrant-solana/examples/rdma.rs). Every update carries the time it was published, so a client can measure its own latency.
+
+### Without a validator
+
+On Linux, `publish` stands in for the validator:
+
+```
+cargo run --release -p hydrant-solana --example publish -- /tmp/events
+cargo run --release -p hydrant-solana -- --events-dir /tmp/events --share-dir /tmp/share
+cargo run --release -p hydrant-solana --example ring -- /tmp/share
+```
+
+On any platform, the daemon can serve a bundled capture: see the [hydrant-solana quick start](hydrant-solana/README.md#quick-start).
+
+### As a library
+
+hydrant is not tied to Solana. [`hydrant`](hydrant) publishes your own events and reads them on the same machine; [`hydrant-grpc`](hydrant-grpc) and [`hydrant-rdma`](hydrant-rdma) serve them to other machines. Each has runnable examples:
 
 ```
 cargo run --release -p hydrant --example ring -- publish /tmp/events
@@ -101,7 +145,7 @@ Notes:
 
 - Run `publish` once per directory: it refuses a directory that already holds a stream. Delete `/tmp/events` to start over.
 - Off Linux, hydrant builds and the examples run, but there is no ring (`hydrant::ring::SUPPORTED` is false). Publishing discards every event, so readers get nothing. The examples warn about this.
-- On Linux, the `rdma` example needs `libibverbs.so.1` (`libibverbs1` on Debian and Ubuntu). `cargo build --examples` and `cargo test` build it too.
+- On Linux, the `rdma` examples need `libibverbs.so.1`. `cargo build --examples` and `cargo test` build them too.
 - hydrant uses patched crates, pinned under `[patch.crates-io]` in `Cargo.toml` and listed in [UPSTREAM.md](UPSTREAM.md). Cargo only reads that section from the root `Cargo.toml` of the workspace being built, so if you depend on hydrant by git, copy it into yours until the patches land upstream.
 
 ## License
