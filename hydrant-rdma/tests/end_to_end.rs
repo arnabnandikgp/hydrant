@@ -12,6 +12,7 @@ use {
         env, fs, io,
         io::{BufRead, BufReader, Read, Write},
         net::{IpAddr, Ipv4Addr, SocketAddr},
+        ops::Deref,
         path::{Path, PathBuf},
         process::{self, Child, ChildStdout, Command, Stdio},
         slice,
@@ -144,7 +145,6 @@ fn a_remote_reader_delivers_what_a_same_box_follower_does_and_sees_the_exporter_
     assert_eq!(delivered, expected);
     assert!(saw_gone);
     assert!(gone_after < GONE_WITHIN, "{gone_after:?}");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -166,7 +166,6 @@ fn a_trusting_reader_lends_the_same_events_a_copying_reader_copies() {
     assert_eq!(copied.len(), EVENTS as usize);
     assert!(lent.iter().any(|row| row.bytes.len() == CHUNKED_BYTES));
     assert_eq!(lent, copied);
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -195,7 +194,6 @@ fn a_remote_reader_refused_a_slot_reads_on_where_it_was_and_seeks_to_a_held_one(
     assert_eq!(delivered, expected);
     assert!(sought.len() < EVENTS as usize);
     assert_eq!(from_slot(&sought), from_slot(&expected));
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -221,7 +219,6 @@ fn a_remote_reader_that_stalls_is_lapped_and_seeks_back_losing_nothing() {
         .map(|row| (row.meta, row.bytes))
         .collect();
     assert_eq!(got, expected);
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -247,7 +244,6 @@ fn sixteen_readers_on_one_exporter_receive_the_same_events_in_order_and_none_los
     assert_eq!(snapshot.readers, FLEET_READERS as u64);
     assert_eq!(snapshot.events, FLEET_EVENTS);
     assert_eq!((snapshot.lapped, snapshot.dropped), (0, 0));
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -276,7 +272,6 @@ fn a_reader_that_stops_consuming_is_lapped_and_the_others_are_neither_delayed_no
     assert_eq!(snapshot.dropped, 0);
     assert_eq!(snapshot.readers, 2);
     exporter.stop().unwrap();
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -300,7 +295,6 @@ fn a_reader_that_connects_mid_stream_starts_at_the_head() {
     assert!(late.intact && early.intact);
     assert_eq!(early.ids, (0..FLEET_EVENTS).collect::<Vec<_>>());
     exporter.stop().unwrap();
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -323,7 +317,6 @@ fn a_stopped_exporter_returns_and_every_reader_sees_the_end() {
         assert_eq!(reader.ids.len() as u64, FLEET_EVENTS);
         assert_eq!(finish(&mut reader.remote), Finished::Ended(Ended::Shutdown));
     }
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -353,7 +346,6 @@ fn a_stop_delivers_what_each_reader_had_pending_and_then_the_end_every_time() {
             let finished = finish(&mut reader.remote);
             assert_eq!(finished, Finished::Ended(Ended::Shutdown), "{pending}");
         }
-        let _ = fs::remove_dir_all(&dir);
     }
 }
 
@@ -381,7 +373,6 @@ fn the_counters_match_what_happened() {
     assert_eq!(left.readers, 1);
     assert_eq!(left.dropped, 0);
     exporter.stop().unwrap();
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -419,7 +410,6 @@ fn readers_that_vanish_together_hold_the_one_left_for_less_than_one_ack_timeout(
     assert_eq!(ids, (0..STEADY_EVENTS).collect::<Vec<_>>());
     let bound = PAUSE + ACK_TIMEOUT_UNIT * (1 << SMALLEST_ACK_TIMEOUT_EXPONENT);
     assert!(worst < bound, "worst gap {worst:?}");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -463,7 +453,6 @@ fn only_a_reader_holding_the_exporters_secret_is_admitted() {
     assert_eq!(followed[0].ids, (0..FLEET_EVENTS).collect::<Vec<_>>());
     assert!(followed[0].intact);
     exporter.stop().unwrap();
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -489,7 +478,6 @@ fn a_reader_arriving_after_the_journal_ended_is_served_the_journal_that_replaced
     assert_eq!(late[0].ids, (0..FLEET_EVENTS).collect::<Vec<_>>());
     assert!(late[0].intact);
     exporter.stop().unwrap();
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -531,7 +519,6 @@ fn a_slot_reader_past_the_seats_is_told_busy_reads_on_and_gets_in_once_a_seat_is
     assert!(past.intact && past.ids.contains(&SLOT));
     assert_eq!(past.ids.last(), Some(&(FLEET_EVENTS - 1)));
     exporter.stop().unwrap();
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -635,7 +622,6 @@ fn every_seated_reader_moves_at_once(name: &str, secret: Option<&Secret>) {
     }
     assert!(intact && lapped);
     exporter.stop().unwrap();
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Seeks to `slot`, again for as long as the exporter says it is busy.
@@ -685,7 +671,6 @@ fn a_stop_with_sixteen_readers_four_of_them_no_longer_reading_returns_within_two
         assert_eq!(finish(&mut reader.remote), Finished::Ended(Ended::Shutdown));
     }
     drop(no_longer_reading);
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -707,7 +692,6 @@ fn events_larger_than_a_software_device_carries_in_one_write_arrive_whole() {
     }
     assert_eq!(snapshot.dropped, 0);
     exporter.stop().unwrap();
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -909,10 +893,45 @@ fn test_address() -> IpAddr {
     }
 }
 
-fn scratch(name: &str) -> PathBuf {
-    let dir = env::temp_dir().join(format!("hydrant-rdma-{name}-{}", process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    dir
+fn scratch(name: &str) -> TempPath {
+    TempPath::new(&format!("rdma-{name}"))
+}
+
+/// A path under the system's temporary directory, named after `name` and this process, at which nothing is left once the value drops, whether the test passed or is unwinding from a panic. A test declares it before the processes it spawns into it, so that they are killed first.
+struct TempPath(PathBuf);
+
+impl TempPath {
+    /// The path, cleared of whatever an earlier run left at it. Nothing is created there.
+    fn new(name: &str) -> Self {
+        let path = env::temp_dir().join(format!("hydrant-{name}-{}", process::id()));
+        remove(&path);
+        Self(path)
+    }
+}
+
+impl Deref for TempPath {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for TempPath {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempPath {
+    fn drop(&mut self) {
+        remove(&self.0);
+    }
+}
+
+/// Removes what is at `path`: a directory with everything under it, or a file, link or socket.
+fn remove(path: &Path) {
+    let _ = fs::remove_dir_all(path).or_else(|_| fs::remove_file(path));
 }
 
 fn mixed_payload(id: u64) -> Vec<u8> {
