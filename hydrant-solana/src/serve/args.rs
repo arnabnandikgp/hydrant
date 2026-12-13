@@ -261,6 +261,7 @@ impl Args {
                 Origin::Capture {
                     path,
                     pace: self.pace.unwrap_or(Pace::Max),
+                    serving,
                 }
             }
             (None, None) => unreachable!("clap requires one origin"),
@@ -311,16 +312,30 @@ impl Args {
     }
 
     fn refuse_grpc_options_on_a_ring_only_daemon(&self) -> Result<(), clap::Error> {
-        match (
-            self.events_dir.is_some(),
-            self.serving(),
-            self.grpc.first_given(),
-        ) {
-            (true, Serving::RingOnly, Some(flag)) => Err(refusal(format!(
+        if self.serving() != Serving::RingOnly {
+            return Ok(());
+        }
+        match self
+            .grpc
+            .first_given()
+            .or_else(|| self.capture_grpc_option())
+        {
+            Some(flag) => Err(refusal(format!(
                 "{flag} is a gRPC option but only the shared ring is enabled; add --listen <addr> to serve gRPC as well"
             ))),
-            _ => Ok(()),
+            None => Ok(()),
         }
+    }
+
+    /// The first flag given that, with `--capture`, acts on gRPC subscribers alone: the replay waits for them, and the owners are refused in their requests only.
+    fn capture_grpc_option(&self) -> Option<&'static str> {
+        let capture = self.capture.is_some();
+        [
+            ("--wait-for", self.wait_for.is_some()),
+            ("--reject-owners", capture && self.reject_owners.is_some()),
+        ]
+        .into_iter()
+        .find_map(|(flag, given)| given.then_some(flag))
     }
 
     fn refuse_an_export_this_daemon_cannot_run(&self) -> Result<(), clap::Error> {
@@ -370,10 +385,9 @@ mod tests {
     }
 
     impl Launch {
-        fn serving(&self) -> Option<Serving> {
+        fn serving(&self) -> Serving {
             match self.origin {
-                Origin::Ring { serving, .. } => Some(serving),
-                Origin::Capture { .. } => None,
+                Origin::Ring { serving, .. } | Origin::Capture { serving, .. } => serving,
             }
         }
     }
@@ -633,13 +647,18 @@ mod tests {
             "/s",
         ]);
 
-        assert_eq!(neither.serving(), Some(Serving::Grpc));
+        assert_eq!(neither.serving(), Serving::Grpc);
         assert_eq!(
             neither.config.listen,
             [Endpoint::Tcp(([127, 0, 0, 1], 10_000).into())]
         );
-        assert_eq!(ring.serving(), Some(Serving::RingOnly));
-        assert_eq!(both.serving(), Some(Serving::Grpc));
+        assert_eq!(ring.serving(), Serving::RingOnly);
+        assert_eq!(
+            parsed(&["--capture", "c", "--share-dir", "/s"]).serving(),
+            Serving::RingOnly
+        );
+        assert_eq!(parsed(&["--capture", "c"]).serving(), Serving::Grpc);
+        assert_eq!(both.serving(), Serving::Grpc);
         assert!(both.config.journal.share.is_some());
         assert!(Args::from_argv(argv(&["--events-dir", "e", "--max-filters", "3"])).is_ok());
     }
@@ -687,7 +706,75 @@ mod tests {
             "--journal-bytes",
             "1073741824",
         ]);
-        assert_eq!(ring_only.serving(), Some(Serving::RingOnly));
+        assert_eq!(ring_only.serving(), Serving::RingOnly);
+    }
+
+    #[test]
+    fn a_capture_shared_without_listen_is_ring_only_and_refuses_what_only_grpc_subscribers_use() {
+        let shared = ["--capture", "c", "--share-dir", "/s"];
+        for (flag, value) in [
+            ("--max-filters", "3"),
+            ("--x-token", "secret"),
+            ("--wait-for", "2"),
+            ("--reject-owners", "11111111111111111111111111111111"),
+        ] {
+            let refused = refusal_text(&[&shared[..], &[flag, value]].concat());
+
+            assert!(
+                refused.contains(flag) && refused.contains("gRPC"),
+                "{refused}"
+            );
+        }
+        assert!(
+            Args::from_argv(argv(&[
+                "--capture",
+                "c",
+                "--share-dir",
+                "/s",
+                "--listen",
+                "127.0.0.1:1",
+                "--wait-for",
+                "2",
+                "--max-filters",
+                "3",
+            ]))
+            .is_ok()
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_capture_shared_without_listen_is_journaled_without_a_grpc_subscriber_and_ends_cleanly() {
+        use {
+            crate::{testing::TempPath, tests::support::capture},
+            hydrant::shutdown::ShutdownSignal,
+            std::{sync::mpsc, thread, time::Duration},
+        };
+        let share = TempPath::new("capture-ring-only");
+        let capture = capture();
+        let launch = parsed(&[
+            "--capture",
+            capture.to_str().unwrap(),
+            "--share-dir",
+            share.to_str().unwrap(),
+            "--journal-bytes",
+            "1073741824",
+        ]);
+        let (shutdown, stop) = ShutdownSignal::manual();
+        let (done, finished) = mpsc::channel();
+
+        let serving = thread::spawn(move || {
+            let _ = done.send(launch.origin.run(launch.config, shutdown));
+        });
+        let report = finished.recv_timeout(Duration::from_secs(10));
+        stop.request();
+        serving.join().unwrap();
+
+        let report = report
+            .expect("the capture ends without a subscriber")
+            .unwrap();
+        assert!(report.shards.is_empty());
+        assert!(report.pump.events > 0);
     }
 
     const EXPORTING: [&str; 6] = [
@@ -781,7 +868,7 @@ mod tests {
                 share: "/s".into(),
             })
         );
-        assert_eq!(plain.serving(), Some(Serving::RingOnly));
+        assert_eq!(plain.serving(), Serving::RingOnly);
         let tuned_export = tuned.export.as_ref().unwrap();
         assert_eq!(tuned_export.pace, RdmaPace::Spin);
         assert_eq!(tuned_export.secret_file, Some("/etc/rdma.key".into()));

@@ -79,8 +79,15 @@ pub enum Pace {
 }
 
 pub enum Origin {
-    Capture { path: PathBuf, pace: Pace },
-    Ring { dirs: RingDirs, serving: Serving },
+    Capture {
+        path: PathBuf,
+        pace: Pace,
+        serving: Serving,
+    },
+    Ring {
+        dirs: RingDirs,
+        serving: Serving,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,12 +99,16 @@ pub enum Serving {
 impl Origin {
     pub fn run(self, config: ServeConfig, shutdown: ShutdownSignal) -> io::Result<ServeReport> {
         match self {
-            Self::Capture { path, pace } => {
+            Self::Capture {
+                path,
+                pace,
+                serving,
+            } => {
                 let source = CaptureSource::open(&path)?;
-                served(match pace {
-                    Pace::Max => start(source, shutdown, config)?,
-                    Pace::Realtime => start(Realtime::new(source), shutdown, config)?,
-                })
+                match pace {
+                    Pace::Max => serving.serve(source, shutdown, config),
+                    Pace::Realtime => serving.serve(Realtime::new(source), shutdown, config),
+                }
             }
             Self::Ring { dirs, serving } => {
                 let report = serve_ring(dirs, serving, shutdown.clone(), config)?;

@@ -85,6 +85,53 @@ fn the_daemon_exits_with_status_1_naming_an_rdma_address_another_process_holds()
 }
 
 #[cfg(all(feature = "rdma", target_os = "linux"))]
+#[test]
+fn a_capture_exported_without_listen_is_replayed_without_grpc_and_the_daemon_exits_at_its_end() {
+    use std::{
+        process::Stdio,
+        thread,
+        time::{Duration, Instant},
+    };
+    let capture = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/capture-small.bin"
+    );
+    let share = temp_path::TempPath::new("rdma-listen-capture");
+    let mut daemon = Command::new(DAEMON)
+        .args([
+            "--capture",
+            capture,
+            "--share-dir",
+            share.to_str().unwrap(),
+            "--journal-bytes",
+            "1073741824",
+            "--rdma-listen",
+            "127.0.0.1:0",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let began = Instant::now();
+    while daemon.try_wait().unwrap().is_none() && began.elapsed() < Duration::from_secs(30) {
+        thread::sleep(Duration::from_millis(10));
+    }
+    let _ = daemon.kill();
+    let output = daemon.wait_with_output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+
+    assert_eq!(output.status.code(), Some(0), "{stdout}");
+    assert!(!stdout.contains("listening on 127.0.0.1:10000"), "{stdout}");
+    assert!(stdout.contains("rdma: listening on 127.0.0.1:"), "{stdout}");
+    assert!(
+        stdout.contains("ServeReport {") && stdout.contains("shards: []"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("rdma: Snapshot {"), "{stdout}");
+}
+
+#[cfg(all(feature = "rdma", target_os = "linux"))]
 mod temp_path {
     use std::{
         env, fs,

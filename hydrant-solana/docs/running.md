@@ -38,7 +38,7 @@ It also prints latency percentiles, per client and over all clients. The latency
 | command | does |
 |---|---|
 | `hydrant-solana --events-dir <dir> [flags]` | Serve the live ring. |
-| `hydrant-solana --capture <file> [--pace max\|realtime] [--wait-for N] [flags]` | Serve a capture, for development. Takes every flag except `--events-dir`. |
+| `hydrant-solana --capture <file> [--pace max\|realtime] [--wait-for N] [flags]` | Serve a capture, for development. Takes every flag except `--events-dir`. `--wait-for` counts gRPC subscribers only. |
 | `cargo bench -p hydrant-solana --bench capture_inspect -- <capture>` | Print ordering, burst and lag measurements. |
 | `cargo bench -p hydrant-solana --bench capture_replay -- <capture> [--shards N]` | Run the in-process pipeline at full speed and print its report. |
 
@@ -88,7 +88,7 @@ The two bench programs run in `hydrant-solana/`, so a relative capture path star
 | flags | runs |
 |---|---|
 | neither `--listen` nor `--share-dir` | gRPC on `127.0.0.1:10000` |
-| `--share-dir` | Pump, journal and metrics only. gRPC-only options are refused: `--pin-shards`, limits, quotas, `--x-token`, TLS. |
+| `--share-dir` | Pump, journal and metrics only. gRPC-only options are refused: `--pin-shards`, limits, quotas, `--x-token`, TLS. With `--capture`, also `--wait-for` and `--reject-owners`, which act on gRPC subscribers only: the capture is replayed at once and the daemon exits with status 0 at its end. |
 | both | Both. |
 
 `--rdma-listen` adds the RDMA exporter to either mode.
@@ -114,6 +114,7 @@ hydrant-solana --events-dir $EV --share-dir /run/hydrant --listen 127.0.0.1:1000
 
 - The `rdma` feature links `libibverbs.so.1` (`libibverbs1` on Debian and Ubuntu). A daemon built without it does not, and refuses `--rdma-listen` with status 2 and the build command. Off Linux the daemon refuses it the same way.
 - `--share-dir` is required: the exporter attaches each reader to the journal shared there. Without `--listen` the daemon serves the shared journal and RDMA, no gRPC.
+- With `--capture` the exporter serves the journal the capture is replayed into. Nothing waits for an RDMA reader: one reads from the newest update when it connects, so give `--pace realtime`, or read from a slot the journal still holds. At the end of the capture the exporter stops as in step 4 of [Stopping and restarting](#stopping-and-restarting).
 - `ADDR` is an address of the RDMA interface, or `0.0.0.0` or `::`: the device is found from each connection's local address. The daemon prints `rdma: listening on <addr>`.
 - The address is bound before the reader lock is taken. One still in use after 1 s refuses the start with status 1: `cannot listen on [<addr>]: ...`. The second covers a predecessor that is closing it.
 - An unreadable or malformed `--rdma-secret-file` refuses the start with status 1, naming the file. Readers prove the same secret. Without one, anyone who can reach `ADDR` reads the whole stream, unencrypted.
@@ -145,7 +146,7 @@ A second signal exits at once with status 1.
 
 | other end | result |
 |---|---|
-| Capture ends | Every stream closes `OK`. |
+| Capture ends | Every stream closes `OK`. Exits with status 0. |
 | Ring unreadable (validator re-created it with another schema, or no free subscriber slot) | Prints the error. Streams get queued messages and `UNAVAILABLE` with the resume slot, so clients reconnect. Exits with status 1 for the supervisor. |
 
 ### Restart without losing updates
