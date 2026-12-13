@@ -52,7 +52,7 @@ pub enum Received<'r> {
         /// The slot to replay from to miss nothing that follows the gap.
         resume: u64,
     },
-    /// The journal evicted updates this receiver had not read yet, or, over RDMA, the receiver's own landing ring was overrun. It reads on from the oldest update still held.
+    /// The journal evicted updates this receiver had not read yet, or, over RDMA, the receiver's own landing ring was overrun. It reads on from the oldest update still held, and like a gap the lap ends the floor of a [`Receiver::seek`].
     Lapped {
         /// Where the source resumes, or `None` when it names nothing.
         ///
@@ -106,7 +106,7 @@ impl<S: Source<AccountMeta>> Receiver<S> {
 
     /// Moves back to replay from `slot`, if the journal still holds every update from that slot on.
     ///
-    /// On `Ok` the slot becomes the floor, in place of the floor of an earlier seek: updates below it are skipped until the first gap.
+    /// On `Ok` the slot becomes the floor, in place of the floor of an earlier seek: updates below it are skipped until the first gap or lap.
     /// On `Incomplete` nothing changes. The receiver reads on from where it stood, skips what it skipped before and no more, and `complete_from` is the lowest slot a replay can start at, if there is one.
     pub fn seek(&mut self, slot: u64) -> Result<(), Incomplete> {
         self.source.seek(slot)?;
@@ -129,7 +129,10 @@ impl<S: Source<AccountMeta>> Receiver<S> {
                     self.floor = 0;
                     return Received::Gap { cause, resume };
                 }
-                Next::Lapped { resume } => return Received::Lapped { resume },
+                Next::Lapped { resume } => {
+                    self.floor = 0;
+                    return Received::Lapped { resume };
+                }
                 Next::Idle => return Received::Idle,
                 Next::Ended(_) | Next::Gone => return Received::Ended,
             };
@@ -424,6 +427,58 @@ mod tests {
             }
         );
         assert_eq!(receiver.next(), Received::Lapped { resume: None });
+    }
+
+    /// A source that moves to any slot asked for, laps once on the first read and then hands the updates of a `Handing`.
+    struct LappingOnce {
+        lapped: bool,
+        then: Handing,
+    }
+
+    impl Source<AccountMeta> for LappingOnce {
+        fn next(&mut self) -> Next<'_, AccountMeta> {
+            match std::mem::replace(&mut self.lapped, true) {
+                false => Next::Lapped {
+                    resume: Some(FIRST_SLOT),
+                },
+                true => self.then.next(),
+            }
+        }
+
+        fn copy(&mut self, range: Range<usize>, out: &mut [u8]) -> Copied {
+            self.then.copy(range, out)
+        }
+
+        fn copy_into(&mut self, range: Range<usize>, out: &mut Vec<u8>) -> Copied {
+            self.then.copy_into(range, out)
+        }
+
+        fn lend(&self, range: Range<usize>) -> Option<&[u8]> {
+            self.then.lend(range)
+        }
+
+        fn park(&mut self) -> Parked {
+            Parked::TimedOut
+        }
+
+        fn seek(&mut self, _slot: u64) -> Result<(), Incomplete> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_lap_ends_the_floor_of_a_seek() {
+        for hands in [Hands::Lent, Hands::Copied] {
+            let mut receiver = Receiver::over(LappingOnce {
+                lapped: false,
+                then: Handing::of(hands),
+            });
+            receiver.seek(SECOND_SLOT + 1).unwrap();
+
+            assert!(matches!(receiver.next(), Received::Lapped { .. }));
+            assert_eq!(slot_of(receiver.next()), Some(FIRST_SLOT));
+            assert_eq!(slot_of(receiver.next()), Some(SECOND_SLOT));
+        }
     }
 
     fn slot_of(received: Received<'_>) -> Option<u64> {

@@ -335,12 +335,12 @@ impl<R: Router> SessionHandle<R> {
         from: Option<u64>,
     ) -> Result<(), Close> {
         let mut state = self.core.0.borrow_mut();
-        let mut cell = self.cell.borrow_mut();
-        if let Mode::Gone(close) = cell.mode {
+        if let Mode::Gone(close) = self.cell.borrow().mode {
             return Err(close);
         }
         match from {
             None => {
+                let mut cell = self.cell.borrow_mut();
                 state.routing.report.replaced += 1;
                 let routed_to = state.cursor.seq();
                 if cell.is_routed() {
@@ -351,7 +351,12 @@ impl<R: Router> SessionHandle<R> {
                 Ok(())
             }
             Some(position) => {
+                // the cell is not borrowed while the shard routes up to the position, which may offer this session an event or close it
                 let cursor = state.replay_cursor(position)?;
+                let mut cell = self.cell.borrow_mut();
+                if let Mode::Gone(close) = cell.mode {
+                    return Err(close);
+                }
                 state.routing.report.replaced += 1;
                 if cell.is_routed() {
                     state.routing.router.remove(self.key, &cell.subscription);
@@ -590,10 +595,14 @@ mod tests {
         }
 
         fn route(&mut self, marked: bool) {
+            self.journal(marked);
+            let _ = Pin::new(&mut self.shard).poll(&mut Context::from_waker(Waker::noop()));
+        }
+
+        fn journal(&mut self, marked: bool) {
             self.writer.put(&[], marked, self.position);
             self.position += 1;
             self.writer.end_sweep(SweepStats::default());
-            let _ = Pin::new(&mut self.shard).poll(&mut Context::from_waker(Waker::noop()));
         }
     }
 
@@ -649,5 +658,21 @@ mod tests {
             .chain([REPLACES])
             .collect();
         assert_eq!(names(&mut session), expected);
+    }
+
+    #[test]
+    fn a_live_session_replaced_from_a_position_the_shard_has_not_routed_to_yet_replays_from_it() {
+        let mut rig = Rig::new();
+        rig.route(true);
+        let mut session = rig.opener.open(0, None).unwrap();
+        // not routed until the replace below seeks the position after it, so the shard offers it to the session then
+        rig.journal(true);
+        let replayed_from = rig.position;
+        rig.journal(true);
+
+        session.replace(1, Some(replayed_from)).unwrap();
+
+        rig.route(true);
+        assert_eq!(names(&mut session), [1, 1]);
     }
 }
