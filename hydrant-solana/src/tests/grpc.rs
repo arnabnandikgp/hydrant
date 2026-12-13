@@ -8,6 +8,7 @@ use {
         rejecting::{RejectedUpdates, Rejection},
         request::Rejected,
         serve::{ServeConfig, ServeReport, Server, start},
+        testing::TempPath,
     },
     http::{Uri, uri::PathAndQuery},
     hydrant::{
@@ -1199,8 +1200,9 @@ async fn over_the_limit_without_enforcement_the_subscription_is_admitted() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_unix_client_without_the_header_has_no_subscriber_to_count() {
     let path = socket_path("anonymous");
-    let (server, feed) =
-        steered(limited(1, Enforcement::Refuse).with_listen(vec![Listen::Unix(path.clone())]));
+    let (server, feed) = steered(
+        limited(1, Enforcement::Refuse).with_listen(vec![Listen::Unix(path.to_path_buf())]),
+    );
     let mut client = connect_unix(&path).await;
     let _first = subscribe_as(&mut client, None).await.unwrap();
 
@@ -1265,8 +1267,9 @@ async fn connect_unix(path: &Path) -> Client {
     GeyserClient::new(channel).max_decoding_message_size(64 << 20)
 }
 
-fn socket_path(name: &str) -> PathBuf {
-    std::env::temp_dir().join(format!("hydrant-{}-{name}.sock", std::process::id()))
+/// The path of a socket, removed when the value drops.
+fn socket_path(name: &str) -> TempPath {
+    TempPath::new(&format!("sock-{name}"))
 }
 
 fn expected_everything() -> Vec<Received> {
@@ -1279,7 +1282,7 @@ fn expected_everything() -> Vec<Received> {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_client_over_a_unix_socket_receives_every_account() {
     let path = socket_path("alone");
-    let server = replay_capture(config(1, 1).with_listen(vec![Listen::Unix(path.clone())]));
+    let server = replay_capture(config(1, 1).with_listen(vec![Listen::Unix(path.to_path_buf())]));
     let mut client = connect_unix(&path).await;
     let mut stream = subscribe(&mut client, everything()).await;
 
@@ -1295,7 +1298,7 @@ async fn two_listeners_serve_at_once_into_the_same_shards() {
     let path = socket_path("pair");
     let server = replay_capture(config(2, 2).with_listen(vec![
         Listen::Tcp(([127, 0, 0, 1], 0).into()),
-        Listen::Unix(path.clone()),
+        Listen::Unix(path.to_path_buf()),
     ]));
     let (mut tcp, mut unix) = (connect(&server).await, connect_unix(&path).await);
     let mut tcp_stream = subscribe(&mut tcp, everything()).await;

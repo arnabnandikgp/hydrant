@@ -5,6 +5,7 @@ use {
         account::AccountMeta,
         request::Limits,
         serve::{ServeConfig, ServeReport, Server, start},
+        testing::TempPath,
     },
     bytes::{BufMut, Bytes},
     http::uri::PathAndQuery,
@@ -20,7 +21,6 @@ use {
         io::Write,
         net::{SocketAddr, TcpStream as StdTcpStream},
         os::unix::net::UnixStream as StdUnixStream,
-        path::PathBuf,
         sync::mpsc,
         thread,
         time::Duration,
@@ -388,8 +388,9 @@ fn an_idle_connection_to_the_metrics_listener_does_not_keep_the_server_from_shut
 const DRAIN: Duration = Duration::from_secs(2);
 const OPEN_CONNECTIONS: &str = "hydrant_open_connections";
 
-fn socket_path(name: &str) -> PathBuf {
-    std::env::temp_dir().join(format!("hydrant-{}-{name}.sock", std::process::id()))
+/// The path of a socket, removed when the value drops.
+fn socket_path(name: &str) -> TempPath {
+    TempPath::new(&format!("sock-{name}"))
 }
 
 fn draining(listen: Listen, metrics: SocketAddr) -> ServeConfig {
@@ -478,7 +479,7 @@ fn a_second_server_listens_on_the_same_port_and_metrics_port_while_the_first_dra
 #[test]
 fn a_second_server_binds_the_same_unix_path_while_the_first_drains_and_keeps_its_socket_file() {
     let (path, metrics) = (socket_path("succeeded"), support::free_address());
-    let (first, trigger) = succeed(Listen::Unix(path.clone()), metrics);
+    let (first, trigger) = succeed(Listen::Unix(path.to_path_buf()), metrics);
     let peer = StdUnixStream::connect(&path).unwrap();
     let _peer = silent_after_the_preface(peer, metrics);
 
@@ -486,7 +487,7 @@ fn a_second_server_binds_the_same_unix_path_while_the_first_drains_and_keeps_its
     until("the first server kept its socket file", || {
         !path.exists() && !is_open(&Listen::Tcp(metrics))
     });
-    let (second, trigger) = succeed(Listen::Unix(path.clone()), metrics);
+    let (second, trigger) = succeed(Listen::Unix(path.to_path_buf()), metrics);
 
     assert!(first.outlasts_the_drain());
     assert!(StdUnixStream::connect(&path).is_ok());
@@ -528,13 +529,13 @@ fn the_source_is_released_only_after_every_listener_is_closed_and_its_socket_fil
         doors: vec![
             Listen::Tcp(address),
             Listen::Tcp(metrics),
-            Listen::Unix(path.clone()),
+            Listen::Unix(path.to_path_buf()),
         ],
         open,
     };
     let (shutdown, trigger) = ShutdownSignal::manual();
     let config = draining(Listen::Tcp(address), metrics)
-        .with_listen(vec![Listen::Tcp(address), Listen::Unix(path)]);
+        .with_listen(vec![Listen::Tcp(address), Listen::Unix(path.to_path_buf())]);
     let server = start(source, shutdown, config).unwrap();
 
     trigger.request();

@@ -80,6 +80,9 @@ mod subscription;
 mod suffix;
 #[cfg(all(test, feature = "server"))]
 mod tests;
+// the tests that reach it are those of the server and the Linux ones of the client
+#[cfg(all(test, any(feature = "server", target_os = "linux")))]
+mod testing;
 #[cfg(feature = "server")]
 mod wire;
 
