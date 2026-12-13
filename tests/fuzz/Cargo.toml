@@ -18,7 +18,7 @@ bs58 = "0.5"
 bytes = "1"
 clap = { version = "4.6.10", features = ["derive"] }
 grpc-hydrant = { path = "../../grpc-hydrant" }
-hydrant = { path = "../..", features = ["fuzzing"] }
+hydrant = { path = "../../hydrant", features = ["fuzzing"] }
 prost = "0.14"
 prost-types = "0.14"
 solana-pubkey = "4"

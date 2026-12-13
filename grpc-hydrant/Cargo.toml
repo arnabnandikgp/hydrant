@@ -1,11 +1,11 @@
 [package]
 name = "grpc-hydrant"
-version = "0.1.0"
-edition = "2024"
-rust-version = "1.98.1"
-license = "Apache-2.0"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
 description = "Protocol-independent gRPC serving machinery for hydrant daemons."
-repository = "https://github.com/loocapro/hydrant"
+repository.workspace = true
 readme = "README.md"
 keywords = ["grpc", "http2", "tls", "streaming"]
 categories = ["network-programming", "web-programming::http-server"]
@@ -17,7 +17,7 @@ flate2 = "1.1"
 futures-core = "0.3"
 http = "1"
 http-body = "1"
-hydrant = { path = "..", default-features = false, features = ["tokio"] }
+hydrant = { path = "../hydrant", default-features = false, features = ["tokio"] }
 hyper = { version = "1", features = ["server", "http2"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 libc = "0.2"

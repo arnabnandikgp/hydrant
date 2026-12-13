@@ -61,12 +61,12 @@ let remote = Remote::<Message>::dialing("192.168.1.5:9300").secret(&secret).conn
 
 The file holds 64 hex characters or 32 raw bytes. `bind` and `connect` are the same builders without a secret, and `connect_trusting` is `dialing` with the unsafe `trusting()`.
 
-[`examples/rdma`](../examples/rdma) shares a stream of messages, exports it and prints it on another machine. Both example exporters park unless given `spin` after the address:
+[`hydrant/examples/rdma`](../hydrant/examples/rdma) shares a stream of messages, exports it and prints it on another machine. Both example exporters park unless given `spin` after the address:
 
 ```
-cargo run --release --example rdma -- publish /tmp/events
-cargo run --release --example rdma -- serve /tmp/events /tmp/share 192.168.1.5:9300
-cargo run --release --example rdma -- receive 192.168.1.5:9300
+cargo run --release -p hydrant --example rdma -- publish /tmp/events
+cargo run --release -p hydrant --example rdma -- serve /tmp/events /tmp/share 192.168.1.5:9300
+cargo run --release -p hydrant --example rdma -- receive 192.168.1.5:9300
 ```
 
 Both examples take `--secret-file PATH` on the exporting and the receiving command.

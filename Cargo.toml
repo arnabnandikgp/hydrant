@@ -1,77 +1,18 @@
-[package]
-name = "hydrant"
+[workspace]
+members = ["hydrant", "grpc-hydrant", "rdma-hydrant", "solana-hydrant"]
+resolver = "3"
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.98.1"
 license = "Apache-2.0"
-description = "A Rust library for streaming events from one process to many readers through shared memory."
 repository = "https://github.com/loocapro/hydrant"
-readme = "README.md"
-keywords = ["shared-memory", "ring-buffer", "event-stream", "lock-free"]
-categories = ["concurrency", "data-structures"]
-publish = false
-
-[dependencies]
-agave-event-system = "=0.3.1"
-atomic-waker = "1"
-bytes = "1"
-crossbeam-utils = "0.8"
-libc = "0.2"
-tokio = { version = "1", optional = true, features = ["net", "rt", "sync", "time"] }
-
-[features]
-default = ["tokio"]
-fuzzing = []
-tokio = ["dep:tokio"]
-
-[dev-dependencies]
-clap = { version = "4", features = ["derive"] }
-grpc-hydrant = { path = "grpc-hydrant" }
-rdma-hydrant = { path = "rdma-hydrant" }
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "test-util"] }
-
-[workspace]
-members = ["grpc-hydrant", "rdma-hydrant", "solana-hydrant"]
 
 [patch.crates-io]
 agave-event-system = { git = "https://github.com/loocapro/agave-sdk", rev = "c7810ee08a9ab034488ec2efaf511a9a300ba4cd" }
 h2 = { git = "https://github.com/loocapro/h2", rev = "9007b2c58ac9014dc5f3a841fac862990ed21074" }
 shaq = { git = "https://github.com/loocapro/shaq", rev = "691248cbbea43e0dd35700dbdf28f617cc69bc4e" }
-
-[[test]]
-name = "dormant"
-required-features = ["tokio"]
-
-[[test]]
-name = "shard"
-required-features = ["tokio"]
-
-[[test]]
-name = "stall"
-required-features = ["tokio"]
-
-[[bench]]
-name = "journal_readpath"
-path = "benches/journal/readpath.rs"
-harness = false
-bench = false
-
-[[bench]]
-name = "journal_retention"
-path = "benches/journal/retention.rs"
-harness = false
-bench = false
-
-[[bench]]
-name = "journal_wake"
-path = "benches/journal/wake.rs"
-harness = false
-
-[[bench]]
-name = "shard_delivery"
-path = "benches/shard/delivery.rs"
-harness = false
-required-features = ["tokio"]
 
 [profile.release]
 debug = 1

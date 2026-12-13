@@ -77,30 +77,30 @@ hydrant serves its clients outside the validator. The plugin serves them inside 
 
 ## How the shared ring works
 
-![hydrant's shared ring: publisher threads write cells into a shaq ring, the daemon appends each update once to a sealed memfd journal, and readers on the same machine map it read-only](docs/ring.svg)
+![hydrant's shared ring: publisher threads write cells into a shaq ring, the daemon appends each update once to a sealed memfd journal, and readers on the same machine map it read-only](hydrant/docs/ring.svg)
 
 Publisher threads write cells into a shared-memory ring. The daemon reads them and appends each update once to a sealed memfd journal. Readers on the same machine find it through links in the share dir and map it read-only: no socket, no serialisation. An idle reader either spins on its own core or parks on a futex that the daemon wakes through the bell.
 
 Diagrams, one mechanism each:
 
-- [Lanes to journal](docs/lanes-to-journal.svg): cells assembled per lane, ordered by publish time, every loss a gap.
-- [Journal layout](docs/journal-layout.svg): the memfd's control region, segments and large area.
-- [Attach](docs/attach.svg): the checks a reader makes before it trusts the share dir.
-- [Follower read](docs/follower-read.svg): copy, re-check, then trust.
-- [Park and wake](docs/park-and-wake.svg): why a parked reader never misses a wake-up.
-- [Ring reader restart](docs/ring-reader-restart.svg): when a restarted daemon takes the ring's slot back.
+- [Lanes to journal](hydrant/docs/lanes-to-journal.svg): cells assembled per lane, ordered by publish time, every loss a gap.
+- [Journal layout](hydrant/docs/journal-layout.svg): the memfd's control region, segments and large area.
+- [Attach](hydrant/docs/attach.svg): the checks a reader makes before it trusts the share dir.
+- [Follower read](hydrant/docs/follower-read.svg): copy, re-check, then trust.
+- [Park and wake](hydrant/docs/park-and-wake.svg): why a parked reader never misses a wake-up.
+- [Ring reader restart](hydrant/docs/ring-reader-restart.svg): when a restarted daemon takes the ring's slot back.
 
 ## Usage
 
 Three runnable examples (Linux, Rust 1.98.1 or later):
 
-- [`examples/ring`](examples/ring): publish events and receive them on the same machine.
-- [`examples/grpc`](examples/grpc): serve them to gRPC clients.
-- [`examples/rdma`](examples/rdma): serve them to a reader on another machine.
+- [`hydrant/examples/ring`](hydrant/examples/ring): publish events and receive them on the same machine.
+- [`hydrant/examples/grpc`](hydrant/examples/grpc): serve them to gRPC clients.
+- [`hydrant/examples/rdma`](hydrant/examples/rdma): serve them to a reader on another machine.
 
 ```
-cargo run --release --example ring -- publish /tmp/events
-cargo run --release --example ring -- receive /tmp/events
+cargo run --release -p hydrant --example ring -- publish /tmp/events
+cargo run --release -p hydrant --example ring -- receive /tmp/events
 ```
 
 Notes:

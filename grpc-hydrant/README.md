@@ -45,7 +45,7 @@ while let Some(update) = updates.next().await? {
 }
 ```
 
-Pass `Some(position)` to `subscribe` to replay from that position. A position is what the event's `position()` returns. A replay can start no earlier than one past the position of the first event the server read, nor earlier than the oldest position the journal still holds, and a request for an earlier one is refused with the position to use. Before the server has read an event, every replay is refused. A stream replays once: `from` on a later `Subscribe` message of the same stream is ignored, so a replay from another position takes a new stream. [`examples/grpc`](../examples/grpc) runs both.
+Pass `Some(position)` to `subscribe` to replay from that position. A position is what the event's `position()` returns. A replay can start no earlier than one past the position of the first event the server read, nor earlier than the oldest position the journal still holds, and a request for an earlier one is refused with the position to use. Before the server has read an event, every replay is refused. A stream replays once: `from` on a later `Subscribe` message of the same stream is ignored, so a replay from another position takes a new stream. [`hydrant/examples/grpc`](../hydrant/examples/grpc) runs both.
 
 Clients in other languages use this service:
 

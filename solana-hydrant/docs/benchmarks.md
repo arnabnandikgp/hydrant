@@ -75,7 +75,7 @@ The account updates of a local 3-node cluster driven by `bench-tps`, recorded fo
 - Load: a local 3-node cluster driven by `bench-tps` (2,000 transactions a batch, 2 threads), 810 to 860 account updates a second, published by the observing validator itself.
 - Runs: same host, 2026-12-12, a 60 s window per run, the observing validator restarted for each run and pinned to cores 3 to 5 and 19 to 21. The cluster's other validators, the faucet and `bench-tps` ran on the rest of cores 0 to 7 and 16 to 23.
 - Cost: the time the validator's committing threads spend in the accounts notifier, per update.
-- Validator: the branch `loocapro/hydrant-account-publisher` of the Agave fork named in the [README](../README.md), which builds hydrant at commit 54c74fbf. Its publish path is the code of 696359f: `src/ring/lane.rs` is the same, and `account_event.rs` differs in one constant.
+- Validator: the branch `loocapro/hydrant-account-publisher` of the Agave fork named in the [README](../README.md), which builds hydrant at commit 54c74fbf. Its publish path is the code of 696359f: `hydrant/src/ring/lane.rs` is the same, and `account_event.rs` differs in one constant.
 - Clients: the gRPC clients run on one core. All of them were connected during the window in every run that recorded it, which is all but the first plugin runs.
 
 | | clients | validator cost per update, median (range) | runs |
