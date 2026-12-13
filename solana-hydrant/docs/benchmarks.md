@@ -90,7 +90,7 @@ On this load the four costs are within 1.3x of each other. The figures published
 ## Limits found while measuring
 
 - One process held 998 shared-ring readers in these runs: a reader maps the journal only up to its large area and reads large updates with `pread`.
-- A default RDMA reader pins a landing ring of 64 MiB, sized for the largest account of 10 MiB. This machine lets a process pin 16 GB, so one process holds about 246 readers. The runs split the readers into processes of at most 200, and the 1,000-reader row pins 64 GB on the reading side, enough on this 123 GB machine to wake the kernel's page reclaim on the measuring cores in one of the four tries.
+- A default RDMA reader pins a landing ring of 64 MiB, sized for the largest account of 10 MiB at every journal budget. This machine lets a process pin 16 GB, so one process holds about 246 readers. The runs split the readers into processes of at most 200, and the 1,000-reader row pins 64 GB on the reading side, enough on this 123 GB machine to wake the kernel's page reclaim on the measuring cores in one of the four tries.
 - A remote RDMA reader does not sleep: it holds one core.
 
 ## The check at later commits
