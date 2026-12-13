@@ -1,0 +1,98 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1400 700" width="1400" height="700" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#1c2540"/>
+    </marker>
+    <style>
+      .t { font-size: 30px; font-weight: 700; fill: #1c2540; }
+      .h { font-size: 18px; font-weight: 700; }
+      .b { font-size: 20px; font-weight: 700; fill: #1c2540; }
+      .s { font-size: 16px; fill: #2c3552; }
+      .p { font-size: 16px; font-weight: 600; fill: #2c3552; }
+      .n { font-size: 15px; fill: #4a5270; }
+      .w { stroke: #1c2540; stroke-width: 2.5; fill: none; }
+      .thin { stroke: #8a8a8a; stroke-width: 1.5; fill: none; }
+      .life { stroke: #8a8a8a; stroke-width: 1.5; stroke-dasharray: 5 5; }
+      .blue { fill: #e8f0fc; stroke: #3b6fc4; stroke-width: 2; }
+      .green { fill: #e3f4dc; stroke: #4a9a3a; stroke-width: 2; }
+      .orange { fill: #fdebd9; stroke: #d9772b; stroke-width: 2; }
+      .gray { fill: #ececec; stroke: #8a8a8a; stroke-width: 2; }
+      .pill { fill: #ededf0; }
+      .cell { fill: #ffffff; stroke: #4a9a3a; stroke-width: 1.5; }
+      .seal { fill: #fdebd9; stroke: #d9772b; stroke-width: 1.5; }
+      .used { fill: #ececec; stroke: #8a8a8a; stroke-width: 1.5; }
+    </style>
+  </defs>
+
+  <rect width="1400" height="700" fill="#ffffff"/>
+  <text x="700.0" y="48" text-anchor="middle" class="t">A frame: whole 64-byte lines, sealed at both ends</text>
+  <text x="30" y="100" text-anchor="start" class="h" fill="#6a6a6a">ONE FRAME, ONE CELL PER 8-BYTE WORD</text>
+  <text x="234" y="147" text-anchor="end" class="p">first line</text>
+  <rect x="250" y="118" width="110" height="48" rx="0" class="seal"/>
+  <text x="305.0" y="148" text-anchor="middle" class="s">seal</text>
+  <rect x="360" y="118" width="110" height="48" rx="0" class="cell"/>
+  <text x="415.0" y="148" text-anchor="middle" class="s">header</text>
+  <rect x="470" y="118" width="110" height="48" rx="0" class="cell"/>
+  <text x="525.0" y="148" text-anchor="middle" class="s">seq</text>
+  <rect x="580" y="118" width="110" height="48" rx="0" class="cell"/>
+  <text x="635.0" y="148" text-anchor="middle" class="s">horizon</text>
+  <rect x="690" y="118" width="110" height="48" rx="0" class="cell"/>
+  <text x="745.0" y="148" text-anchor="middle" class="s">position</text>
+  <rect x="800" y="118" width="330" height="48" rx="0" class="cell"/>
+  <text x="965.0" y="148" text-anchor="middle" class="s">meta, then payload</text>
+  <text x="234" y="205" text-anchor="end" class="p">more lines</text>
+  <rect x="250" y="176" width="880" height="48" rx="0" class="cell"/>
+  <text x="690.0" y="206" text-anchor="middle" class="s">payload …</text>
+  <text x="234" y="263" text-anchor="end" class="p">last line</text>
+  <rect x="250" y="234" width="660" height="48" rx="0" class="cell"/>
+  <text x="580.0" y="264" text-anchor="middle" class="s">payload end, zero padding</text>
+  <rect x="910" y="234" width="110" height="48" rx="0" class="seal"/>
+  <text x="965.0" y="264" text-anchor="middle" class="s">sum</text>
+  <rect x="1020" y="234" width="110" height="48" rx="0" class="seal"/>
+  <text x="1075.0" y="264" text-anchor="middle" class="s">seal</text>
+  <text x="690" y="312" text-anchor="middle" class="n">64 bytes</text>
+  <path class="thin" d="M250 300 V292 H1130 V300"/>
+  <text x="1150" y="140" text-anchor="start" class="s">seal: key mixed with</text>
+  <text x="1150" y="160" text-anchor="start" class="s">the frame&#x27;s sequence</text>
+  <text x="1150" y="196" text-anchor="start" class="s">header: kind (8 bits)</text>
+  <text x="1150" y="216" text-anchor="start" class="s">and body length (56 bits)</text>
+  <text x="1150" y="252" text-anchor="start" class="s">sum: keyed 64-bit checksum</text>
+  <text x="1150" y="272" text-anchor="start" class="s">of every byte before it</text>
+  <text x="30" y="370" text-anchor="start" class="h" fill="#6a6a6a">KINDS</text>
+  <rect x="110" y="350" width="69" height="30" rx="8" class="pill"/>
+  <text x="144.5" y="370" text-anchor="middle" class="s">Event</text>
+  <rect x="189" y="350" width="51" height="30" rx="8" class="pill"/>
+  <text x="214.5" y="370" text-anchor="middle" class="s">Gap</text>
+  <rect x="250" y="350" width="77" height="30" rx="8" class="pill"/>
+  <text x="288.5" y="370" text-anchor="middle" class="s">Lapped</text>
+  <rect x="337" y="350" width="69" height="30" rx="8" class="pill"/>
+  <text x="371.5" y="370" text-anchor="middle" class="s">Ended</text>
+  <rect x="416" y="350" width="60" height="30" rx="8" class="pill"/>
+  <text x="446.0" y="370" text-anchor="middle" class="s">Jump</text>
+  <rect x="486" y="350" width="60" height="30" rx="8" class="pill"/>
+  <text x="516.0" y="370" text-anchor="middle" class="s">Skip</text>
+  <text x="566" y="370" text-anchor="start" class="n">Gap, Lapped and Jump fit in one line</text>
+  <text x="30" y="440" text-anchor="start" class="h" fill="#6a6a6a">THE RING THE NIC WRITES INTO</text>
+  <rect x="30" y="465" width="180" height="64" rx="10" class="green"/>
+  <text x="120.0" y="492.0" text-anchor="middle" class="p">control line</text>
+  <text x="120.0" y="514.0" text-anchor="middle" class="s">consumed count</text>
+  <rect x="250" y="465" width="260" height="64" rx="0" class="used"/>
+  <text x="380" y="490" text-anchor="middle" class="s">consumed:</text>
+  <text x="380" y="512" text-anchor="middle" class="s">seal words zeroed</text>
+  <rect x="510" y="465" width="200" height="64" rx="0" class="cell"/>
+  <text x="610" y="503" text-anchor="middle" class="s">frame, seq n</text>
+  <rect x="710" y="465" width="300" height="64" rx="0" class="cell"/>
+  <text x="860" y="503" text-anchor="middle" class="s">frame, seq n+1</text>
+  <rect x="1010" y="465" width="150" height="64" rx="0" class="cell"/>
+  <text x="1085" y="503" text-anchor="middle" class="s">seq n+2</text>
+  <rect x="1160" y="465" width="40" height="64" rx="0" class="seal"/>
+  <text x="1180" y="503" text-anchor="middle" class="p">J</text>
+  <rect x="1200" y="465" width="140" height="64" rx="0" class="used"/>
+  <text x="1270" y="503" text-anchor="middle" class="s">left empty</text>
+  <path class="w" d="M510 430 V462" marker-end="url(#a)"/>
+  <text x="524" y="445" text-anchor="start" class="p">read position</text>
+  <path class="w" d="M1340 529 V575 H250 V532" marker-end="url(#a)"/>
+  <text x="795" y="597" text-anchor="middle" class="n">a frame that does not fit before the end: one Jump line, then offset 0</text>
+  <text x="700" y="650" text-anchor="middle" class="s">Zeroing the first and last word of each consumed line</text>
+  <text x="700" y="672" text-anchor="middle" class="s">keeps a seal from an earlier lap from ending a later frame</text>
+</svg>

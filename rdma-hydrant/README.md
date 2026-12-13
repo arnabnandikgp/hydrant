@@ -80,6 +80,15 @@ cargo run --release -p solana-hydrant --example solana-rdma -- receive 192.168.1
 
 ## How it works
 
+Diagrams, one mechanism each:
+
+- [Handshake](docs/handshake.svg): version 12 over TCP, then the first RDMA write.
+- [Frame and ring](docs/frame-and-ring.svg): 64-byte lines, seals, checksum, and how the ring wraps.
+- [Flow control and lapping](docs/lapping-and-flow-control.svg): free room, the consumed count, and a lapped reader.
+- [Head and slot readers](docs/head-vs-slot-readers.svg): one shared fan-out at the head, a seat per slot reader.
+- [Exporter lifecycle](docs/exporter-lifecycle.svg): door, serving and reaper threads, and how a stop ends them.
+- [Reader read path](docs/reader-read-path.svg): when a frame is delivered, and when the exporter is gone.
+
 Each reader connects over TCP. The reader allocates a ring sized for the largest event the journal can carry and registers it with its NIC. An event larger than the journal said it carries is not sent: the readers receive a gap that resumes past its position. A door thread runs every handshake and watches every reader's connection, and hands each new reader to one serving thread. A reader at the head joins the readers already there only while they follow the journal of the generation it was admitted to; when the directory holds another by then, the earlier readers are sent the end of theirs and the newcomer follows its own.
 
 The serving thread follows the journal once. It copies each event once into one staging buffer, frames it, and seals it at both ends with the exporter's key and one global sequence, so every reader receives the same bytes. For each reader it then posts one RDMA write per batch from that staging buffer into the reader's ring, and a jump or a lap is one inline write of a single line.

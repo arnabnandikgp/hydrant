@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1400 640" width="1400" height="640" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#1c2540"/>
+    </marker>
+    <style>
+      .t { font-size: 30px; font-weight: 700; fill: #1c2540; }
+      .h { font-size: 18px; font-weight: 700; }
+      .b { font-size: 20px; font-weight: 700; fill: #1c2540; }
+      .s { font-size: 16px; fill: #2c3552; }
+      .p { font-size: 16px; font-weight: 600; fill: #2c3552; }
+      .n { font-size: 15px; fill: #4a5270; }
+      .w { stroke: #1c2540; stroke-width: 2.5; fill: none; }
+      .thin { stroke: #8a8a8a; stroke-width: 1.5; fill: none; }
+      .life { stroke: #8a8a8a; stroke-width: 1.5; stroke-dasharray: 5 5; }
+      .blue { fill: #e8f0fc; stroke: #3b6fc4; stroke-width: 2; }
+      .green { fill: #e3f4dc; stroke: #4a9a3a; stroke-width: 2; }
+      .orange { fill: #fdebd9; stroke: #d9772b; stroke-width: 2; }
+      .gray { fill: #ececec; stroke: #8a8a8a; stroke-width: 2; }
+      .pill { fill: #ededf0; }
+      .cell { fill: #ffffff; stroke: #4a9a3a; stroke-width: 1.5; }
+      .seal { fill: #fdebd9; stroke: #d9772b; stroke-width: 1.5; }
+      .used { fill: #ececec; stroke: #8a8a8a; stroke-width: 1.5; }
+    </style>
+  </defs>
+
+  <rect width="1400" height="640" fill="#ffffff"/>
+  <text x="700.0" y="48" text-anchor="middle" class="t">Exporter: three threads, and how a stop ends them</text>
+  <rect x="30" y="125" width="150" height="70" rx="10" class="gray"/>
+  <text x="105.0" y="166.0" text-anchor="middle" class="p">TCP listener</text>
+  <rect x="250" y="110" width="270" height="100" rx="10" class="orange"/>
+  <text x="385.0" y="155.0" text-anchor="middle" class="b">DOOR THREAD</text>
+  <text x="385.0" y="177.0" text-anchor="middle" class="s">handshakes, TCP liveness</text>
+  <rect x="690" y="110" width="270" height="100" rx="10" class="orange"/>
+  <text x="825.0" y="155.0" text-anchor="middle" class="b">SERVING THREAD</text>
+  <text x="825.0" y="177.0" text-anchor="middle" class="s">runs inside serve()</text>
+  <rect x="1110" y="110" width="260" height="100" rx="10" class="orange"/>
+  <text x="1240.0" y="155.0" text-anchor="middle" class="b">REAPER THREAD</text>
+  <text x="1240.0" y="177.0" text-anchor="middle" class="s">destroys queue pairs</text>
+  <path class="w" d="M180 160 H248" marker-end="url(#a)"/>
+  <path class="w" d="M520 140 H688" marker-end="url(#a)"/>
+  <text x="604" y="130" text-anchor="middle" class="n">joined, left</text>
+  <path class="w" d="M688 185 H522" marker-end="url(#a)"/>
+  <text x="604" y="205" text-anchor="middle" class="n">turned away</text>
+  <path class="w" d="M960 140 H1108" marker-end="url(#a)"/>
+  <text x="1034" y="130" text-anchor="middle" class="n">readers to close</text>
+  <path class="w" d="M1108 185 H962" marker-end="url(#a)"/>
+  <text x="1034" y="205" text-anchor="middle" class="n">released</text>
+  <path class="w" d="M1240 210 V265 H385 V212" marker-end="url(#a)"/>
+  <text x="812" y="285" text-anchor="middle" class="n">gone: the door drops that reader&#x27;s TCP</text>
+  <text x="30" y="350" text-anchor="start" class="h" fill="#6a6a6a">AFTER stop()</text>
+  <rect x="30" y="380" width="240" height="76" rx="10" class="orange"/>
+  <text x="150.0" y="413.0" text-anchor="middle" class="p">stop()</text>
+  <text x="150.0" y="435.0" text-anchor="middle" class="s">door stops accepting</text>
+  <path class="w" d="M270 418 H298" marker-end="url(#a)"/>
+  <rect x="300" y="380" width="240" height="76" rx="10" class="orange"/>
+  <text x="420.0" y="413.0" text-anchor="middle" class="p">Ended staged</text>
+  <text x="420.0" y="435.0" text-anchor="middle" class="s">for every reader</text>
+  <path class="w" d="M540 418 H568" marker-end="url(#a)"/>
+  <rect x="570" y="380" width="240" height="76" rx="10" class="orange"/>
+  <text x="690.0" y="413.0" text-anchor="middle" class="p">up to 1 s</text>
+  <text x="690.0" y="435.0" text-anchor="middle" class="s">readers take the end</text>
+  <path class="w" d="M810 418 H838" marker-end="url(#a)"/>
+  <rect x="840" y="380" width="240" height="76" rx="10" class="orange"/>
+  <text x="960.0" y="413.0" text-anchor="middle" class="p">every reader closed</text>
+  <text x="960.0" y="435.0" text-anchor="middle" class="s">reaper destroys QPs</text>
+  <path class="w" d="M1080 418 H1108" marker-end="url(#a)"/>
+  <rect x="1110" y="380" width="240" height="76" rx="10" class="blue"/>
+  <text x="1230.0" y="413.0" text-anchor="middle" class="p">serve() returns</text>
+  <text x="1230.0" y="435.0" text-anchor="middle" class="s">threads joined</text>
+  <path class="w" d="M940 456 V508" marker-end="url(#a)"/>
+  <rect x="790" y="510" width="300" height="76" rx="10" class="gray"/>
+  <text x="940.0" y="543.0" text-anchor="middle" class="p">no QP destroyed for 2 s</text>
+  <text x="940.0" y="565.0" text-anchor="middle" class="s">TimedOut, staging stays mapped</text>
+  <path class="w" d="M1090 548 H1250 V458" marker-end="url(#a)"/>
+</svg>

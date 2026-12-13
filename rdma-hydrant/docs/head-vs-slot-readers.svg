@@ -1,0 +1,135 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1400 720" width="1400" height="720" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#1c2540"/>
+    </marker>
+    <style>
+      .t { font-size: 30px; font-weight: 700; fill: #1c2540; }
+      .h { font-size: 18px; font-weight: 700; }
+      .b { font-size: 20px; font-weight: 700; fill: #1c2540; }
+      .s { font-size: 16px; fill: #2c3552; }
+      .p { font-size: 16px; font-weight: 600; fill: #2c3552; }
+      .n { font-size: 15px; fill: #4a5270; }
+      .w { stroke: #1c2540; stroke-width: 2.5; fill: none; }
+      .thin { stroke: #8a8a8a; stroke-width: 1.5; fill: none; }
+      .life { stroke: #8a8a8a; stroke-width: 1.5; stroke-dasharray: 5 5; }
+      .blue { fill: #e8f0fc; stroke: #3b6fc4; stroke-width: 2; }
+      .green { fill: #e3f4dc; stroke: #4a9a3a; stroke-width: 2; }
+      .orange { fill: #fdebd9; stroke: #d9772b; stroke-width: 2; }
+      .gray { fill: #ececec; stroke: #8a8a8a; stroke-width: 2; }
+      .pill { fill: #ededf0; }
+      .cell { fill: #ffffff; stroke: #4a9a3a; stroke-width: 1.5; }
+      .seal { fill: #fdebd9; stroke: #d9772b; stroke-width: 1.5; }
+      .used { fill: #ececec; stroke: #8a8a8a; stroke-width: 1.5; }
+    </style>
+  </defs>
+
+  <rect width="1400" height="720" fill="#ffffff"/>
+  <text x="700.0" y="48" text-anchor="middle" class="t">Readers at the head share one fan-out; readers from a slot take a seat</text>
+  <rect x="30" y="80" width="640" height="610" rx="14" fill="#fafafa" stroke="#8a8a8a" stroke-width="2" stroke-dasharray="7 5"/>
+  <text x="46" y="106" text-anchor="start" class="h" fill="#6a6a6a">AT THE HEAD: Remote::connect</text>
+  <rect x="60" y="140" width="180" height="70" rx="10" class="green"/>
+  <text x="150.0" y="170.0" text-anchor="middle" class="b">JOURNAL</text>
+  <text x="150.0" y="192.0" text-anchor="middle" class="s">generation G1</text>
+  <rect x="280" y="140" width="160" height="70" rx="10" class="orange"/>
+  <text x="360.0" y="170.0" text-anchor="middle" class="p">follower</text>
+  <text x="360.0" y="192.0" text-anchor="middle" class="s">one</text>
+  <rect x="480" y="140" width="160" height="70" rx="10" class="green"/>
+  <text x="560.0" y="170.0" text-anchor="middle" class="p">staging</text>
+  <text x="560.0" y="192.0" text-anchor="middle" class="s">one copy</text>
+  <path class="w" d="M240 175 H278" marker-end="url(#a)"/>
+  <path class="w" d="M440 175 H478" marker-end="url(#a)"/>
+  <rect x="90" y="290" width="110" height="50" rx="10" class="blue"/>
+  <text x="145.0" y="321.0" text-anchor="middle" class="p">reader</text>
+  <path class="w" d="M560 210 V245 H145 V288" marker-end="url(#a)"/>
+  <rect x="220" y="290" width="110" height="50" rx="10" class="blue"/>
+  <text x="275.0" y="321.0" text-anchor="middle" class="p">reader</text>
+  <path class="w" d="M560 210 V245 H275 V288" marker-end="url(#a)"/>
+  <rect x="350" y="290" width="110" height="50" rx="10" class="blue"/>
+  <text x="405.0" y="321.0" text-anchor="middle" class="p">reader</text>
+  <path class="w" d="M560 210 V245 H405 V288" marker-end="url(#a)"/>
+  <rect x="480" y="290" width="110" height="50" rx="10" class="blue"/>
+  <text x="535.0" y="321.0" text-anchor="middle" class="p">reader</text>
+  <path class="w" d="M560 210 V245 H535 V288" marker-end="url(#a)"/>
+  <text x="610" y="320" text-anchor="middle" class="b">…</text>
+  <text x="350" y="372" text-anchor="middle" class="n">no cap; queue pairs share completion queues</text>
+  <text x="60" y="440" text-anchor="start" class="p">ANOTHER JOURNAL SHARED IN THE DIR</text>
+  <rect x="60" y="460" width="270" height="70" rx="10" class="orange"/>
+  <text x="195.0" y="490.0" text-anchor="middle" class="p">G1 readers sent Ended</text>
+  <text x="195.0" y="512.0" text-anchor="middle" class="s">then their fan-out goes</text>
+  <path class="w" d="M330 495 H368" marker-end="url(#a)"/>
+  <rect x="370" y="460" width="270" height="70" rx="10" class="orange"/>
+  <text x="505.0" y="490.0" text-anchor="middle" class="p">newcomer follows G2</text>
+  <text x="505.0" y="512.0" text-anchor="middle" class="s">its own fan-out</text>
+  <text x="350" y="580" text-anchor="middle" class="n">a reader at the head joins only while</text>
+  <text x="350" y="600" text-anchor="middle" class="n">the shared fan-out follows its generation</text>
+  <rect x="700" y="80" width="670" height="610" rx="14" fill="#fafafa" stroke="#8a8a8a" stroke-width="2" stroke-dasharray="7 5"/>
+  <text x="716" y="106" text-anchor="start" class="h" fill="#6a6a6a">FROM A SLOT: Remote::seek_to</text>
+  <rect x="730" y="130" width="26" height="26" rx="4" class="orange"/>
+  <rect x="764" y="130" width="26" height="26" rx="4" class="orange"/>
+  <rect x="798" y="130" width="26" height="26" rx="4" class="orange"/>
+  <rect x="832" y="130" width="26" height="26" rx="4" class="orange"/>
+  <rect x="866" y="130" width="26" height="26" rx="4" class="orange"/>
+  <rect x="900" y="130" width="26" height="26" rx="4" class="orange"/>
+  <rect x="934" y="130" width="26" height="26" rx="4" class="orange"/>
+  <rect x="968" y="130" width="26" height="26" rx="4" class="orange"/>
+  <rect x="730" y="164" width="26" height="26" rx="4" class="orange"/>
+  <rect x="764" y="164" width="26" height="26" rx="4" class="orange"/>
+  <rect x="798" y="164" width="26" height="26" rx="4" class="orange"/>
+  <rect x="832" y="164" width="26" height="26" rx="4" class="orange"/>
+  <rect x="866" y="164" width="26" height="26" rx="4" class="orange"/>
+  <rect x="900" y="164" width="26" height="26" rx="4" class="orange"/>
+  <rect x="934" y="164" width="26" height="26" rx="4" class="orange"/>
+  <rect x="968" y="164" width="26" height="26" rx="4" class="orange"/>
+  <rect x="730" y="198" width="26" height="26" rx="4" class="orange"/>
+  <rect x="764" y="198" width="26" height="26" rx="4" class="orange"/>
+  <rect x="798" y="198" width="26" height="26" rx="4" class="orange"/>
+  <rect x="832" y="198" width="26" height="26" rx="4" class="orange"/>
+  <rect x="866" y="198" width="26" height="26" rx="4" class="orange"/>
+  <rect x="900" y="198" width="26" height="26" rx="4" class="cell"/>
+  <rect x="934" y="198" width="26" height="26" rx="4" class="cell"/>
+  <rect x="968" y="198" width="26" height="26" rx="4" class="cell"/>
+  <rect x="730" y="232" width="26" height="26" rx="4" class="cell"/>
+  <rect x="764" y="232" width="26" height="26" rx="4" class="cell"/>
+  <rect x="798" y="232" width="26" height="26" rx="4" class="cell"/>
+  <rect x="832" y="232" width="26" height="26" rx="4" class="cell"/>
+  <rect x="866" y="232" width="26" height="26" rx="4" class="cell"/>
+  <rect x="900" y="232" width="26" height="26" rx="4" class="cell"/>
+  <rect x="934" y="232" width="26" height="26" rx="4" class="cell"/>
+  <rect x="968" y="232" width="26" height="26" rx="4" class="cell"/>
+  <text x="1010" y="150" text-anchor="start" class="s">32 seats unless</text>
+  <text x="1010" y="170" text-anchor="start" class="s">slot_readers says</text>
+  <text x="1010" y="205" text-anchor="start" class="s">none free:</text>
+  <rect x="1095" y="186" width="60" height="30" rx="8" class="pill"/>
+  <text x="1125.0" y="206" text-anchor="middle" class="s">busy</text>
+  <text x="1010" y="245" text-anchor="start" class="n">filled: taken</text>
+  <text x="730" y="290" text-anchor="start" class="p">EACH SEAT</text>
+  <rect x="730" y="305" width="190" height="64" rx="10" class="orange"/>
+  <text x="825.0" y="332.0" text-anchor="middle" class="p">own follower</text>
+  <text x="825.0" y="354.0" text-anchor="middle" class="s">at the slot</text>
+  <rect x="950" y="305" width="190" height="64" rx="10" class="green"/>
+  <text x="1045.0" y="332.0" text-anchor="middle" class="p">own staging</text>
+  <text x="1045.0" y="354.0" text-anchor="middle" class="s">own completion queue</text>
+  <rect x="1170" y="305" width="170" height="64" rx="10" class="blue"/>
+  <text x="1255.0" y="343.0" text-anchor="middle" class="p">reader</text>
+  <path class="w" d="M920 337 H948" marker-end="url(#a)"/>
+  <path class="w" d="M1140 337 H1168" marker-end="url(#a)"/>
+  <text x="730" y="430" text-anchor="start" class="p">SEEK AGAIN: SAME SEAT, NEW CONNECTION</text>
+  <rect x="730" y="450" width="260" height="64" rx="10" class="blue"/>
+  <text x="860.0" y="477.0" text-anchor="middle" class="p">new connection</text>
+  <text x="860.0" y="499.0" text-anchor="middle" class="s">shows the seat token</text>
+  <rect x="1080" y="450" width="260" height="64" rx="10" class="gray"/>
+  <text x="1210.0" y="477.0" text-anchor="middle" class="p">old connection</text>
+  <text x="1210.0" y="499.0" text-anchor="middle" class="s">closed, or cut after 10 s</text>
+  <path class="w" d="M990 482 H1078" marker-end="url(#a)"/>
+  <text x="1035" y="472" text-anchor="middle" class="n">replaces</text>
+  <rect x="730" y="545" width="94" height="30" rx="8" class="pill"/>
+  <text x="777.0" y="565" text-anchor="middle" class="s">settling</text>
+  <text x="840" y="565" text-anchor="start" class="s">retry every 2 ms, up to 500 ms</text>
+  <rect x="730" y="590" width="103" height="30" rx="8" class="pill"/>
+  <text x="781.5" y="610" text-anchor="middle" class="s">contested</text>
+  <text x="840" y="610" text-anchor="start" class="s">token shown twice: fail at once</text>
+  <rect x="730" y="635" width="94" height="30" rx="8" class="pill"/>
+  <text x="777.0" y="655" text-anchor="middle" class="s">reshared</text>
+  <text x="840" y="655" text-anchor="start" class="s">another journal by now: stay put</text>
+</svg>

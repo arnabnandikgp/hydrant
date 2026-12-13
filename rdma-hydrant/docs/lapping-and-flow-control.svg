@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1400 790" width="1400" height="790" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#1c2540"/>
+    </marker>
+    <style>
+      .t { font-size: 30px; font-weight: 700; fill: #1c2540; }
+      .h { font-size: 18px; font-weight: 700; }
+      .b { font-size: 20px; font-weight: 700; fill: #1c2540; }
+      .s { font-size: 16px; fill: #2c3552; }
+      .p { font-size: 16px; font-weight: 600; fill: #2c3552; }
+      .n { font-size: 15px; fill: #4a5270; }
+      .w { stroke: #1c2540; stroke-width: 2.5; fill: none; }
+      .thin { stroke: #8a8a8a; stroke-width: 1.5; fill: none; }
+      .life { stroke: #8a8a8a; stroke-width: 1.5; stroke-dasharray: 5 5; }
+      .blue { fill: #e8f0fc; stroke: #3b6fc4; stroke-width: 2; }
+      .green { fill: #e3f4dc; stroke: #4a9a3a; stroke-width: 2; }
+      .orange { fill: #fdebd9; stroke: #d9772b; stroke-width: 2; }
+      .gray { fill: #ececec; stroke: #8a8a8a; stroke-width: 2; }
+      .pill { fill: #ededf0; }
+      .cell { fill: #ffffff; stroke: #4a9a3a; stroke-width: 1.5; }
+      .seal { fill: #fdebd9; stroke: #d9772b; stroke-width: 1.5; }
+      .used { fill: #ececec; stroke: #8a8a8a; stroke-width: 1.5; }
+    </style>
+  </defs>
+
+  <rect width="1400" height="790" fill="#ffffff"/>
+  <text x="700.0" y="48" text-anchor="middle" class="t">Flow control and lapping: the exporter never waits for a reader</text>
+  <text x="30" y="100" text-anchor="start" class="h" fill="#6a6a6a">FLOW CONTROL, PER READER</text>
+  <rect x="30" y="140" width="230" height="80" rx="10" class="orange"/>
+  <text x="145.0" y="175.0" text-anchor="middle" class="b">EXPORTER</text>
+  <text x="145.0" y="197.0" text-anchor="middle" class="s">counts written, consumed</text>
+  <rect x="420" y="150" width="160" height="60" rx="0" class="used"/>
+  <text x="500" y="186" text-anchor="middle" class="s">consumed</text>
+  <rect x="580" y="150" width="340" height="60" rx="0" class="cell"/>
+  <text x="750" y="186" text-anchor="middle" class="s">written, not yet consumed</text>
+  <rect x="920" y="150" width="180" height="60" rx="0" class="green"/>
+  <text x="1010" y="186" text-anchor="middle" class="p">free</text>
+  <text x="760" y="236" text-anchor="middle" class="s">free = ring − (written − consumed)</text>
+  <path class="w" d="M260 180 H418" marker-end="url(#a)"/>
+  <text x="340" y="168" text-anchor="middle" class="p">writes free</text>
+  <text x="340" y="205" text-anchor="middle" class="p">room only</text>
+  <rect x="1140" y="150" width="220" height="60" rx="10" class="green"/>
+  <text x="1250.0" y="175.0" text-anchor="middle" class="p">control line</text>
+  <text x="1250.0" y="197.0" text-anchor="middle" class="s">consumed count</text>
+  <text x="1270" y="232" text-anchor="middle" class="n">reader stores it every</text>
+  <text x="1270" y="250" text-anchor="middle" class="n">quarter ring, and when idle</text>
+  <path class="w" d="M1170 210 V300 H145 V222" marker-end="url(#a)"/>
+  <text x="660" y="290" text-anchor="middle" class="p">RDMA READ of the consumed count when under half the ring is free</text>
+  <text x="30" y="360" text-anchor="start" class="h" fill="#6a6a6a">LAPPING: STAGING IS REUSED BEFORE READER B WAS SENT IT</text>
+  <text x="234" y="432" text-anchor="end" class="p">BEFORE</text>
+  <rect x="250" y="400" width="200" height="50" rx="0" class="cell"/>
+  <text x="350" y="431" text-anchor="middle" class="s">B&#x27;s next frames</text>
+  <rect x="450" y="400" width="130" height="50" rx="0" class="cell"/>
+  <rect x="580" y="400" width="130" height="50" rx="0" class="cell"/>
+  <rect x="710" y="400" width="130" height="50" rx="0" class="cell"/>
+  <rect x="840" y="400" width="130" height="50" rx="0" class="cell"/>
+  <rect x="970" y="400" width="130" height="50" rx="0" class="cell"/>
+  <text x="266" y="392" text-anchor="start" class="n">B sent up to here: its ring is full</text>
+  <path class="w" d="M252 396 V398" marker-end="url(#a)"/>
+  <text x="1096" y="392" text-anchor="end" class="n">A sent up to here</text>
+  <text x="234" y="522" text-anchor="end" class="p">AFTER</text>
+  <rect x="250" y="490" width="200" height="50" rx="0" class="used"/>
+  <text x="350" y="521" text-anchor="middle" class="s">reused</text>
+  <rect x="450" y="490" width="130" height="50" rx="0" class="cell"/>
+  <rect x="580" y="490" width="130" height="50" rx="0" class="cell"/>
+  <rect x="710" y="490" width="130" height="50" rx="0" class="cell"/>
+  <rect x="840" y="490" width="130" height="50" rx="0" class="cell"/>
+  <rect x="970" y="490" width="130" height="50" rx="0" class="cell"/>
+  <rect x="1100" y="490" width="130" height="50" rx="0" class="green"/>
+  <text x="1165" y="521" text-anchor="middle" class="s">next event</text>
+  <text x="350" y="562" text-anchor="middle" class="p">B is lapped</text>
+  <text x="1240" y="562" text-anchor="middle" class="n">staging is one ring long</text>
+  <rect x="30" y="610" width="240" height="72" rx="10" class="orange"/>
+  <text x="150.0" y="641.0" text-anchor="middle" class="p">B skipped</text>
+  <text x="150.0" y="663.0" text-anchor="middle" class="s">no writes meanwhile</text>
+  <path class="w" d="M270 646 H298" marker-end="url(#a)"/>
+  <rect x="300" y="610" width="240" height="72" rx="10" class="orange"/>
+  <text x="420.0" y="641.0" text-anchor="middle" class="p">B drains its ring</text>
+  <text x="420.0" y="663.0" text-anchor="middle" class="s">seen by RDMA READ</text>
+  <path class="w" d="M540 646 H568" marker-end="url(#a)"/>
+  <rect x="570" y="610" width="240" height="72" rx="10" class="orange"/>
+  <text x="690.0" y="641.0" text-anchor="middle" class="p">LAPPED line</text>
+  <text x="690.0" y="663.0" text-anchor="middle" class="s">resume position, next seq</text>
+  <path class="w" d="M810 646 H838" marker-end="url(#a)"/>
+  <rect x="840" y="610" width="240" height="72" rx="10" class="orange"/>
+  <text x="960.0" y="641.0" text-anchor="middle" class="p">B restarts</text>
+  <text x="960.0" y="663.0" text-anchor="middle" class="s">at the newest frame</text>
+  <path class="w" d="M1080 646 H1108" marker-end="url(#a)"/>
+  <rect x="1110" y="610" width="240" height="72" rx="10" class="blue"/>
+  <text x="1230.0" y="641.0" text-anchor="middle" class="p">Next::Lapped</text>
+  <text x="1230.0" y="663.0" text-anchor="middle" class="s">reader may seek back</text>
+  <text x="700" y="730" text-anchor="middle" class="n">The only wait: the NIC finishing a write it was handed.</text>
+  <text x="700" y="752" text-anchor="middle" class="n">A reader that leaves it unacknowledged past the ack timeout is cut.</text>
+</svg>
