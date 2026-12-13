@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1400 590" width="1400" height="590" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#1c2540"/>
+    </marker>
+    <style>
+      .t { font-size: 32px; font-weight: 700; fill: #1c2540; }
+      .h { font-size: 18px; font-weight: 700; }
+      .b { font-size: 20px; font-weight: 700; fill: #1c2540; }
+      .m { font-size: 17px; font-weight: 700; fill: #1c2540; }
+      .s { font-size: 15px; fill: #2c3552; }
+      .p { font-size: 16px; font-weight: 600; fill: #2c3552; }
+      .v { font-size: 15px; font-weight: 600; fill: #1c2540; }
+      .vh { font-size: 15px; font-weight: 600; fill: #1c2540; paint-order: stroke; stroke: #ffffff; stroke-width: 6px; stroke-linejoin: round; }
+      .n { font-size: 15px; font-style: italic; fill: #5a6378; }
+      .w { stroke: #1c2540; stroke-width: 2.5; fill: none; }
+      .thin { stroke: #1c2540; stroke-width: 2; fill: none; }
+      .d { stroke: #1c2540; stroke-width: 2; fill: none; stroke-dasharray: 6 4; }
+      .life { stroke: #8a8a8a; stroke-width: 2; fill: none; stroke-dasharray: 6 6; }
+      .zoom { stroke: #8a8a8a; stroke-width: 1.5; fill: none; stroke-dasharray: 4 4; }
+      .blue { fill: #e8f0fc; stroke: #3b6fc4; stroke-width: 2; }
+      .green { fill: #e3f4dc; stroke: #4a9a3a; stroke-width: 2; }
+      .orange { fill: #fdebd9; stroke: #d9772b; stroke-width: 2; }
+      .gray { fill: #ececec; stroke: #8a8a8a; stroke-width: 2; }
+      .retry { fill: #ffffff; stroke: #d9772b; stroke-width: 2; stroke-dasharray: 5 3; }
+      .cell { fill: #ffffff; stroke: #4a9a3a; stroke-width: 1.5; }
+      .full { fill: #b9e0aa; stroke: #4a9a3a; stroke-width: 1.5; }
+    </style>
+  </defs>
+  <rect width="1400" height="590" fill="#ffffff"/>
+
+  <text x="700" y="50" text-anchor="middle" class="t">Lanes to journal: assemble, order, report every loss</text>
+  <text x="700" y="78" text-anchor="middle" class="s">Inside the daemon's ring reader. Example: three lanes, publish times t1 &lt; t2 &lt; t3.</text>
+  <text x="40" y="120" class="h" fill="#1c2540">RING LANES</text>
+  <text x="430" y="120" class="h" fill="#1c2540">ASSEMBLE, PER LANE</text>
+  <text x="800" y="120" class="h" fill="#1c2540">ORDER BY PUBLISH TIME</text>
+  <text x="1150" y="120" class="h" fill="#1c2540">JOURNAL</text>
+  <text x="40" y="176" class="p">lane 0</text>
+  <rect x="110" y="148" width="90" height="44" rx="0" class="full"/>
+  <text x="155" y="176" text-anchor="middle" class="s">seq 4</text>
+  <path class="w" d="M200 170 H428" marker-end="url(#a)"/>
+  <text x="40" y="276" class="p">lane 1</text>
+  <rect x="110" y="248" width="90" height="44" rx="0" class="full"/>
+  <text x="155" y="276" text-anchor="middle" class="s">0 of 3</text>
+  <rect x="200" y="248" width="90" height="44" rx="0" class="full"/>
+  <text x="245" y="276" text-anchor="middle" class="s">1 of 3</text>
+  <rect x="290" y="248" width="90" height="44" rx="0" class="full"/>
+  <text x="335" y="276" text-anchor="middle" class="s">2 of 3</text>
+  <path class="w" d="M380 270 H428" marker-end="url(#a)"/>
+  <text x="40" y="376" class="p">lane 2</text>
+  <rect x="110" y="348" width="90" height="44" rx="0" class="full"/>
+  <text x="155" y="376" text-anchor="middle" class="s">seq 7</text>
+  <path class="w" d="M200 370 H428" marker-end="url(#a)"/>
+  <text x="110" y="426" class="n">each cell: nonce, seq, stamp,</text>
+  <text x="110" y="446" class="n">index and count</text>
+  <rect x="430" y="145" width="300" height="50" rx="10" class="orange"/>
+  <text x="580" y="177" text-anchor="middle" class="p">draft A, one cell</text>
+  <rect x="430" y="245" width="300" height="50" rx="10" class="orange"/>
+  <text x="580" y="277" text-anchor="middle" class="p">draft B, three cells</text>
+  <rect x="430" y="345" width="300" height="50" rx="10" class="orange"/>
+  <text x="580" y="377" text-anchor="middle" class="p">draft C; seq 7, expected 6</text>
+  <path class="w" d="M730 170 H798" marker-end="url(#a)"/>
+  <path class="w" d="M730 270 H798" marker-end="url(#a)"/>
+  <path class="w" d="M730 370 H798" marker-end="url(#a)"/>
+  <text x="430" y="430" class="n">cells written straight into</text>
+  <text x="430" y="450" class="n">a journal draft</text>
+  <rect x="800" y="145" width="290" height="250" rx="10" class="blue"/>
+  <text x="945" y="172" text-anchor="middle" class="p">held until no lane</text>
+  <text x="945" y="192" text-anchor="middle" class="p">can still send an earlier one</text>
+  <rect x="830" y="215" width="230" height="44" rx="6" class="cell"/>
+  <text x="945" y="243" text-anchor="middle" class="p">update B, t1</text>
+  <rect x="830" y="271" width="230" height="44" rx="6" class="cell"/>
+  <text x="945" y="299" text-anchor="middle" class="p">update C, t2</text>
+  <rect x="830" y="327" width="230" height="44" rx="6" class="cell"/>
+  <text x="945" y="355" text-anchor="middle" class="p">update A, t3</text>
+  <path class="w" d="M1090 270 H1148" marker-end="url(#a)"/>
+  <text x="1119" y="260" text-anchor="middle" class="v">commit</text>
+  <rect x="1150" y="145" width="220" height="50" rx="0" class="full"/>
+  <text x="1260" y="176" text-anchor="middle" class="p">event B</text>
+  <rect x="1150" y="201" width="220" height="50" rx="0" class="cell"/>
+  <text x="1260" y="232" text-anchor="middle" class="p">gap: Dropped 1</text>
+  <rect x="1150" y="257" width="220" height="50" rx="0" class="full"/>
+  <text x="1260" y="288" text-anchor="middle" class="p">event C</text>
+  <rect x="1150" y="313" width="220" height="50" rx="0" class="full"/>
+  <text x="1260" y="344" text-anchor="middle" class="p">event A</text>
+  <text x="1150" y="400" class="n">appended in this order</text>
+  <path class="thin" d="M30 480 H1370"/>
+  <text x="40" y="512" class="p">Every loss becomes one gap record:</text>
+  <rect x="40" y="530" width="270" height="32" rx="16" class="gray"/>
+  <text x="175" y="551" text-anchor="middle" class="p">seq skips: Dropped n</text>
+  <rect x="330" y="530" width="420" height="32" rx="16" class="gray"/>
+  <text x="540" y="551" text-anchor="middle" class="p">first head after attach: MissedBeforeAttach</text>
+  <rect x="770" y="530" width="420" height="32" rx="16" class="gray"/>
+  <text x="980" y="551" text-anchor="middle" class="p">bad cell, wrong order or no room: Torn</text>
+</svg>

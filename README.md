@@ -81,6 +81,15 @@ hydrant serves its clients outside the validator. The plugin serves them inside 
 
 Publisher threads write cells into a shared-memory ring. The daemon reads them and appends each update once to a sealed memfd journal. Readers on the same machine find it through links in the share dir and map it read-only: no socket, no serialisation. An idle reader either spins on its own core or parks on a futex that the daemon wakes through the bell.
 
+Diagrams, one mechanism each:
+
+- [Lanes to journal](docs/lanes-to-journal.svg): cells assembled per lane, ordered by publish time, every loss a gap.
+- [Journal layout](docs/journal-layout.svg): the memfd's control region, segments and large area.
+- [Attach](docs/attach.svg): the checks a reader makes before it trusts the share dir.
+- [Follower read](docs/follower-read.svg): copy, re-check, then trust.
+- [Park and wake](docs/park-and-wake.svg): why a parked reader never misses a wake-up.
+- [Ring reader restart](docs/ring-reader-restart.svg): when a restarted daemon takes the ring's slot back.
+
 ## Usage
 
 Three runnable examples (Linux, Rust 1.98.1 or later):

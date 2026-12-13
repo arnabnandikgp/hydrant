@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1400 600" width="1400" height="600" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#1c2540"/>
+    </marker>
+    <style>
+      .t { font-size: 32px; font-weight: 700; fill: #1c2540; }
+      .h { font-size: 18px; font-weight: 700; }
+      .b { font-size: 20px; font-weight: 700; fill: #1c2540; }
+      .m { font-size: 17px; font-weight: 700; fill: #1c2540; }
+      .s { font-size: 15px; fill: #2c3552; }
+      .p { font-size: 16px; font-weight: 600; fill: #2c3552; }
+      .v { font-size: 15px; font-weight: 600; fill: #1c2540; }
+      .n { font-size: 15px; font-style: italic; fill: #5a6378; }
+      .w { stroke: #1c2540; stroke-width: 2.5; fill: none; }
+      .thin { stroke: #1c2540; stroke-width: 2; fill: none; }
+      .d { stroke: #1c2540; stroke-width: 2; fill: none; stroke-dasharray: 6 4; }
+      .life { stroke: #8a8a8a; stroke-width: 2; fill: none; stroke-dasharray: 6 6; }
+      .zoom { stroke: #8a8a8a; stroke-width: 1.5; fill: none; stroke-dasharray: 4 4; }
+      .blue { fill: #e8f0fc; stroke: #3b6fc4; stroke-width: 2; }
+      .green { fill: #e3f4dc; stroke: #4a9a3a; stroke-width: 2; }
+      .orange { fill: #fdebd9; stroke: #d9772b; stroke-width: 2; }
+      .gray { fill: #ececec; stroke: #8a8a8a; stroke-width: 2; }
+      .retry { fill: #ffffff; stroke: #d9772b; stroke-width: 2; stroke-dasharray: 5 3; }
+      .cell { fill: #ffffff; stroke: #4a9a3a; stroke-width: 1.5; }
+      .full { fill: #b9e0aa; stroke: #4a9a3a; stroke-width: 1.5; }
+    </style>
+  </defs>
+  <rect width="1400" height="600" fill="#ffffff"/>
+
+  <text x="700" y="50" text-anchor="middle" class="t">Follower read: copy, re-check, then trust</text>
+  <text x="700" y="78" text-anchor="middle" class="s">Follower::next() in the reader process. The journal is another process's memory, mapped read-only.</text>
+  <rect x="30" y="172" width="110" height="56" rx="28" class="blue"/>
+  <text x="85" y="206" text-anchor="middle" class="b">next()</text>
+  <polygon points="166,200 250,144 334,200 250,256" class="blue"/>
+  <text x="250" y="196" text-anchor="middle" class="v">cursor</text>
+  <text x="250" y="215" text-anchor="middle" class="v">&lt; head?</text>
+  <polygon points="376,200 460,144 544,200 460,256" class="blue"/>
+  <text x="460" y="196" text-anchor="middle" class="v">segment</text>
+  <text x="460" y="215" text-anchor="middle" class="v">still kept?</text>
+  <rect x="600" y="166" width="140" height="68" rx="10" class="blue"/>
+  <text x="670" y="196" text-anchor="middle" class="m">copy record</text>
+  <text x="670" y="218" text-anchor="middle" class="s">into own slot</text>
+  <polygon points="796,200 880,144 964,200 880,256" class="blue"/>
+  <text x="880" y="196" text-anchor="middle" class="v">still kept</text>
+  <text x="880" y="215" text-anchor="middle" class="v">after copy?</text>
+  <polygon points="1006,200 1090,144 1174,200 1090,256" class="blue"/>
+  <text x="1090" y="196" text-anchor="middle" class="v">tags</text>
+  <text x="1090" y="215" text-anchor="middle" class="v">valid?</text>
+  <rect x="1220" y="160" width="160" height="80" rx="10" class="green"/>
+  <text x="1300" y="196" text-anchor="middle" class="m">Event or Gap</text>
+  <text x="1300" y="218" text-anchor="middle" class="s">cursor + 1</text>
+  <path class="w" d="M140 200 H164.0" marker-end="url(#a)"/>
+  <path class="w" d="M334.0 200 H374.0" marker-end="url(#a)"/>
+  <path class="w" d="M544.0 200 H598" marker-end="url(#a)"/>
+  <path class="w" d="M740 200 H794.0" marker-end="url(#a)"/>
+  <path class="w" d="M964.0 200 H1004.0" marker-end="url(#a)"/>
+  <path class="w" d="M1174.0 200 H1218" marker-end="url(#a)"/>
+  <text x="768" y="190" text-anchor="middle" class="v">fence</text>
+  <path class="w" d="M250 256.0 V358" marker-end="url(#a)"/>
+  <text x="260" y="286" class="v">no</text>
+  <rect x="160" y="360" width="180" height="70" rx="10" class="gray"/>
+  <text x="250" y="391" text-anchor="middle" class="m">Idle</text>
+  <text x="250" y="413" text-anchor="middle" class="s">Ended if closed</text>
+  <path class="w" d="M460 256.0 V358" marker-end="url(#a)"/>
+  <text x="470" y="286" class="v">no</text>
+  <path class="w" d="M880 256.0 V395 H610" marker-end="url(#a)"/>
+  <text x="890" y="286" class="v">no: evicted mid-copy</text>
+  <rect x="370" y="360" width="240" height="70" rx="10" class="orange"/>
+  <text x="490" y="391" text-anchor="middle" class="m">Lapped { resume }</text>
+  <text x="490" y="413" text-anchor="middle" class="s">cursor jumps to the tail</text>
+  <path class="w" d="M1090 256.0 V358" marker-end="url(#a)"/>
+  <text x="1100" y="286" class="v">no</text>
+  <rect x="1000" y="360" width="180" height="70" rx="10" class="gray"/>
+  <text x="1090" y="391" text-anchor="middle" class="m">Gone</text>
+  <text x="1090" y="413" text-anchor="middle" class="s">nothing more is read</text>
+  <text x="490" y="460" text-anchor="middle" class="n">resume = complete_from, the replay floor</text>
+  <text x="30" y="526" class="p">payload, on request:</text>
+  <rect x="210" y="490" width="250" height="60" rx="10" class="blue"/>
+  <text x="335" y="516" text-anchor="middle" class="m">copy(range)</text>
+  <text x="335" y="538" text-anchor="middle" class="s">mapped copy, or pread if large</text>
+  <path class="w" d="M460 520 H558" marker-end="url(#a)"/>
+  <polygon points="560,520 650,475 740,520 650,565" class="blue"/>
+  <text x="650" y="516" text-anchor="middle" class="v">still kept</text>
+  <text x="650" y="535" text-anchor="middle" class="v">after copy?</text>
+  <path class="w" d="M740 520 H858" marker-end="url(#a)"/>
+  <text x="799" y="510" text-anchor="middle" class="v">yes</text>
+  <rect x="860" y="494" width="150" height="52" rx="10" class="green"/>
+  <text x="935" y="527" text-anchor="middle" class="m">Whole</text>
+  <path class="thin" d="M650 565 V578"/>
+  <path class="thin" d="M650 578 H1135 V548" marker-end="url(#a)"/>
+  <text x="900" y="572" text-anchor="middle" class="v">no</text>
+  <rect x="1060" y="494" width="150" height="52" rx="10" class="orange"/>
+  <text x="1135" y="527" text-anchor="middle" class="m">Lapped</text>
+</svg>

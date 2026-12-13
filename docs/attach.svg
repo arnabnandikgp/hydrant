@@ -1,0 +1,108 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1400 640" width="1400" height="640" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#1c2540"/>
+    </marker>
+    <style>
+      .t { font-size: 32px; font-weight: 700; fill: #1c2540; }
+      .h { font-size: 18px; font-weight: 700; }
+      .b { font-size: 20px; font-weight: 700; fill: #1c2540; }
+      .m { font-size: 17px; font-weight: 700; fill: #1c2540; }
+      .s { font-size: 15px; fill: #2c3552; }
+      .p { font-size: 16px; font-weight: 600; fill: #2c3552; }
+      .v { font-size: 15px; font-weight: 600; fill: #1c2540; }
+      .n { font-size: 15px; font-style: italic; fill: #5a6378; }
+      .w { stroke: #1c2540; stroke-width: 2.5; fill: none; }
+      .thin { stroke: #1c2540; stroke-width: 2; fill: none; }
+      .d { stroke: #1c2540; stroke-width: 2; fill: none; stroke-dasharray: 6 4; }
+      .life { stroke: #8a8a8a; stroke-width: 2; fill: none; stroke-dasharray: 6 6; }
+      .zoom { stroke: #8a8a8a; stroke-width: 1.5; fill: none; stroke-dasharray: 4 4; }
+      .blue { fill: #e8f0fc; stroke: #3b6fc4; stroke-width: 2; }
+      .green { fill: #e3f4dc; stroke: #4a9a3a; stroke-width: 2; }
+      .orange { fill: #fdebd9; stroke: #d9772b; stroke-width: 2; }
+      .gray { fill: #ececec; stroke: #8a8a8a; stroke-width: 2; }
+      .retry { fill: #ffffff; stroke: #d9772b; stroke-width: 2; stroke-dasharray: 5 3; }
+      .cell { fill: #ffffff; stroke: #4a9a3a; stroke-width: 1.5; }
+      .full { fill: #b9e0aa; stroke: #4a9a3a; stroke-width: 1.5; }
+    </style>
+  </defs>
+  <rect width="1400" height="640" fill="#ffffff"/>
+
+  <text x="700" y="50" text-anchor="middle" class="t">Attach: trust the share dir only after checking it</text>
+  <text x="700" y="78" text-anchor="middle" class="s">Follower::attach(dir) in the reader process. Every "no" ends in a retry or a refusal.</text>
+  <rect x="35" y="154" width="190" height="72" rx="10" class="blue"/>
+  <text x="130" y="186" text-anchor="middle" class="m">open journal</text>
+  <text x="130" y="208" text-anchor="middle" class="s">link in share dir</text>
+  <polygon points="292,190 390,134 488,190 390,246" class="blue"/>
+  <text x="390" y="186" text-anchor="middle" class="v">names /proc/</text>
+  <text x="390" y="205" text-anchor="middle" class="v">&lt;pid&gt;/fd/&lt;n&gt;?</text>
+  <polygon points="552,190 650,134 748,190 650,246" class="blue"/>
+  <text x="650" y="186" text-anchor="middle" class="v">same file</text>
+  <text x="650" y="205" text-anchor="middle" class="v">when reopened?</text>
+  <polygon points="812,190 910,134 1008,190 910,246" class="blue"/>
+  <text x="910" y="186" text-anchor="middle" class="v">sealed, and</text>
+  <text x="910" y="205" text-anchor="middle" class="v">at least 2 MiB?</text>
+  <polygon points="1072,190 1170,134 1268,190 1170,246" class="blue"/>
+  <text x="1170" y="186" text-anchor="middle" class="v">bell link:</text>
+  <text x="1170" y="205" text-anchor="middle" class="v">same pid?</text>
+  <path class="w" d="M225 190 H290.0" marker-end="url(#a)"/>
+  <path class="w" d="M488.0 190 H550.0" marker-end="url(#a)"/>
+  <path class="w" d="M748.0 190 H810.0" marker-end="url(#a)"/>
+  <path class="w" d="M1008.0 190 H1070.0" marker-end="url(#a)"/>
+  <text x="520" y="180" text-anchor="middle" class="v">pidfd</text>
+  <path class="thin" d="M390 246.0 V280" marker-end="url(#a)"/>
+  <text x="398" y="266" class="v">no</text>
+  <rect x="340" y="282" width="100" height="32" rx="16" class="gray"/>
+  <text x="390" y="303" text-anchor="middle" class="p">refuse</text>
+  <path class="thin" d="M650 246.0 V280" marker-end="url(#a)"/>
+  <text x="658" y="266" class="v">no</text>
+  <rect x="600" y="282" width="100" height="32" rx="16" class="retry"/>
+  <text x="650" y="303" text-anchor="middle" class="p">retry</text>
+  <path class="thin" d="M910 246.0 V280" marker-end="url(#a)"/>
+  <text x="918" y="266" class="v">no</text>
+  <rect x="860" y="282" width="100" height="32" rx="16" class="gray"/>
+  <text x="910" y="303" text-anchor="middle" class="p">refuse</text>
+  <path class="thin" d="M1170 246.0 V280" marker-end="url(#a)"/>
+  <text x="1178" y="266" class="v">no</text>
+  <rect x="1120" y="282" width="100" height="32" rx="16" class="retry"/>
+  <text x="1170" y="303" text-anchor="middle" class="p">retry</text>
+  <path class="w" d="M1268.0 190 H1380 V440 H1270.0" marker-end="url(#a)"/>
+  <polygon points="1072,440 1170,384 1268,440 1170,496" class="blue"/>
+  <text x="1170" y="436" text-anchor="middle" class="v">bell sealed,</text>
+  <text x="1170" y="455" text-anchor="middle" class="v">magic, version?</text>
+  <rect x="815" y="404" width="190" height="72" rx="10" class="blue"/>
+  <text x="910" y="436" text-anchor="middle" class="m">map journal</text>
+  <text x="910" y="458" text-anchor="middle" class="s">read-only, to large_at</text>
+  <polygon points="552,440 650,384 748,440 650,496" class="blue"/>
+  <text x="650" y="436" text-anchor="middle" class="v">bell generation</text>
+  <text x="650" y="455" text-anchor="middle" class="v">= journal's?</text>
+  <polygon points="292,440 390,384 488,440 390,496" class="blue"/>
+  <text x="390" y="436" text-anchor="middle" class="v">magic, version,</text>
+  <text x="390" y="455" text-anchor="middle" class="v">schema, size?</text>
+  <rect x="35" y="404" width="190" height="72" rx="10" class="green"/>
+  <text x="130" y="436" text-anchor="middle" class="m">attached</text>
+  <text x="130" y="458" text-anchor="middle" class="s">cursor at the head</text>
+  <path class="w" d="M1072.0 440 H1007" marker-end="url(#a)"/>
+  <path class="w" d="M815 440 H750.0" marker-end="url(#a)"/>
+  <path class="w" d="M552.0 440 H490.0" marker-end="url(#a)"/>
+  <path class="w" d="M292.0 440 H227" marker-end="url(#a)"/>
+  <path class="thin" d="M1170 496.0 V530" marker-end="url(#a)"/>
+  <text x="1178" y="516" class="v">no</text>
+  <rect x="1120" y="532" width="100" height="32" rx="16" class="gray"/>
+  <text x="1170" y="553" text-anchor="middle" class="p">refuse</text>
+  <path class="thin" d="M650 496.0 V530" marker-end="url(#a)"/>
+  <text x="658" y="516" class="v">no</text>
+  <rect x="600" y="532" width="100" height="32" rx="16" class="retry"/>
+  <text x="650" y="553" text-anchor="middle" class="p">retry</text>
+  <path class="thin" d="M390 496.0 V530" marker-end="url(#a)"/>
+  <text x="398" y="516" class="v">no</text>
+  <rect x="340" y="532" width="100" height="32" rx="16" class="gray"/>
+  <text x="390" y="553" text-anchor="middle" class="p">refuse</text>
+  <path class="thin" d="M30 590 H1370"/>
+  <rect x="30" y="590" width="100" height="32" rx="16" class="retry"/>
+  <text x="80" y="611" text-anchor="middle" class="p">retry</text>
+  <text x="142" y="611" class="s">files changed mid-attach: start over, at most 3 tries</text>
+  <rect x="760" y="590" width="100" height="32" rx="16" class="gray"/>
+  <text x="810" y="611" text-anchor="middle" class="p">refuse</text>
+  <text x="872" y="611" class="s">Mismatch: this journal is not one it can read</text>
+</svg>
