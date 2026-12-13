@@ -3,7 +3,10 @@ use {
         AttachError, Copied, Ended, Follower, JournalConfig, Next, Opened, Parked, Plain, Share,
         SweepStats, Why, Writer,
         bell::tag,
-        follower::{geometry::LARGE_AT_AT, same_box::SameBox},
+        follower::{
+            geometry::{LARGE_AT_AT, SEGMENT_BYTES_AT},
+            same_box::SameBox,
+        },
         open,
     },
     std::{
@@ -544,6 +547,50 @@ fn a_follower_maps_the_journal_only_up_to_its_large_area_and_reads_a_large_updat
     let mut payload = vec![0; len];
     assert_eq!(follower.copy(0..len, &mut payload), Copied::Whole);
     assert_eq!(payload, [MARK; LARGE]);
+    drop(writer);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The default journal of `solana-hydrant` at a tenth: its 10 GiB budget makes segments of 32 MiB, twice the 16 MiB slots of its 10 MiB accounts, and a budget of 1 GiB makes segments of 4 MiB, twice the 2 MiB slots of updates of 1 MiB.
+#[test]
+fn a_journal_with_segments_larger_than_its_largest_slot_bounds_its_payloads_by_the_slot() {
+    const SEGMENTED_BUDGET: usize = 1 << 30;
+    const UPDATE: usize = 1 << 20;
+    const SLOT: usize = 2 << 20;
+    const SEGMENT: u64 = 4 << 20;
+    const MARK: u8 = 0x5A;
+    let dir = scratch();
+    let Opened {
+        mut writer,
+        ports: _ports,
+        observer: _observer,
+    } = open::<Tick>(JournalConfig {
+        budget: SEGMENTED_BUDGET,
+        largest_update: UPDATE,
+        open_drafts: 1,
+        share: Some(Share {
+            dir: dir.clone(),
+            schema: SCHEMA,
+        }),
+        ..JournalConfig::default()
+    })
+    .unwrap();
+    let journal = File::open(dir.join("journal")).unwrap();
+    let mut follower = attach(&dir);
+
+    writer.put(&vec![MARK; SLOT], Tick(1), 1);
+    writer.end_sweep(SweepStats::default());
+    let Next::Event(event) = follower.next() else {
+        panic!("an update")
+    };
+    let len = event.len;
+    let mut payload = Vec::new();
+
+    assert_eq!(word_at(&journal, SEGMENT_BYTES_AT), SEGMENT);
+    assert_eq!(follower.largest_payload(), SLOT);
+    assert_eq!(len, SLOT);
+    assert_eq!(follower.copy_into(0..len, &mut payload), Copied::Whole);
+    assert!(payload.iter().all(|byte| *byte == MARK));
     drop(writer);
     let _ = fs::remove_dir_all(&dir);
 }

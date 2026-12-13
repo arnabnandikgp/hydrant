@@ -12,7 +12,7 @@ mod tests;
 
 use {
     super::{
-        CLOSED, SEQ_MASK,
+        CLOSED, INLINE_RESERVATION_MAX, SEQ_MASK,
         header::SHUTDOWN,
         record::{Cause, Ended, Kind, Meta, Payload, Record},
     },
@@ -47,6 +47,7 @@ const LARGE_TAG: u32 = 1;
 const EVENT_TAG: u32 = 0;
 const GAP_TAG: u32 = 1;
 const LARGEST_RECORDED: u64 = u32::MAX as u64;
+const LARGEST_INLINE: u64 = INLINE_RESERVATION_MAX as u64;
 const UNREADABLE: u64 = u64::MAX;
 
 const _: () = {
@@ -395,11 +396,14 @@ impl<M: Plain, T: Transport> Follower<M, T> {
         self.geometry.generation
     }
 
-    /// An upper bound, in bytes, on the payload of any record of this journal, to size buffers with.
+    /// An upper bound, in bytes, on the payload of any event whose bytes [`copy`](Self::copy) can read, to size buffers with: a longer one is refused.
+    ///
+    /// A payload lies in its segment or in the large area. In a segment it is a draft of at most the inline reservation of 16 KiB, which keeps its length when it is relocated or carried to the open segment, so `copy` reads no more there however large the segments are. In the large area it lies in one slot, so it is at most the largest slot, the power of two the largest update and 16 KiB round up to. A journal without a large area has its large payloads refused.
     pub fn largest_payload(&self) -> usize {
         let geometry = &self.geometry;
         let large = geometry.large.as_ref().map_or(0, |_| geometry.large_slot);
-        large.max(geometry.segment_bytes).min(LARGEST_RECORDED) as usize
+        let inline = LARGEST_INLINE.min(geometry.segment_bytes);
+        large.max(inline).min(LARGEST_RECORDED) as usize
     }
 
     fn reach(&self, range: &Range<usize>) -> Option<(Held, u64)> {
@@ -640,7 +644,8 @@ impl<M: Plain, T: Transport> Follower<M, T> {
         match payload.is_large() {
             false => {
                 let offset = u64::from(payload.offset);
-                (offset.checked_add(len)? <= geometry.segment_bytes)
+                let inside = offset.checked_add(len)? <= geometry.segment_bytes;
+                (inside && len <= LARGEST_INLINE)
                     .then(|| geometry.segment_at(held.slot) + offset + start)
             }
             true => {

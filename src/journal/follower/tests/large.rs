@@ -256,3 +256,85 @@ mod without_sharing {
         assert!(matches!(follower.next(), Next::Event(event) if *event.meta == Id(1)));
     }
 }
+
+mod in_a_large_area {
+    use {
+        super::super::{BIG, Id, SMALL},
+        crate::journal::{
+            INLINE_RESERVATION_MAX, Opened, PIN_SLOTS, SweepStats,
+            follower::{Copied, Follower, Next, memory::Memory},
+            open_tiny_with_slots,
+        },
+        std::sync::atomic::Ordering::Relaxed,
+    };
+
+    const SEGMENT: usize = 1 << 20;
+    const POOL: usize = 8 + PIN_SLOTS;
+    const LARGEST_SLOT: usize = 64 << 10;
+    const PAYLOAD_OFFSET_AT: usize = 24;
+    const PAYLOAD_LEN_AT: usize = 28;
+
+    fn journal() -> Opened<Id> {
+        open_tiny_with_slots::<Id>(SEGMENT, POOL, LARGEST_SLOT, 1)
+    }
+
+    #[test]
+    fn the_largest_payload_is_the_largest_slot_of_the_large_area_and_not_a_larger_segment() {
+        let Opened {
+            mut writer,
+            observer,
+            ports: _ports,
+        } = journal();
+        let mut follower = Follower::<Id, _>::over(Memory::of(&observer), 0).unwrap();
+        writer.put(&vec![7; LARGEST_SLOT], Id(0), 0);
+        writer.put(&[8; BIG], Id(1), 1);
+        writer.end_sweep(SweepStats::default());
+        let largest = follower.largest_payload();
+
+        let next = follower.next();
+        let Next::Event(event) = next else {
+            panic!("{next:?}");
+        };
+        let len = event.len;
+        let mut out = vec![0; len];
+
+        assert_eq!(largest, LARGEST_SLOT);
+        assert_eq!(len, LARGEST_SLOT);
+        assert_eq!(follower.copy(0..len, &mut out), Copied::Whole);
+        assert!(out.iter().all(|byte| *byte == 7));
+    }
+
+    #[test]
+    fn an_inline_payload_longer_than_the_inline_reservation_is_refused_though_its_segment_holds_it()
+    {
+        let Opened {
+            mut writer,
+            observer,
+            ports: _ports,
+        } = journal();
+        let mut follower = Follower::<Id, _>::over(Memory::of(&observer), 0).unwrap();
+        writer.put(&[8; SMALL], Id(0), 0);
+        writer.end_sweep(SweepStats::default());
+        let layout = &observer.journal.layout;
+        let record = follower
+            .geometry
+            .segment_at(layout.table[0].load(Relaxed) as usize) as usize;
+        let poke = |at: usize, value: u32| {
+            // SAFETY: the word lies in the first record of the region, aligned, and nothing else touches it during the test
+            unsafe { layout.region.at(record + at).cast::<u32>().write(value) };
+        };
+        poke(PAYLOAD_OFFSET_AT, 0);
+        poke(PAYLOAD_LEN_AT, INLINE_RESERVATION_MAX as u32 + 1);
+
+        let next = follower.next();
+        let Next::Event(event) = next else {
+            panic!("{next:?}");
+        };
+        let len = event.len;
+        let mut out = vec![0; len];
+
+        assert_eq!(len, INLINE_RESERVATION_MAX + 1);
+        assert_eq!(follower.copy(0..len, &mut out), Copied::Refused);
+        assert!(out.iter().all(|byte| *byte == 0));
+    }
+}
