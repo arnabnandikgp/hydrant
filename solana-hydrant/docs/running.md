@@ -195,6 +195,7 @@ Replay window = usable journal bytes / bytes per second of traffic.
 - All updates under 16 KiB: `window_seconds = usable / (updates_per_second x 384 + data_bytes_per_second)`.
 - All data in updates over 16 KiB: at most `usable / (updates_per_second x 128 + 2 x 1.125 x data_bytes_per_second)`.
 - Slots = seconds / 0.4.
+- An RDMA reader's landing ring does not grow with the budget. It is the smallest power of two that holds two of the largest updates with their framing, each counted as its size plus 16 KiB rounded up to a power of two: 64 MiB for 10 MiB accounts.
 
 Mainnet example (one 60 s capture, December 2026: 63.4 MB/s account data, 8,300 updates/s, 400 ms slots). Costs: 66.6 MB/s and 143.7 MB/s. 8 shards (1 shard adds under 7 %):
 

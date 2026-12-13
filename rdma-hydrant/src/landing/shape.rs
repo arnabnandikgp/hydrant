@@ -70,6 +70,14 @@ mod tests {
     }
 
     #[test]
+    fn a_journal_whose_largest_slot_is_sixteen_mib_is_offered_a_ring_of_sixty_four_mib() {
+        let offered = Shape::offered::<[u8; 128]>(16 << 20);
+
+        assert_eq!(offered.capacity(), 64 << 20);
+        assert!(offered.largest_frame() > 16 << 20);
+    }
+
+    #[test]
     fn a_ring_above_the_largest_or_too_small_for_its_frame_is_refused() {
         assert_eq!(Shape::new(2 * LARGEST_RING, LINE), None);
         assert_eq!(Shape::new(LARGEST_RING, LARGEST_RING), None);
