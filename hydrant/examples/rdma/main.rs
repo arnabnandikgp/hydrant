@@ -6,7 +6,7 @@ use {
     clap::Parser,
     event::Message,
     hydrant::Pumped,
-    rdma_hydrant::{Exporter, Pace, Secret},
+    hydrant_rdma::{Exporter, Pace, Secret},
     std::{
         error::Error,
         io,

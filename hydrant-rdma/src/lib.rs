@@ -29,7 +29,7 @@
 //!         journal::Plain,
 //!         wincode::{SchemaRead, SchemaWrite},
 //!     },
-//!     rdma_hydrant::{Exporter, Pace, Remote},
+//!     hydrant_rdma::{Exporter, Pace, Remote},
 //!     std::{error::Error, path::Path},
 //! };
 //!

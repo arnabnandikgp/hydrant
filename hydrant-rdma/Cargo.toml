@@ -1,5 +1,5 @@
 [package]
-name = "rdma-hydrant"
+name = "hydrant-rdma"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

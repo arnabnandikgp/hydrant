@@ -5,7 +5,7 @@ use {
         many::{self, Fleet},
     },
     clap::{Parser, Subcommand},
-    rdma_hydrant::Pace,
+    hydrant_rdma::Pace,
     std::{error::Error, net::SocketAddr, path::PathBuf},
 };
 

@@ -1,7 +1,7 @@
 use {
     crate::event::Message,
     hydrant::{Received, Subscriber},
-    rdma_hydrant::{Remote, Secret},
+    hydrant_rdma::{Remote, Secret},
     std::{error::Error, net::SocketAddr},
 };
 

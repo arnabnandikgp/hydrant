@@ -589,8 +589,8 @@ dependencies = [
  "clap",
  "crossbeam-utils",
  "hydrant-grpc",
+ "hydrant-rdma",
  "libc",
- "rdma-hydrant",
  "tokio",
 ]
 
@@ -614,6 +614,15 @@ dependencies = [
  "tonic",
  "tonic-prost",
  "zstd",
+]
+
+[[package]]
+name = "hydrant-rdma"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "hydrant",
+ "libc",
 ]
 
 [[package]]
@@ -1121,15 +1130,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 
 [[package]]
-name = "rdma-hydrant"
-version = "0.1.0"
-dependencies = [
- "clap",
- "hydrant",
- "libc",
-]
-
-[[package]]
 name = "redox_syscall"
 version = "0.5.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1374,12 +1374,12 @@ dependencies = [
  "http-body",
  "hydrant",
  "hydrant-grpc",
+ "hydrant-rdma",
  "hyper",
  "hyper-util",
  "libc",
  "prost",
  "prost-types",
- "rdma-hydrant",
  "rustls",
  "solana-pubkey",
  "solana-signature",

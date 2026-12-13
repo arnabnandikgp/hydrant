@@ -1,7 +1,7 @@
 use {
     crate::{export::when_exported, mix::HUGE_BYTES, stamp::Stamp},
     hydrant::journal::{Copied, Next, Source},
-    rdma_hydrant::{ConnectError, Remote, landing::Payloads},
+    hydrant_rdma::{ConnectError, Remote, landing::Payloads},
     std::{
         error::Error,
         net::SocketAddr,

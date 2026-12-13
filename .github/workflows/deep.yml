@@ -31,7 +31,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: |
           cargo +$NIGHTLY miri test -p hydrant --lib -- journal:: shard:: ring::lanes:: ring::ledger:: racy:: ring::cell::
-          cargo +$NIGHTLY miri test -p rdma-hydrant --lib
+          cargo +$NIGHTLY miri test -p hydrant-rdma --lib
         env:
           MIRIFLAGS: -Zmiri-tree-borrows -Zmiri-strict-provenance -Zmiri-disable-isolation
       # Stacked Borrows, the default: a copy or a load out of memory behind a shared reference asks for no permission to write it

@@ -925,7 +925,7 @@ mod tests {
 
     fn guarded() -> Admission<u64> {
         Admission {
-            share: std::env::temp_dir().join(format!("rdma-hydrant-unshared-{}", process::id())),
+            share: std::env::temp_dir().join(format!("hydrant-rdma-unshared-{}", process::id())),
             key: Key::random(),
             secret: Some(secret(SECRET_BYTE)),
             devices: Vec::new(),
@@ -1066,7 +1066,7 @@ mod tests {
 
     impl OneSeat {
         fn over(name: &str) -> Self {
-            let dir = std::env::temp_dir().join(format!("rdma-hydrant-{name}-{}", process::id()));
+            let dir = std::env::temp_dir().join(format!("hydrant-rdma-{name}-{}", process::id()));
             let _ = fs::remove_dir_all(&dir);
             let writer = Self::journal(&dir);
             let listener = TcpListener::bind((test_address(), 0)).unwrap();

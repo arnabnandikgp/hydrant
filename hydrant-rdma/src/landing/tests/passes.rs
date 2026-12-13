@@ -3,7 +3,7 @@
 //! It runs only when asked, on a quiet machine and pinned to one core:
 //!
 //! ```text
-//! RDMA_HYDRANT_MEASURE=1 taskset -c 5 cargo test -p rdma-hydrant --release --lib passes -- --ignored --nocapture
+//! HYDRANT_RDMA_MEASURE=1 taskset -c 5 cargo test -p hydrant-rdma --release --lib passes -- --ignored --nocapture
 //! ```
 //!
 //! Cold walks a ring far larger than the caches from one end to the other, as a reader walks its own, so no frame is in a cache when it is reached. Hot reads the same frame every time.
@@ -26,7 +26,7 @@ use {
     },
 };
 
-const MEASURE: &str = "RDMA_HYDRANT_MEASURE";
+const MEASURE: &str = "HYDRANT_RDMA_MEASURE";
 const RING: usize = 1 << 30;
 const STAGING: usize = 4 << 20;
 const FRAMES: [usize; 3] = [1 << 10, 64 << 10, 1 << 20];
@@ -221,7 +221,7 @@ fn spread(bench: &mut Bench, pass: Pass, frame: usize, cold: bool) -> [Duration;
 }
 
 #[test]
-#[ignore = "a measurement, run in release with RDMA_HYDRANT_MEASURE set"]
+#[ignore = "a measurement, run in release with HYDRANT_RDMA_MEASURE set"]
 fn the_passes_over_a_frame_cost_each_side_this_much() {
     if env::var_os(MEASURE).is_none() {
         return;

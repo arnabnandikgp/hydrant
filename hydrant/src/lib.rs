@@ -1,6 +1,6 @@
 //! Streams events from one process to many readers through shared memory.
 //!
-//! A publisher thread copies an event, a fixed-size header and a payload of bytes, into a shared-memory ring and returns without waiting for any reader. One pump thread reads the ring, puts the events of every publishing thread in one order and appends them to a journal. Readers follow the journal: ports in the pump's own process, followers that map it from other processes of the same machine, and, through the `hydrant-grpc` and `rdma-hydrant` crates, clients on other machines. A reader that missed events is told so, with the position to resume from, and never receives a damaged or reordered stream without a record that says where.
+//! A publisher thread copies an event, a fixed-size header and a payload of bytes, into a shared-memory ring and returns without waiting for any reader. One pump thread reads the ring, puts the events of every publishing thread in one order and appends them to a journal. Readers follow the journal: ports in the pump's own process, followers that map it from other processes of the same machine, and, through the `hydrant-grpc` and `hydrant-rdma` crates, clients on other machines. A reader that missed events is told so, with the position to resume from, and never receives a damaged or reordered stream without a record that says where.
 //!
 //! # The pieces
 //!
@@ -63,7 +63,7 @@
 //!
 //! # Further reading
 //!
-//! - [`README.md`](https://github.com/loocapro/hydrant/blob/main/README.md) has the measurements and the runnable examples, and each of `solana-hydrant`, `hydrant-grpc` and `rdma-hydrant` has a README of its own.
+//! - [`README.md`](https://github.com/loocapro/hydrant/blob/main/README.md) has the measurements and the runnable examples, and each of `solana-hydrant`, `hydrant-grpc` and `hydrant-rdma` has a README of its own.
 //! - [`INVARIANTS.md`](https://github.com/loocapro/hydrant/blob/main/INVARIANTS.md) lists every operation that could panic outside tests and what keeps it from panicking. The `# Panics` sections of this documentation name the panics that are deliberate.
 //! - `UPSTREAM.md` lists the patched crates the workspace builds against.
 

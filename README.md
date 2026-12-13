@@ -72,7 +72,7 @@ hydrant serves its clients outside the validator. The plugin serves them inside 
 
 - Publishing copies the event into shared memory and returns. It never waits for a reader.
 - Readers on the same machine map the journal: no socket, no serialisation.
-- Readers on other machines use gRPC ([`hydrant-grpc`](hydrant-grpc)) or RDMA ([`rdma-hydrant`](rdma-hydrant)).
+- Readers on other machines use gRPC ([`hydrant-grpc`](hydrant-grpc)) or RDMA ([`hydrant-rdma`](hydrant-rdma)).
 - A reader can replay recent events, and one that missed events is told exactly where.
 
 ## How the shared ring works

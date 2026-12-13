@@ -5,7 +5,7 @@ use {
         Copied, Ended, Follower, Incomplete, JournalConfig, Next, Opened, Plain, Schema, Source,
         SweepStats, open,
     },
-    rdma_hydrant::{
+    hydrant_rdma::{
         ConnectError, Counters, Exporter, Pace, Remote, Secret, SeekError, Snapshot, Stop,
     },
     std::{
@@ -21,13 +21,13 @@ use {
     },
 };
 
-const DIR: &str = "RDMA_HYDRANT_DIR";
-const PLAN: &str = "RDMA_HYDRANT_PLAN";
-const PACE: &str = "RDMA_HYDRANT_PACE";
+const DIR: &str = "HYDRANT_RDMA_DIR";
+const PLAN: &str = "HYDRANT_RDMA_PLAN";
+const PACE: &str = "HYDRANT_RDMA_PACE";
 const DAEMON_TEST: &str = "daemon";
 const EXPORTER_TEST: &str = "exporter";
 const LISTENING: &str = "exporter listening on ";
-const TEST_ADDR: &str = "RDMA_HYDRANT_TEST_ADDR";
+const TEST_ADDR: &str = "HYDRANT_RDMA_TEST_ADDR";
 const WILDCARD: &str = "0.0.0.0:0";
 const SCHEMA: u64 = 0x5EED;
 const BUDGET: usize = 16 << 20;
@@ -901,7 +901,7 @@ impl Drop for Spawned {
     }
 }
 
-/// The address the tests reach their RDMA device through: `RDMA_HYDRANT_TEST_ADDR` when set, which picks the device that carries it, and otherwise loopback, which picks the first active RoCE v2 port with an IPv4 address.
+/// The address the tests reach their RDMA device through: `HYDRANT_RDMA_TEST_ADDR` when set, which picks the device that carries it, and otherwise loopback, which picks the first active RoCE v2 port with an IPv4 address.
 fn test_address() -> IpAddr {
     match env::var(TEST_ADDR) {
         Ok(address) => address.parse().expect("an IP address to test through"),
@@ -910,7 +910,7 @@ fn test_address() -> IpAddr {
 }
 
 fn scratch(name: &str) -> PathBuf {
-    let dir = env::temp_dir().join(format!("rdma-hydrant-{name}-{}", process::id()));
+    let dir = env::temp_dir().join(format!("hydrant-rdma-{name}-{}", process::id()));
     let _ = fs::remove_dir_all(&dir);
     dir
 }

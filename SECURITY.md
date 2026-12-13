@@ -10,4 +10,4 @@ In scope:
 - the `--x-token` check
 - TLS, including cipher selection and certificate loading
 - the shared-memory files (the ring and the journal) and how a reader validates what it maps
-- `rdma-hydrant`: the exporter's TCP handshake, its optional shared-secret authentication, and how a reader validates what lands in its ring
+- `hydrant-rdma`: the exporter's TCP handshake, its optional shared-secret authentication, and how a reader validates what lands in its ring

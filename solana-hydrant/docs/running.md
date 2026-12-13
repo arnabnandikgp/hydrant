@@ -104,7 +104,7 @@ The two bench programs run in `solana-hydrant/`, so a relative capture path star
 
 ### Exporting over RDMA
 
-`--rdma-listen ADDR` serves the shared journal to readers on other machines from inside the daemon. A reader is an `rdma_hydrant::Remote`, or `solana_hydrant::Receiver::over(Remote::connect(addr)?)` for accounts.
+`--rdma-listen ADDR` serves the shared journal to readers on other machines from inside the daemon. A reader is an `hydrant_rdma::Remote`, or `solana_hydrant::Receiver::over(Remote::connect(addr)?)` for accounts.
 
 ```
 cargo build --release -p solana-hydrant --features rdma
@@ -118,7 +118,7 @@ solana-hydrant --events-dir $EV --share-dir /run/hydrant --listen 127.0.0.1:1000
 - An unreadable or malformed `--rdma-secret-file` refuses the start with status 1, naming the file. Readers prove the same secret. Without one, anyone who can reach `ADDR` reads the whole stream, unencrypted.
 - One `hydrant-rdma` thread serves every reader. A door thread runs the handshakes and a reaper thread destroys the queue pairs of readers that left.
 - An exporter that fails, for example on a device error, stops the daemon as a signal would and exits with status 1: `error: the RDMA export on <addr> failed: ...`.
-- Readers at the head are not capped. At most 32 readers that started from a slot are served at once. More: [rdma-hydrant](../../rdma-hydrant/README.md).
+- Readers at the head are not capped. At most 32 readers that started from a slot are served at once. More: [hydrant-rdma](../../hydrant-rdma/README.md).
 - [`examples/rdma.rs`](../examples/rdma.rs) shows the library calls: its `export` is this exporter as a program of its own, and its `receive` prints the accounts exported at an address.
 
 ## Stopping and restarting
@@ -292,7 +292,7 @@ Close reasons: `gap`, `lagged`, `overrun`, `incomplete`, `shutdown`, `source_exh
 
 ### RDMA
 
-With `--rdma-listen`, read from the exporter at each scrape. They follow `rdma_hydrant::Snapshot`.
+With `--rdma-listen`, read from the exporter at each scrape. They follow `hydrant_rdma::Snapshot`.
 
 | series | type | meaning |
 |---|---|---|

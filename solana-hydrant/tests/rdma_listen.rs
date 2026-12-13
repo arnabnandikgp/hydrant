@@ -89,7 +89,7 @@ fn the_daemon_exits_with_status_1_naming_an_rdma_address_another_process_holds()
 mod device {
     use {
         super::DAEMON,
-        rdma_hydrant::{Remote, Secret},
+        hydrant_rdma::{Remote, Secret},
         solana_hydrant::{AccountHeader, AccountMeta, AccountPublisher, Received, Receiver},
         solana_pubkey::Pubkey,
         std::{
@@ -108,7 +108,7 @@ mod device {
         },
     };
 
-    const TEST_ADDR: &str = "RDMA_HYDRANT_TEST_ADDR";
+    const TEST_ADDR: &str = "HYDRANT_RDMA_TEST_ADDR";
     const JOURNAL_BYTES: &str = "1073741824";
     const PATIENCE: Duration = Duration::from_secs(30);
     const PUBLISH_PERIOD: Duration = Duration::from_millis(1);
@@ -122,7 +122,7 @@ mod device {
     const OWNER: Pubkey = Pubkey::new_from_array([2; 32]);
     const SECRET: [u8; Secret::BYTES] = [0x5a; Secret::BYTES];
 
-    /// The address the test reaches its RDMA device through, as the tests of `rdma-hydrant` choose it.
+    /// The address the test reaches its RDMA device through, as the tests of `hydrant-rdma` choose it.
     fn rdma_address() -> IpAddr {
         match env::var(TEST_ADDR) {
             Ok(address) => address.parse().expect("an IP address to test through"),

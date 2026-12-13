@@ -2,7 +2,7 @@
 
 A daemon built on [hydrant](../README.md) that serves a Solana validator's account updates from outside the validator, in place of the Yellowstone geyser plugin.
 
-The validator writes each update once into a shared-memory ring. The daemon reads the ring and serves the updates over gRPC to clients anywhere and through a shared ring to programs on the validator's machine. An [`rdma-hydrant`](../rdma-hydrant) exporter next to the daemon serves readers on other machines.
+The validator writes each update once into a shared-memory ring. The daemon reads the ring and serves the updates over gRPC to clients anywhere and through a shared ring to programs on the validator's machine. An [`hydrant-rdma`](../hydrant-rdma) exporter next to the daemon serves readers on other machines.
 
 ## Against the geyser plugin
 
@@ -163,7 +163,7 @@ loop {
 
 ## Reading from another machine
 
-With [`rdma-hydrant`](../rdma-hydrant), a program on another machine follows the same journal through a ring the daemon fills with RDMA writes. Build the daemon with the `rdma` feature (Linux, `libibverbs.so.1`) and give it the address of its RDMA interface beside `--share-dir`:
+With [`hydrant-rdma`](../hydrant-rdma), a program on another machine follows the same journal through a ring the daemon fills with RDMA writes. Build the daemon with the `rdma` feature (Linux, `libibverbs.so.1`) and give it the address of its RDMA interface beside `--share-dir`:
 
 ```
 cargo build --release -p solana-hydrant --features rdma

@@ -20,11 +20,11 @@ bytes = { version = "1", optional = true }
 clap = { version = "4.6.10", features = ["derive"], optional = true }
 hydrant = { path = "../hydrant", default-features = false }
 hydrant-grpc = { path = "../hydrant-grpc", optional = true }
+hydrant-rdma = { path = "../hydrant-rdma", optional = true }
 http = { version = "1", optional = true }
 libc = { version = "0.2", optional = true }
 prost = { version = "0.14", optional = true }
 prost-types = { version = "0.14", optional = true }
-rdma-hydrant = { path = "../rdma-hydrant", optional = true }
 solana-pubkey = "4"
 solana-signature = "3"
 tokio = { version = "1", features = ["net", "rt", "sync", "time"], optional = true }
@@ -38,9 +38,9 @@ clap = { version = "4.6.10", features = ["derive"] }
 flate2 = "1.1"
 http-body = "1"
 hydrant-grpc = { path = "../hydrant-grpc", features = ["fixtures"] }
+hydrant-rdma = { path = "../hydrant-rdma" }
 hyper = { version = "1", features = ["server", "http2"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
-rdma-hydrant = { path = "../rdma-hydrant" }
 rustls = { version = "0.23.48", default-features = false, features = ["ring", "std", "tls12"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "test-util"] }
 zstd = "0.14"
@@ -64,7 +64,7 @@ server = [
     "dep:yellowstone-grpc-proto",
     "hydrant/tokio",
 ]
-rdma = ["server", "dep:rdma-hydrant"]
+rdma = ["server", "dep:hydrant-rdma"]
 
 [[bin]]
 name = "solana-hydrant"

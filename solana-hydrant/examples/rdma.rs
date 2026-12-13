@@ -1,7 +1,7 @@
 //! `export` serves the journal a daemon shares to readers on other machines over RDMA, and `receive` prints every account update exported at an address.
 use {
     clap::Parser,
-    rdma_hydrant::{Exporter, Pace, Remote, Secret},
+    hydrant_rdma::{Exporter, Pace, Remote, Secret},
     solana_hydrant::{AccountMeta, Received, Receiver},
     std::{
         error::Error,

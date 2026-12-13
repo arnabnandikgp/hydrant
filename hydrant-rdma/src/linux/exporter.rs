@@ -18,8 +18,8 @@ use {
     },
 };
 
-const DOOR_THREAD: &str = "rdma-hydrant-door";
-const REAPER_THREAD: &str = "rdma-hydrant-reaper";
+const DOOR_THREAD: &str = "hydrant-rdma-door";
+const REAPER_THREAD: &str = "hydrant-rdma-reaper";
 
 /// The settings of an [`Exporter`], started by [`Exporter::binding`] and finished by [`Binding::bind`].
 pub struct Binding<M: Plain> {

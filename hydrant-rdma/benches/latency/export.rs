@@ -1,7 +1,7 @@
 use {
     crate::stamp::Stamp,
     hydrant::pin,
-    rdma_hydrant::{ConnectError, Exporter, Pace, Remote},
+    hydrant_rdma::{ConnectError, Exporter, Pace, Remote},
     std::{
         error::Error,
         io::ErrorKind,

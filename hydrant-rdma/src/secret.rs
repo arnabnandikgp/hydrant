@@ -92,7 +92,7 @@ mod tests {
 
     fn written(name: &str, contents: &[u8]) -> io::Result<Secret> {
         let path =
-            std::env::temp_dir().join(format!("rdma-hydrant-secret-{name}-{}", process::id()));
+            std::env::temp_dir().join(format!("hydrant-rdma-secret-{name}-{}", process::id()));
         fs::write(&path, contents).unwrap();
         let secret = Secret::from_file(&path);
         fs::remove_file(&path).unwrap();

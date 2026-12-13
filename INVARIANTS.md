@@ -1,6 +1,6 @@
 # Invariants behind panicking operations
 
-These tables list every operation in the four crates (`hydrant/src/`, `solana-hydrant/src/`, `hydrant-grpc/src/` and `rdma-hydrant/src/`) that could panic outside tests: `expect`, `unwrap`, `unreachable!`, `assert!`, indexing, `split_at`, division or remainder by a value that is not a constant, and narrowing `as` casts. Each row says why it cannot panic and what enforces that. Paths are relative to the crate's `src/`. A cast between `u64` and `usize` is not narrowing on the 64-bit targets the crates are built for, and is listed only where its value comes from outside.
+These tables list every operation in the four crates (`hydrant/src/`, `solana-hydrant/src/`, `hydrant-grpc/src/` and `hydrant-rdma/src/`) that could panic outside tests: `expect`, `unwrap`, `unreachable!`, `assert!`, indexing, `split_at`, division or remainder by a value that is not a constant, and narrowing `as` casts. Each row says why it cannot panic and what enforces that. Paths are relative to the crate's `src/`. A cast between `u64` and `usize` is not narrowing on the 64-bit targets the crates are built for, and is listed only where its value comes from outside.
 
 "Input" says whether the value can come from outside the process: the ring (written by the validator), a capture file, a gRPC client, a remote RDMA peer, the journal file a follower maps, or an operator's flag. Rows marked "fixed" could once be reached from outside. They are now bounded or rejected, and each has a test. "Internal" on a journal row means the value is read from the journal's own memory. When the journal is shared, that memory is a file only the daemon can write: followers open it read-only (test `a_client_cannot_write_the_control_mapping_nor_reopen_the_journal_for_writing`).
 
@@ -105,7 +105,7 @@ Some panics are deliberate: an `assert!` or `expect` that turns a broken invaria
 | `tls/kernel.rs` `classified`, `received_byte` | `message[at]` | an alert's description is read only when exactly two bytes were received, a handshake type only when more than `HANDSHAKE_TYPE_AT` were; the buffer is at least as long as what `recvmsg` returned | `classified` | client, checked |
 | `tls/crypto_info.rs` `probe`, `new`, `as_bytes` | `[0; LARGEST][..cipher.key_len()]`, `iv.split_at(cipher.salt_len())`, `bytes[len..len + part.len()]`, `bytes[..len]` | the key, salt and explicit nonce lengths are constants of the three ciphers, a rustls IV is 12 bytes, and `LARGEST` holds the largest of the kernel's structures | `Cipher` | none |
 
-## `rdma-hydrant` (`rdma-hydrant/src/`)
+## `hydrant-rdma` (`hydrant-rdma/src/`)
 
 The reader's ring is written by the exporter through the device at any moment, so every value a reader takes from it counts as coming from a remote peer. The exporter takes two things from a reader: the handshake frames and the consumed count it reads back.
 

@@ -6,7 +6,7 @@ use {
 
 /// Receives the events of a journal that another process shares, as [`Pumped::shared`](crate::Pumped::shared) does, by mapping it read-only.
 ///
-/// `S` is where the records come from: a [`Follower`] of a journal on this machine by default, or any other [`Source`], such as the reader of a journal carried from another machine by `rdma-hydrant`.
+/// `S` is where the records come from: a [`Follower`] of a journal on this machine by default, or any other [`Source`], such as the reader of a journal carried from another machine by `hydrant-rdma`.
 pub struct Subscriber<E: Event + Plain, S: Source<E> = Follower<E>> {
     source: S,
     payload: Vec<u8>,

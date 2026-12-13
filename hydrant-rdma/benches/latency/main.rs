@@ -27,5 +27,5 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(not(target_os = "linux"))]
 fn main() {
-    println!("the rdma-hydrant latency bench runs on linux only");
+    println!("the hydrant-rdma latency bench runs on linux only");
 }

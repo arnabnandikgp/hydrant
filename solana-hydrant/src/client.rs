@@ -1,6 +1,6 @@
 //! Reading the daemon's account updates without gRPC: from the journal it shares on the same machine, or from any other [`Source`] of that journal.
 //!
-//! [`Receiver::attach`] opens the directory the daemon was given as `--share-dir`. [`Receiver::over`] takes a source built elsewhere, such as the `Remote` of `rdma-hydrant` on another machine.
+//! [`Receiver::attach`] opens the directory the daemon was given as `--share-dir`. [`Receiver::over`] takes a source built elsewhere, such as the `Remote` of `hydrant-rdma` on another machine.
 //! The daemon never waits for a receiver: one that falls a whole journal behind is told so with [`Received::Lapped`] and reads on from the oldest update kept.
 pub use hydrant::journal::{AttachError, Cause, Incomplete, NO_COMPLETE_REPLAY};
 use {
@@ -481,7 +481,7 @@ mod tests {
             hydrant::journal::{
                 Ended, JournalConfig, Lost, Observer, Opened, Port, SweepStats, Writer, open,
             },
-            rdma_hydrant::{Exporter, Pace, Remote},
+            hydrant_rdma::{Exporter, Pace, Remote},
             std::{
                 env, fs,
                 net::{IpAddr, Ipv4Addr, SocketAddr},
@@ -493,7 +493,7 @@ mod tests {
             },
         };
 
-        const RDMA_TEST_ADDR: &str = "RDMA_HYDRANT_TEST_ADDR";
+        const RDMA_TEST_ADDR: &str = "HYDRANT_RDMA_TEST_ADDR";
         const DELIVERED_WITHIN: Duration = Duration::from_secs(10);
 
         const BUDGET: usize = 2 << 20;
@@ -708,7 +708,7 @@ mod tests {
             assert_eq!(slot_of(receiver.next()), Some(7));
         }
 
-        /// The address the test reaches its RDMA device through, as the tests of `rdma-hydrant` choose it.
+        /// The address the test reaches its RDMA device through, as the tests of `hydrant-rdma` choose it.
         fn rdma_address() -> IpAddr {
             match env::var(RDMA_TEST_ADDR) {
                 Ok(address) => address.parse().expect("an IP address to test through"),

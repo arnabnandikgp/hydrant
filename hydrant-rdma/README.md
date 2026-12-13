@@ -1,10 +1,10 @@
-# rdma-hydrant
+# hydrant-rdma
 
-![rdma-hydrant: an exporter copies each event once into staging and RDMA-writes it into every reader's landing ring; the reader spins on its own memory](docs/overview.svg)
+![hydrant-rdma: an exporter copies each event once into staging and RDMA-writes it into every reader's landing ring; the reader spins on its own memory](docs/overview.svg)
 
 The exporter copies each event once into a staging buffer and writes it with one-sided RDMA into a ring each reader registered with its NIC. The reader spins on that ring and checks each frame's seals and checksum. The exporter reads back each reader's consumed count. TCP carries only the handshake and the liveness check.
 
-rdma-hydrant lets a reader on another machine follow a shared hydrant journal. An exporter next to the journal follows it and pushes every event into a ring in the reader's memory with one-sided RDMA writes. The reader spins on that ring the way a same-machine follower spins on its mapping, and never sends a request across the network.
+hydrant-rdma lets a reader on another machine follow a shared hydrant journal. An exporter next to the journal follows it and pushes every event into a ring in the reader's memory with one-sided RDMA writes. The reader spins on that ring the way a same-machine follower spins on its mapping, and never sends a request across the network.
 
 ## Features
 
@@ -25,7 +25,7 @@ rdma-hydrant lets a reader on another machine follow a shared hydrant journal. A
 Share the journal with `Pumped::shared`, then export it on the address of the RDMA interface:
 
 ```rust
-use {hydrant::Pumped, rdma_hydrant::{Exporter, Pace}};
+use {hydrant::Pumped, hydrant_rdma::{Exporter, Pace}};
 
 let _pumped = Pumped::shared::<Message>(Path::new("/tmp/events"), Path::new("/tmp/share"))?;
 Exporter::<Message>::bind(Path::new("/tmp/share"), "192.168.1.5:9300")?.serve(Pace::Spinning)?;
@@ -34,7 +34,7 @@ Exporter::<Message>::bind(Path::new("/tmp/share"), "192.168.1.5:9300")?.serve(Pa
 `Pace::Spinning` keeps a core busy for the lowest latency. `Pace::Parking` spins for 12 µs after the last event, then sleeps until the journal moves. Take `stopper()` and `counters()` before `serve` to stop the exporter from another thread and to read what it counts. `stop_listening()` on the stopper closes the listener alone, within 20 ms, and serves the readers already admitted on: a process handing its readers to a successor calls it so the successor can bind the address while the readers take the end of the journal. The counts: the `readers` it serves now, the `events` it staged, the `bytes` it posted summed over the readers, and the readers it `lapped` and `dropped`. An event counts once for all the readers at the head together and once more for each reader that started from a slot and is sent it, and none counts before the first reader connects. The same snapshot shows the seats of the readers that started from a slot: `seats` taken, `replacing` for the seated readers a seek is replacing right now, `stagings` and `staging_bytes` for the staging buffers those readers pin, `busy` for the callers refused since the start because every seat was taken, and `contested` for the callers refused because another connection was already replacing the reader whose token they showed. The door thread keeps these, off the path of the events, and they are at most 20 ms old. Receive it on another machine:
 
 ```rust
-use {hydrant::{Received, Subscriber}, rdma_hydrant::Remote};
+use {hydrant::{Received, Subscriber}, hydrant_rdma::Remote};
 
 let mut subscriber = Subscriber::over(Remote::<Message>::connect("192.168.1.5:9300")?);
 loop {
@@ -133,7 +133,7 @@ A light load: the account updates of a local 3-node cluster driven by `bench-tps
 - [`benches/latency`](benches/latency) with one ring reader and one default RDMA reader of the same journal, at 9,300 events a second (70 % of 165 bytes, 20 % of 82, 8 % of 1,000, 1.9 % of 10,000 and 0.1 % of 1 MB) for 60 s, 3 runs at a5850cc: an event under 16 KiB reads 1.8 / 12.4 / 212 over RDMA and 0.2 / 3.8 / 58 through shared memory, and a 1 MB event 429 µs at the median over RDMA and 270 µs through shared memory. The events behind a 1 MB event wait for it to cross: that sets the p99 on the mainnet-sized load, 16 times over with 16 readers.
 - Readers on other machines were not measured.
 
-What each pass over a frame costs, in ns per frame, for a frame that is in no cache, the median of 3 runs of `RDMA_HYDRANT_MEASURE=1 taskset -c 5 cargo test -p rdma-hydrant --release --lib passes -- --ignored --nocapture` at a5850cc (each run reports the median of 7):
+What each pass over a frame costs, in ns per frame, for a frame that is in no cache, the median of 3 runs of `HYDRANT_RDMA_MEASURE=1 taskset -c 5 cargo test -p hydrant-rdma --release --lib passes -- --ignored --nocapture` at a5850cc (each run reports the median of 7):
 
 | Pass | 1 KiB | 64 KiB | 1 MiB |
 |---|---|---|---|
@@ -168,7 +168,7 @@ Neither reader trusts anything it reads from its ring before both seals and the 
 
 ## Tests
 
-`cargo test -p rdma-hydrant -- --include-ignored --test-threads=1` also runs the tests that need an RDMA device. They reach it through loopback, which picks the first active RoCE v2 port with an IPv4 address, in the order of the device names. Set `RDMA_HYDRANT_TEST_ADDR` to an address of this machine to run them on the device that carries it, for example a soft-RoCE one.
+`cargo test -p hydrant-rdma -- --include-ignored --test-threads=1` also runs the tests that need an RDMA device. They reach it through loopback, which picks the first active RoCE v2 port with an IPv4 address, in the order of the device names. Set `HYDRANT_RDMA_TEST_ADDR` to an address of this machine to run them on the device that carries it, for example a soft-RoCE one.
 
 ## License
 

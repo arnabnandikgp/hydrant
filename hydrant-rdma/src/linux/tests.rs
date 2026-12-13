@@ -106,7 +106,7 @@ impl Served {
         replaced_within: Duration,
         linger: Duration,
     ) -> Self {
-        let dir = std::env::temp_dir().join(format!("rdma-hydrant-{name}-{}", process::id()));
+        let dir = std::env::temp_dir().join(format!("hydrant-rdma-{name}-{}", process::id()));
         let _ = fs::remove_dir_all(&dir);
         let writer = journal(&dir, config);
         let binding = Exporter::<Id>::binding(&dir)

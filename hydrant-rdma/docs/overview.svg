@@ -18,7 +18,7 @@
     </style>
   </defs>
   <rect width="1400" height="620" fill="#ffffff"/>
-  <text x="700" y="52" text-anchor="middle" class="t">rdma-hydrant: a journal followed on another machine</text>
+  <text x="700" y="52" text-anchor="middle" class="t">hydrant-rdma: a journal followed on another machine</text>
 
   <!-- exporter machine -->
   <rect x="30" y="90" width="560" height="440" rx="14" fill="#fafafa" stroke="#8a8a8a" stroke-width="2" stroke-dasharray="7 5"/>
