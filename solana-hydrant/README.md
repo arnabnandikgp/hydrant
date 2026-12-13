@@ -47,9 +47,14 @@ Light load: a 60 s recording of a local 3-node cluster driven by `bench-tps`, re
 | gRPC | level at 2 clients on the mainnet-sized load, 1.1x slower at 16; on the light load 1.2x faster at 2 clients, 1.1x slower at 16, 1.2x faster at 256 and 1,000 | |
 | RDMA | 1.9x faster at 2 clients and 2.8x at 16 on the mainnet-sized load, 2.5x to 8.0x on the light load | one thread serves every reader |
 
-With 16 clients on the mainnet-sized load, gRPC's p99 is 3.2x lower than the plugin's and RDMA's is level with it.
+At 16 clients on the mainnet-sized load, gRPC's p99 is 3.2x lower than the plugin's. RDMA's p99 matches the plugin's.
 
-Publishing costs the validator 326 ns per update with one gRPC client and 312 ns with one shared-ring reader, on a local cluster at about 840 updates a second. The plugin costs it 348 ns with one client and 283 ns with 16. hydrant serves clients outside the validator; the plugin serves them inside it.
+What publishing costs the validator per update, on a local cluster at about 840 updates a second:
+
+- hydrant: 326 ns with one gRPC client, 312 ns with one shared-ring reader.
+- plugin: 348 ns with one client, 283 ns with 16.
+
+hydrant serves its clients outside the validator. The plugin serves them inside it.
 
 ### How it was measured
 
