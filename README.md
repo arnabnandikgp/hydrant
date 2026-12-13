@@ -16,9 +16,14 @@ hydrant is a Rust library for streaming events from one process to many readers 
 
 ### Latency
 
-From publish to the client holding the update, p50 / p99, the median of 3 runs (5 for the light load at 2 clients). Every client gets every update. The shared ring column is a reader that spins on its own core. A gRPC figure is that of the first client to connect.
+Time from publish until the client has the update, as p50 / p99.
 
-Mainnet-sized load: synthetic, 8,300 updates a second, evenly spaced, with the sizes of a mainnet capture: 7.6 KB on average, about 41 a second of 1 MiB.
+- Median of 3 runs (5 for the light load at 2 clients).
+- Every client receives every update.
+- The shared ring reader spins on its own core.
+- gRPC figures are for the first client that connected.
+
+Mainnet-sized load: synthetic, 8,300 updates a second, evenly spaced. Sizes come from a mainnet capture: 7.6 KB on average, with about 41 updates a second of 1 MiB.
 
 | Clients | geyser plugin | hydrant gRPC | hydrant shared ring | hydrant RDMA |
 |---|---|---|---|---|
