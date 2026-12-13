@@ -8,7 +8,10 @@ use {
         seats::Token,
         test_address,
     },
-    crate::{ConnectError, Counters, Pace, Secret, SeekError, Snapshot, Stop, landing::Payloads},
+    crate::{
+        ConnectError, Counters, Pace, Secret, SeekError, Snapshot, Stop, landing::Payloads,
+        testing::TempPath,
+    },
     hydrant::journal::{
         Copied, JournalConfig, Next, Opened, Plain, Schema, Source, SweepStats, Writer, open,
     },
@@ -17,8 +20,7 @@ use {
         io::{self, Read, Write},
         mem,
         net::{SocketAddr, TcpListener, TcpStream},
-        path::{Path, PathBuf},
-        process,
+        path::Path,
         thread::{self, JoinHandle},
         time::{Duration, Instant},
     },
@@ -68,7 +70,6 @@ impl Schema for Id {
 
 /// A journal written here and an exporter of one seat over it, serving on its own thread.
 struct Served {
-    dir: PathBuf,
     writer: Writer<Id>,
     written: u64,
     addr: SocketAddr,
@@ -76,6 +77,8 @@ struct Served {
     stop: Stop,
     counters: Counters,
     serving: Option<JoinHandle<io::Result<()>>>,
+    /// Last, so that it is removed after the writer, which unlinks what it shared there, has dropped.
+    dir: TempPath,
 }
 
 impl Served {
@@ -106,8 +109,7 @@ impl Served {
         replaced_within: Duration,
         linger: Duration,
     ) -> Self {
-        let dir = std::env::temp_dir().join(format!("hydrant-rdma-{name}-{}", process::id()));
-        let _ = fs::remove_dir_all(&dir);
+        let dir = TempPath::new(&format!("rdma-{name}"));
         let writer = journal(&dir, config);
         let binding = Exporter::<Id>::binding(&dir)
             .slot_readers(ONE_SEAT)
@@ -121,7 +123,6 @@ impl Served {
         let addr = exporter.local_addr().unwrap();
         let (stop, counters) = (exporter.stopper(), exporter.counters());
         let mut served = Self {
-            dir,
             writer,
             written: 0,
             addr,
@@ -129,6 +130,7 @@ impl Served {
             stop,
             counters,
             serving: None,
+            dir,
         };
         served.write(WRITTEN_AT_FIRST);
         served.serving = Some(thread::spawn(move || exporter.serve(Pace::Parking)));
@@ -200,7 +202,6 @@ impl Drop for Served {
         if let Some(serving) = self.serving.take() {
             let _ = serving.join();
         }
-        let _ = fs::remove_dir_all(&self.dir);
     }
 }
 

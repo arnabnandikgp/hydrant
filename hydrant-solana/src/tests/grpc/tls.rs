@@ -419,7 +419,7 @@ async fn a_unix_listener_stays_plain_beside_a_tls_tcp_listener() {
     let path = socket_path("tls-beside");
     let server = replay_capture(secured(config(2, 2).with_listen(vec![
         Listen::Tcp(([127, 0, 0, 1], 0).into()),
-        Listen::Unix(path.clone()),
+        Listen::Unix(path.to_path_buf()),
     ])));
     let (mut secured, mut plain) = (connect_tls(&server).await, connect_unix(&path).await);
     let mut secured_stream = subscribe(&mut secured, everything()).await;

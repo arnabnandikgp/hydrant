@@ -85,18 +85,15 @@ impl fmt::Debug for Secret {
 
 #[cfg(test)]
 mod tests {
-    use {super::*, std::process};
+    use {super::*, crate::testing::TempPath};
 
     const BYTE: u8 = 0xab;
     const HEX: &str = "abababababababababababababababababababababababababababababababab\n";
 
     fn written(name: &str, contents: &[u8]) -> io::Result<Secret> {
-        let path =
-            std::env::temp_dir().join(format!("hydrant-rdma-secret-{name}-{}", process::id()));
+        let path = TempPath::new(&format!("rdma-secret-{name}"));
         fs::write(&path, contents).unwrap();
-        let secret = Secret::from_file(&path);
-        fs::remove_file(&path).unwrap();
-        secret
+        Secret::from_file(&path)
     }
 
     #[test]

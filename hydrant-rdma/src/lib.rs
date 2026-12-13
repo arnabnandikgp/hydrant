@@ -101,6 +101,8 @@ mod pace;
 mod secret;
 #[cfg(not(target_os = "linux"))]
 mod stub;
+#[cfg(test)]
+mod testing;
 
 #[cfg(target_os = "linux")]
 pub use linux::{Binding, Dialing, Exporter, Remote};

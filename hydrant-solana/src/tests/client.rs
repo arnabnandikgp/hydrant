@@ -74,12 +74,10 @@ mod shared {
         crate::{
             account::SCHEMA,
             client::{Received, Receiver},
+            testing::TempPath,
         },
         hydrant::journal::{Ended, JournalConfig, Opened, SweepStats, open},
-        std::{
-            fs, process,
-            sync::atomic::{AtomicU32, Ordering::Relaxed},
-        },
+        std::sync::atomic::{AtomicU32, Ordering::Relaxed},
     };
 
     const BUDGET: usize = 2 << 20;
@@ -89,12 +87,7 @@ mod shared {
 
     #[test]
     fn a_receiver_reads_the_account_the_server_framed() {
-        let dir = std::env::temp_dir().join(format!(
-            "hydrant-client-{}-{}",
-            process::id(),
-            SCRATCH.fetch_add(1, Relaxed)
-        ));
-        let _ = fs::remove_dir_all(&dir);
+        let dir = TempPath::new(&format!("client-{}", SCRATCH.fetch_add(1, Relaxed)));
         let Opened {
             mut writer,
             ports: _ports,
@@ -105,7 +98,7 @@ mod shared {
                 .with_budget(BUDGET)
                 .with_largest_update(LARGEST_UPDATE)
                 .with_open_drafts(1)
-                .shared_at(dir.clone(), SCHEMA)
+                .shared_at(dir.to_path_buf(), SCHEMA)
                 .unwrap(),
         )
         .unwrap();
@@ -124,6 +117,5 @@ mod shared {
         assert_eq!((account.slot, account.pubkey), (7, header.pubkey));
         assert_eq!(account.owner, header.owner);
         writer.close(Ended::Shutdown);
-        let _ = fs::remove_dir_all(&dir);
     }
 }

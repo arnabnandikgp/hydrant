@@ -65,8 +65,7 @@ fn the_daemon_exits_with_status_1_naming_an_rdma_address_another_process_holds()
         env!("CARGO_MANIFEST_DIR"),
         "/tests/fixtures/capture-small.bin"
     );
-    let share = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("rdma-listen-held-{}", std::process::id()));
+    let share = temp_path::TempPath::new("rdma-listen-held");
     let args = [
         "--capture",
         capture,
@@ -86,9 +85,50 @@ fn the_daemon_exits_with_status_1_naming_an_rdma_address_another_process_holds()
 }
 
 #[cfg(all(feature = "rdma", target_os = "linux"))]
+mod temp_path {
+    use std::{
+        env, fs,
+        ops::Deref,
+        path::{Path, PathBuf},
+        process,
+    };
+
+    /// A path under the system's temporary directory, named after `name` and this process, at which nothing is left once the value drops, whether the test passed or is unwinding from a panic. A test declares it before the daemon it starts over it, so that the daemon is stopped first.
+    pub struct TempPath(PathBuf);
+
+    impl TempPath {
+        /// The path, cleared of whatever an earlier run left at it. Nothing is created there.
+        pub fn new(name: &str) -> Self {
+            let path = env::temp_dir().join(format!("hydrant-{name}-{}", process::id()));
+            remove(&path);
+            Self(path)
+        }
+    }
+
+    impl Deref for TempPath {
+        type Target = Path;
+
+        fn deref(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempPath {
+        fn drop(&mut self) {
+            remove(&self.0);
+        }
+    }
+
+    /// Removes what is at `path`: a directory with everything under it, or a file, link or socket.
+    fn remove(path: &Path) {
+        let _ = fs::remove_dir_all(path).or_else(|_| fs::remove_file(path));
+    }
+}
+
+#[cfg(all(feature = "rdma", target_os = "linux"))]
 mod device {
     use {
-        super::DAEMON,
+        super::{DAEMON, temp_path::TempPath},
         hydrant_rdma::{Remote, Secret},
         hydrant_solana::{AccountHeader, AccountMeta, AccountPublisher, Received, Receiver},
         solana_pubkey::Pubkey,
@@ -96,8 +136,8 @@ mod device {
             env, fs,
             io::{BufRead, BufReader, Read, Write},
             net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream},
-            path::{Path, PathBuf},
-            process::{self, Child, Command, Stdio},
+            path::Path,
+            process::{Child, Command, Stdio},
             sync::{
                 Arc,
                 atomic::{AtomicBool, Ordering::Relaxed},
@@ -130,12 +170,10 @@ mod device {
         }
     }
 
-    /// A directory of its own under the target directory, emptied first.
-    fn scratch(name: &str) -> PathBuf {
-        let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
-            .join(format!("rdma-listen-{name}-{}", process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+    /// An empty directory of its own under the system's temporary directory, removed when the value drops.
+    fn scratch(name: &str) -> TempPath {
+        let dir = TempPath::new(&format!("rdma-listen-{name}"));
+        fs::create_dir_all(&*dir).unwrap();
         dir
     }
 
@@ -371,7 +409,6 @@ mod device {
         let serve_report = daemon.after(SERVE_REPORT);
         let rdma_report = daemon.after(RDMA_REPORT);
         let freed = TcpListener::bind(bound).is_ok();
-        let _ = fs::remove_dir_all(&dir);
 
         assert_eq!(ended_early, Ok(false));
         assert_eq!(ended, Ok(true));

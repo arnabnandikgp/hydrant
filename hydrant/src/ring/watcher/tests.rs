@@ -126,20 +126,20 @@ mod linux {
         super::*,
         crate::ring::{
             Publishable,
-            toy::{Toy, spawn, toy_stream},
+            toy::{Spawned, Toy, spawn, toy_stream},
         },
-        std::process::{Child, Command},
+        std::process::Command,
     };
 
     fn toy_watcher(events: &Events) -> StreamWatcher {
         StreamWatcher::new(events.path(), Toy::STREAM.as_str())
     }
 
-    fn fake_publisher(events: &Events) -> Child {
+    fn fake_publisher(events: &Events) -> Spawned {
         fake_publisher_of(events, "queue-1")
     }
 
-    fn fake_publisher_of(events: &Events, queue: &str) -> Child {
+    fn fake_publisher_of(events: &Events, queue: &str) -> Spawned {
         let child = spawn(Command::new("sleep").arg("600"));
         fs::create_dir_all(events.stream()).unwrap();
         std::os::unix::fs::symlink(

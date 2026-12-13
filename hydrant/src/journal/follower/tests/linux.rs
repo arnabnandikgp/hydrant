@@ -1,13 +1,16 @@
 use {
-    crate::journal::{
-        AttachError, Copied, Ended, Follower, JournalConfig, Next, Opened, Parked, Plain, Share,
-        SweepStats, Why, Writer,
-        bell::tag,
-        follower::{
-            geometry::{LARGE_AT_AT, SEGMENT_BYTES_AT},
-            same_box::SameBox,
+    crate::{
+        journal::{
+            AttachError, Copied, Ended, Follower, JournalConfig, Next, Opened, Parked, Plain,
+            Share, SweepStats, Why, Writer,
+            bell::tag,
+            follower::{
+                geometry::{LARGE_AT_AT, SEGMENT_BYTES_AT},
+                same_box::SameBox,
+            },
+            open,
         },
-        open,
+        ring::toy::{Spawned, TempPath, spawn},
     },
     std::{
         env, fs,
@@ -18,7 +21,7 @@ use {
             unix::fs::{FileExt, MetadataExt, symlink},
         },
         path::{Path, PathBuf},
-        process::{self, Child, ChildStdout, Command, Stdio},
+        process::{self, ChildStdout, Command, Stdio},
         sync::{
             Arc, Barrier,
             atomic::{AtomicBool, AtomicU32, Ordering::Relaxed},
@@ -58,14 +61,8 @@ unsafe impl Plain for Tick {}
 
 static SCRATCH: AtomicU32 = AtomicU32::new(0);
 
-fn scratch() -> PathBuf {
-    let dir = env::temp_dir().join(format!(
-        "hydrant-follower-{}-{}",
-        process::id(),
-        SCRATCH.fetch_add(1, Relaxed)
-    ));
-    let _ = fs::remove_dir_all(&dir);
-    dir
+fn scratch() -> TempPath {
+    TempPath::new(&format!("follower-{}", SCRATCH.fetch_add(1, Relaxed)))
 }
 
 fn shared(dir: &Path) -> Opened<Tick> {
@@ -131,21 +128,9 @@ fn wait_for_tag(dir: &Path) {
     }
 }
 
-struct Reaped(Child);
-
-impl Drop for Reaped {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
-fn signal(child: &Reaped, signal: libc::c_int) {
+fn signal(child: &Spawned, signal: libc::c_int) {
     // SAFETY: `kill` takes a process id and a signal number, and the child is ours and not yet reaped
-    assert_eq!(
-        unsafe { libc::kill(child.0.id() as libc::pid_t, signal) },
-        0
-    );
+    assert_eq!(unsafe { libc::kill(child.id() as libc::pid_t, signal) }, 0);
 }
 
 fn child_lines(stdout: ChildStdout) -> mpsc::Receiver<String> {
@@ -158,15 +143,15 @@ fn child_lines(stdout: ChildStdout) -> mpsc::Receiver<String> {
     lines
 }
 
-fn spawn_child(role: &str, dir: &Path) -> Reaped {
-    let mut child = Reaped(crate::ring::toy::spawn(
+fn spawn_child(role: &str, dir: &Path) -> Spawned {
+    let mut child = spawn(
         Command::new(env::current_exe().unwrap())
             .args(["--exact", CHILD_TEST, "--nocapture", "--test-threads=1"])
             .env(ROLE, role)
             .env(DIR, dir)
             .stdout(Stdio::piped()),
-    ));
-    let lines = child_lines(child.0.stdout.take().unwrap());
+    );
+    let lines = child_lines(child.stdout.take().unwrap());
     let deadline = Instant::now() + DEADLINE;
     let mut printed = String::new();
     loop {
@@ -255,7 +240,6 @@ fn attaching_through_the_symlink_reads_every_event_another_thread_appends_then_t
         Follower::<Tick>::attach(&dir, SCHEMA),
         Err(AttachError::NotServing)
     ));
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -279,7 +263,6 @@ fn a_parked_follower_is_woken_by_the_next_publish_long_before_its_timeout() {
     assert_eq!(parked, Parked::Woken);
     assert!(started.elapsed() < WAKE_LIMIT, "{:?}", started.elapsed());
     drop(pump.join().unwrap());
-    let _ = fs::remove_dir_all(&dir);
 }
 
 fn park_in_threads(dir: &Path, count: usize) -> (Arc<Barrier>, Vec<thread::JoinHandle<Parked>>) {
@@ -315,7 +298,6 @@ fn one_publish_wakes_six_parked_followers_four_from_the_pump_and_the_rest_from_t
         assert_eq!(thread.join().unwrap(), Parked::Woken);
     }
     drop(writer);
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -342,7 +324,6 @@ fn a_stopped_follower_process_does_not_delay_the_wake_of_the_followers_beside_it
     assert!(published.elapsed() < WAKE_LIMIT);
     signal(&stopped, libc::SIGCONT);
     drop(writer);
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -363,7 +344,6 @@ fn a_follower_killed_after_storing_its_tag_leaves_a_word_the_next_publish_clears
 
     assert_eq!(bell_word(&dir), 0);
     drop(writer);
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -377,7 +357,7 @@ fn a_client_storing_the_newest_tag_in_a_loop_cannot_stop_the_pump_from_publishin
     let follower = attach(&dir);
     let stop = Arc::new(AtomicBool::new(false));
     let hostile = {
-        let (dir, stop) = (dir.clone(), Arc::clone(&stop));
+        let (dir, stop) = (dir.to_path_buf(), Arc::clone(&stop));
         thread::spawn(move || {
             let bell = OpenOptions::new().write(true).open(dir.join(BELL)).unwrap();
             let mut follower = follower;
@@ -397,7 +377,6 @@ fn a_client_storing_the_newest_tag_in_a_loop_cannot_stop_the_pump_from_publishin
     stop.store(true, Relaxed);
     hostile.join().unwrap();
     drop(writer);
-    let _ = fs::remove_dir_all(&dir);
 }
 
 fn refused(result: std::io::Result<File>) -> Option<i32> {
@@ -428,7 +407,6 @@ fn a_client_cannot_write_the_control_mapping_nor_reopen_the_journal_for_writing(
     assert_eq!(refused(both), Some(libc::EACCES));
     let write_only = OpenOptions::new().write(true).open(&journal);
     assert_eq!(refused(write_only), Some(libc::EACCES));
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -460,7 +438,6 @@ fn a_read_only_descriptor_of_the_journal_can_be_neither_mapped_for_writing_nor_r
     );
     assert!(journal.write_all_at(&[1], 0).is_err());
     assert!(journal.set_len(0).is_err());
-    let _ = fs::remove_dir_all(&dir);
 }
 
 fn seals_of(file: &File) -> libc::c_int {
@@ -486,7 +463,6 @@ fn the_journal_is_read_only_and_the_bell_writable_for_their_owner_alone_and_no_s
         let added = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_ADD_SEALS, libc::F_SEAL_WRITE) };
         assert_eq!(added, -1, "{name}");
     }
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -512,7 +488,6 @@ fn the_writer_still_appends_and_a_follower_still_parks_after_the_files_lost_thei
     assert_eq!(parked, Parked::Woken);
     assert_eq!(read_all(&mut follower, 1), [1]);
     drop(writer);
-    let _ = fs::remove_dir_all(&dir);
 }
 
 fn word_at(file: &File, at: usize) -> u64 {
@@ -548,7 +523,6 @@ fn a_follower_maps_the_journal_only_up_to_its_large_area_and_reads_a_large_updat
     assert_eq!(follower.copy(0..len, &mut payload), Copied::Whole);
     assert_eq!(payload, [MARK; LARGE]);
     drop(writer);
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// The default journal of `hydrant-solana` at a tenth: its 10 GiB budget makes segments of 32 MiB, twice the 16 MiB slots of its 10 MiB accounts, and a budget of 1 GiB makes segments of 4 MiB, twice the 2 MiB slots of updates of 1 MiB.
@@ -569,7 +543,7 @@ fn a_journal_with_segments_larger_than_its_largest_slot_bounds_its_payloads_by_t
         largest_update: UPDATE,
         open_drafts: 1,
         share: Some(Share {
-            dir: dir.clone(),
+            dir: dir.to_path_buf(),
             schema: SCHEMA,
         }),
         ..JournalConfig::default()
@@ -592,7 +566,6 @@ fn a_journal_with_segments_larger_than_its_largest_slot_bounds_its_payloads_by_t
     assert_eq!(follower.copy_into(0..len, &mut payload), Copied::Whole);
     assert!(payload.iter().all(|byte| *byte == MARK));
     drop(writer);
-    let _ = fs::remove_dir_all(&dir);
 }
 
 fn memfd(name: &std::ffi::CStr, len: u64) -> File {
@@ -604,7 +577,7 @@ fn memfd(name: &std::ffi::CStr, len: u64) -> File {
     file
 }
 
-fn beside_the_journal_of(served: &Path, bell: &str) -> PathBuf {
+fn beside_the_journal_of(served: &Path, bell: &str) -> TempPath {
     let dir = scratch();
     fs::create_dir_all(&dir).unwrap();
     symlink(
@@ -632,8 +605,6 @@ fn a_bell_that_could_shrink_under_its_mapping_is_a_mismatch() {
         Follower::<Tick>::attach(&dir, SCHEMA),
         Err(AttachError::Mismatch(Why::Unsealed))
     ));
-    let _ = fs::remove_dir_all(&dir);
-    let _ = fs::remove_dir_all(&served);
 }
 
 #[test]
@@ -650,8 +621,6 @@ fn a_bell_of_another_process_is_never_paired_with_the_journal() {
         Follower::<Tick>::attach(&dir, SCHEMA),
         Err(AttachError::NotServing)
     ));
-    let _ = fs::remove_dir_all(&dir);
-    let _ = fs::remove_dir_all(&served);
 }
 
 #[test]
@@ -666,7 +635,6 @@ fn a_journal_that_could_shrink_under_its_mapping_is_a_mismatch() {
         Follower::<Tick>::attach(&dir, SCHEMA),
         Err(AttachError::Mismatch(_))
     ));
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -681,7 +649,6 @@ fn a_short_journal_that_could_still_shrink_is_refused_for_its_seal_before_it_is_
         Follower::<Tick>::attach(&dir, SCHEMA),
         Err(AttachError::Mismatch(Why::Unsealed))
     ));
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -700,8 +667,6 @@ fn a_short_bell_that_could_still_shrink_is_refused_for_its_seal_before_it_is_mea
         Follower::<Tick>::attach(&dir, SCHEMA),
         Err(AttachError::Mismatch(Why::Unsealed))
     ));
-    let _ = fs::remove_dir_all(&dir);
-    let _ = fs::remove_dir_all(&served);
 }
 
 // the same descriptor, reached through a `..` that the kernel resolves and a strict reading of the link refuses
@@ -734,9 +699,7 @@ fn a_link_that_is_more_than_a_descriptor_of_a_process_is_a_mismatch_for_the_jour
             Follower::<Tick>::attach(dir, SCHEMA),
             Err(AttachError::Mismatch(Why::Link))
         ));
-        let _ = fs::remove_dir_all(dir);
     }
-    let _ = fs::remove_dir_all(&served);
 }
 
 #[test]
@@ -758,11 +721,9 @@ fn a_bell_that_its_link_no_longer_names_is_not_paired_with_the_journal() {
 
     assert!(matches!(pairs(&bell), Ok(true)));
     assert!(matches!(pairs(&replaced.join(BELL)), Ok(false)));
-    let _ = fs::remove_dir_all(&replaced);
-    let _ = fs::remove_dir_all(&served);
 }
 
-fn linking(journal: &Path, bell: &Path) -> PathBuf {
+fn linking(journal: &Path, bell: &Path) -> TempPath {
     let dir = scratch();
     fs::create_dir_all(&dir).unwrap();
     symlink(journal, dir.join("journal")).unwrap();
@@ -790,9 +751,6 @@ fn a_journal_is_never_paired_with_the_bell_of_the_one_its_process_served_after_i
         Follower::<Tick>::attach(&crossed, SCHEMA),
         Err(AttachError::NotServing)
     ));
-    for dir in [&still_paired, &crossed, &served] {
-        let _ = fs::remove_dir_all(dir);
-    }
 }
 
 #[test]
@@ -812,7 +770,6 @@ fn a_wrong_schema_is_a_mismatch_and_a_missing_directory_is_not_serving() {
         Follower::<Tick>::attach(&dir.join("absent"), SCHEMA),
         Err(AttachError::NotServing)
     ));
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -833,7 +790,6 @@ fn an_attached_follower_drains_what_was_published_after_the_daemon_side_is_gone_
     assert_eq!(read_all(&mut follower, 10), (0..10).collect::<Vec<_>>());
     assert!(matches!(follower.next(), Next::Ended(Ended::Shutdown)));
     assert!(fs::symlink_metadata(dir.join("journal")).is_err());
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -859,7 +815,6 @@ fn a_restart_ends_the_old_follower_and_a_fresh_attach_reads_the_new_empty_journa
     assert_eq!(read_all(&mut fresh, 1), [5]);
     assert!(matches!(old.next(), Next::Ended(Ended::Shutdown)));
     drop(writer);
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -888,7 +843,6 @@ fn a_killed_daemon_is_noticed_as_gone_within_a_park_period_and_attach_fails_unti
     ));
     let _restarted = spawn_child("daemon", &dir);
     assert!(Follower::<Tick>::attach(&dir, SCHEMA).is_ok());
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -896,7 +850,7 @@ fn attaching_when_serving_waits_for_a_daemon_that_starts_later_and_reports_a_mis
     let dir = scratch();
     let (attached, waiting) = mpsc::channel();
     {
-        let dir = dir.clone();
+        let dir = dir.to_path_buf();
         thread::spawn(move || {
             let _ = attached.send(Follower::<Tick>::attach_when_serving(&dir, SCHEMA).map(|_| ()));
         });
@@ -913,7 +867,6 @@ fn attaching_when_serving_waits_for_a_daemon_that_starts_later_and_reports_a_mis
         Follower::<Tick>::attach_when_serving(&dir, SCHEMA + 1),
         Err(AttachError::Mismatch(_))
     ));
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -935,7 +888,6 @@ fn a_polling_follower_learns_a_killed_daemon_from_next_within_a_park_period_of_i
 
     assert!(gone < GONE_LIMIT, "{gone:?}");
     drop(daemon);
-    let _ = fs::remove_dir_all(&dir);
 }
 
 mod large_in_the_file {
@@ -964,6 +916,5 @@ mod large_in_the_file {
         assert_eq!(len, LARGE);
         assert_eq!(follower.copy(0..len, &mut payload), Copied::Whole);
         assert!(payload.iter().all(|byte| *byte == 9));
-        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -859,9 +859,9 @@ mod tests {
             },
             *,
         },
-        crate::SeekError,
+        crate::{SeekError, testing::TempPath},
         hydrant::journal::{Incomplete, JournalConfig, Opened, SweepStats, Writer, open},
-        std::{fs, net::Ipv6Addr, path::Path, process, sync::mpsc},
+        std::{net::Ipv6Addr, path::Path, process, sync::mpsc},
     };
 
     const SECRET_BYTE: u8 = 0x5a;
@@ -1057,32 +1057,32 @@ mod tests {
 
     /// A journal that holds `HELD_SLOT`, a connected stream to admit callers over, and an admission with one seat.
     struct OneSeat {
-        dir: PathBuf,
         stream: TcpStream,
         admission: Admission<u64>,
         _caller: TcpStream,
         _writer: Writer<u64>,
+        /// Last, so that it is removed after the writer, which unlinks what it shared there, has dropped.
+        dir: TempPath,
     }
 
     impl OneSeat {
         fn over(name: &str) -> Self {
-            let dir = std::env::temp_dir().join(format!("hydrant-rdma-{name}-{}", process::id()));
-            let _ = fs::remove_dir_all(&dir);
+            let dir = TempPath::new(&format!("rdma-{name}"));
             let writer = Self::journal(&dir);
             let listener = TcpListener::bind((test_address(), 0)).unwrap();
             let caller = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
             let (stream, _) = listener.accept().unwrap();
             let admission = Admission::<u64> {
-                share: dir.clone(),
+                share: dir.to_path_buf(),
                 seats: Seats::new(1, SWITCH_WITHIN),
                 ..guarded()
             };
             Self {
-                dir,
                 stream,
                 admission,
                 _caller: caller,
                 _writer: writer,
+                dir,
             }
         }
 
@@ -1139,12 +1139,6 @@ mod tests {
 
         fn taken(&self) -> u64 {
             self.admission.seats.seating().seats
-        }
-    }
-
-    impl Drop for OneSeat {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.dir);
         }
     }
 

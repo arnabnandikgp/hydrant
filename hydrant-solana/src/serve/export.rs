@@ -168,11 +168,11 @@ mod exporting {
     mod tests {
         use {
             super::*,
+            crate::testing::TempPath,
             std::{
                 fs,
                 net::{SocketAddr, TcpListener},
                 path::PathBuf,
-                process,
             },
         };
 
@@ -215,14 +215,16 @@ mod exporting {
 
         #[test]
         fn a_secret_file_that_cannot_be_read_is_refused_with_its_path() {
-            let beside = std::env::current_exe().unwrap();
-            let missing = beside.with_file_name(format!("hydrant-no-secret-{}", process::id()));
-            let malformed = missing.with_extension("short");
+            let missing = TempPath::new("no-secret");
+            let malformed = TempPath::new("short-secret");
             fs::write(&malformed, b"abc").unwrap();
 
-            let absent = export("127.0.0.1:0".parse().unwrap(), Some(missing.clone())).bind();
-            let short = export("127.0.0.1:0".parse().unwrap(), Some(malformed.clone())).bind();
-            fs::remove_file(&malformed).unwrap();
+            let absent = export("127.0.0.1:0".parse().unwrap(), Some(missing.to_path_buf())).bind();
+            let short = export(
+                "127.0.0.1:0".parse().unwrap(),
+                Some(malformed.to_path_buf()),
+            )
+            .bind();
 
             let absent = absent.err().unwrap();
             let short = short.err().unwrap();

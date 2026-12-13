@@ -7,8 +7,8 @@ use {
     agave_event_system::EventSystem,
     std::{
         io::{self, Read},
+        ops::DerefMut,
         os::fd::{AsRawFd, FromRawFd, OwnedFd},
-        path::Path,
         process::{Child, Command},
     },
 };
@@ -22,8 +22,10 @@ use {
     },
     std::{
         cell::RefCell,
-        fs,
-        path::PathBuf,
+        env, fs,
+        ops::Deref,
+        path::{Path, PathBuf},
+        process,
         sync::{PoisonError, RwLock},
     },
 };
@@ -56,7 +58,7 @@ pub fn open_wide() -> Opened<WideMeta> {
 
 static FORKS: RwLock<()> = RwLock::new(());
 
-/// Spawns the command while no test is inside [`without_forks`], and returns once the child has closed every close-on-exec descriptor it inherited.
+/// Spawns the command while no test is inside [`without_forks`], and returns once the child has closed every close-on-exec descriptor it inherited. The child is killed and reaped when the value drops, so a test that fails leaves no process behind to write into its directories.
 ///
 /// `Command::spawn` returns as soon as the child's exec is past the point of no return, which the kernel reports before it closes the child's close-on-exec descriptors, so a child could still hold a lock this process opened after the spawn returned. Every child forked while the spawn waits, by this test or another, holds the fence too, so none of them holds a descriptor of this process either once it returns.
 ///
@@ -64,13 +66,41 @@ static FORKS: RwLock<()> = RwLock::new(());
 ///
 /// When the command cannot be spawned.
 #[cfg(target_os = "linux")]
-pub fn spawn(command: &mut Command) -> Child {
+pub fn spawn(command: &mut Command) -> Spawned {
     let _forking = FORKS.read().unwrap_or_else(PoisonError::into_inner);
     let (mut fence, held) = exec_fence();
     let child = command.spawn().unwrap();
     drop(held);
     fence.read_to_end(&mut Vec::new()).unwrap();
-    child
+    Spawned(child)
+}
+
+/// A child process that is killed and reaped when the value drops, unwinding included.
+#[cfg(target_os = "linux")]
+pub struct Spawned(Child);
+
+#[cfg(target_os = "linux")]
+impl Deref for Spawned {
+    type Target = Child;
+
+    fn deref(&self) -> &Child {
+        &self.0
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl DerefMut for Spawned {
+    fn deref_mut(&mut self) -> &mut Child {
+        &mut self.0
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for Spawned {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
 }
 
 /// The descriptor the write end of an exec fence is moved to: above every descriptor a test opens, and below the smallest limit on open descriptors a test runs under.
@@ -94,7 +124,44 @@ pub fn without_forks<T>(observe: impl FnOnce() -> T) -> T {
     observe()
 }
 
-/// A directory under the system's temporary directory, removed with its ring state directory when the value drops.
+/// A path under the system's temporary directory, named after `name` and this process, at which nothing is left once the value drops, whether the test passed or is unwinding from a panic.
+pub struct TempPath(PathBuf);
+
+impl TempPath {
+    /// The path, cleared of whatever an earlier run left at it. Nothing is created there.
+    pub fn new(name: &str) -> Self {
+        let path = env::temp_dir().join(format!("hydrant-{name}-{}", process::id()));
+        remove(&path);
+        Self(path)
+    }
+}
+
+impl Deref for TempPath {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for TempPath {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempPath {
+    fn drop(&mut self) {
+        remove(&self.0);
+    }
+}
+
+/// Removes what is at `path`: a directory with everything under it, or a file, link or socket.
+pub fn remove(path: &Path) {
+    let _ = fs::remove_dir_all(path).or_else(|_| fs::remove_file(path));
+}
+
+/// A directory under the system's temporary directory, removed with its ring state directory when the value drops, unwinding included.
 pub struct ScratchDir {
     /// The path of the directory, which exists.
     pub path: PathBuf,
@@ -107,7 +174,7 @@ impl ScratchDir {
     ///
     /// When the directory cannot be created.
     pub fn new(name: &str) -> Self {
-        let path = std::env::temp_dir().join(format!("hydrant-{name}-{}", std::process::id()));
+        let path = env::temp_dir().join(format!("hydrant-{name}-{}", process::id()));
         let scratch = Self { path };
         scratch.remove();
         fs::create_dir_all(&scratch.path).unwrap();
@@ -115,8 +182,8 @@ impl ScratchDir {
     }
 
     fn remove(&self) {
-        let _ = fs::remove_dir_all(&self.path);
-        let _ = fs::remove_dir_all(RingDirs::from(&self.path).state());
+        remove(&self.path);
+        remove(RingDirs::from(&self.path).state());
     }
 }
 

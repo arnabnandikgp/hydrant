@@ -478,15 +478,14 @@ mod tests {
     mod shared {
         use {
             super::*,
+            crate::testing::TempPath,
             hydrant::journal::{
                 Ended, JournalConfig, Lost, Observer, Opened, Port, SweepStats, Writer, open,
             },
             hydrant_rdma::{Exporter, Pace, Remote},
             std::{
-                env, fs,
+                env,
                 net::{IpAddr, Ipv4Addr, SocketAddr},
-                path::PathBuf,
-                process,
                 sync::atomic::{AtomicU32, Ordering::Relaxed},
                 thread,
                 time::{Duration, Instant},
@@ -504,20 +503,16 @@ mod tests {
         static SCRATCH: AtomicU32 = AtomicU32::new(0);
 
         struct Served {
-            dir: PathBuf,
             writer: Option<Writer<AccountMeta>>,
             _ports: Vec<Port<AccountMeta>>,
             _observer: Observer<AccountMeta>,
+            /// Last, so that it is removed after the journal, which unlinks what it shared there, has dropped.
+            dir: TempPath,
         }
 
         impl Served {
             fn start() -> Self {
-                let dir = std::env::temp_dir().join(format!(
-                    "hydrant-client-only-{}-{}",
-                    process::id(),
-                    SCRATCH.fetch_add(1, Relaxed)
-                ));
-                let _ = fs::remove_dir_all(&dir);
+                let dir = TempPath::new(&format!("client-only-{}", SCRATCH.fetch_add(1, Relaxed)));
                 let Opened {
                     writer,
                     ports,
@@ -528,15 +523,15 @@ mod tests {
                         .with_budget(BUDGET)
                         .with_largest_update(LARGEST_UPDATE)
                         .with_open_drafts(1)
-                        .shared_at(dir.clone(), SCHEMA)
+                        .shared_at(dir.to_path_buf(), SCHEMA)
                         .unwrap(),
                 )
                 .unwrap();
                 Self {
-                    dir,
                     writer: Some(writer),
                     _ports: ports,
                     _observer: observer,
+                    dir,
                 }
             }
 
@@ -570,7 +565,6 @@ mod tests {
                 if let Some(writer) = self.writer.take() {
                     writer.close(Ended::Shutdown);
                 }
-                let _ = fs::remove_dir_all(&self.dir);
             }
         }
 
