@@ -82,12 +82,12 @@ impl Error for ServeError {}
 mod tests {
     use {
         super::*,
-        crate::client::Client,
+        crate::{client::Client, testing::TempPath},
         hydrant::{
             Publisher,
             wincode::{SchemaRead, SchemaWrite},
         },
-        std::{fs, path::PathBuf, process},
+        std::fs,
     };
 
     const EVENTS: u64 = 100;
@@ -106,22 +106,6 @@ mod tests {
 
         fn position(&self) -> u64 {
             self.id
-        }
-    }
-
-    struct Scratch(PathBuf);
-
-    impl Scratch {
-        fn new() -> Self {
-            let path = std::env::temp_dir().join(format!("hydrant-grpc-server-{}", process::id()));
-            fs::create_dir_all(&path).unwrap();
-            Self(path)
-        }
-    }
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
         }
     }
 
@@ -149,11 +133,14 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_client_receives_every_published_event_in_order() {
-        let scratch = Scratch::new();
-        let mut publisher = Publisher::<Tick>::create(&scratch.0).unwrap();
+        // the events directory is inside the scratch directory, so that the reader's state directory beside it is removed with it
+        let scratch = TempPath::new("grpc-server");
+        let events = scratch.join("events");
+        fs::create_dir_all(&events).unwrap();
+        let mut publisher = Publisher::<Tick>::create(&events).unwrap();
         let (shutdown, stop) = ShutdownSignal::manual();
         let listen = Endpoint::Tcp(SocketAddr::from(([127, 0, 0, 1], 0)));
-        let server = Server::<Tick>::start(&scratch.0, listen, shutdown).unwrap();
+        let server = Server::<Tick>::start(&events, listen, shutdown).unwrap();
         (0..FIRST_REPLAYABLE + EVENTS)
             .for_each(|id| publisher.publish(&Tick { id }, &payload(id)).unwrap());
 

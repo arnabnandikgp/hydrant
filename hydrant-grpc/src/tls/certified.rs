@@ -163,16 +163,16 @@ fn invalid(path: &Path, error: impl Display) -> io::Error {
 mod tests {
     use {
         super::*,
-        crate::tls::fixtures,
-        std::{fs::File, path::PathBuf},
+        crate::{testing::TempPath, tls::fixtures},
+        std::fs::File,
     };
 
     const LATER: Duration = Duration::from_secs(60);
     const TLS12_SUITES: usize = 6;
 
-    fn copied_pair(name: &str) -> TlsConfig {
-        let directory: PathBuf =
-            std::env::temp_dir().join(format!("hydrant-tls-{}-{name}", std::process::id()));
+    /// A copy of the fixture pair in a directory of its own, removed when the returned guard drops.
+    fn copied_pair(name: &str) -> (TempPath, TlsConfig) {
+        let directory = TempPath::new(&format!("tls-{name}"));
         fs::create_dir_all(&directory).unwrap();
         let files = TlsConfig {
             cert: directory.join("cert.pem"),
@@ -181,7 +181,7 @@ mod tests {
         };
         fs::copy(fixtures::files().cert, &files.cert).unwrap();
         fs::copy(fixtures::files().key, &files.key).unwrap();
-        files
+        (directory, files)
     }
 
     fn rewrite(path: &Path, contents: &[u8], modified: SystemTime) {
@@ -208,7 +208,7 @@ mod tests {
 
     #[test]
     fn a_changed_pair_is_reloaded_and_a_broken_one_keeps_the_previous_config() {
-        let files = copied_pair("reload");
+        let (_directory, files) = copied_pair("reload");
         let mut certified = Certified::load(files.clone(), provider(&Cipher::ALL)).unwrap();
         let loaded = certified.looked;
         let first = certified.current();
@@ -231,12 +231,11 @@ mod tests {
             &reloaded,
             &certified.current_at(loaded + STAT_PERIOD * 3)
         ));
-        fs::remove_dir_all(files.cert.parent().unwrap()).unwrap();
     }
 
     #[test]
     fn a_changed_pair_is_not_looked_at_again_within_a_second_of_the_last_look() {
-        let files = copied_pair("throttle");
+        let (_directory, files) = copied_pair("throttle");
         let mut certified = Certified::load(files.clone(), provider(&Cipher::ALL)).unwrap();
         let loaded = certified.looked;
         let first = certified.current_at(loaded + STAT_PERIOD);
@@ -248,7 +247,6 @@ mod tests {
 
         assert!(Arc::ptr_eq(&first, &within));
         assert!(!Arc::ptr_eq(&first, &after));
-        fs::remove_dir_all(files.cert.parent().unwrap()).unwrap();
     }
 
     #[test]
