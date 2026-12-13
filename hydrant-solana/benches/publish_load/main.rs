@@ -7,7 +7,7 @@ mod args;
 mod replay;
 mod synthetic;
 
-use solana_hydrant::{account_event, bench};
+use hydrant_solana::{account_event, bench};
 
 use {
     account_event::AccountPublisher,

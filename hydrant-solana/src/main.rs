@@ -1,4 +1,4 @@
-//! The `solana-hydrant` daemon: it serves a validator's account updates over gRPC, through a shared journal and, built with the `rdma` feature, over RDMA, and a panic on any thread ends it with status 101 so that a supervisor restarts it.
+//! The `hydrant-solana` daemon: it serves a validator's account updates over gRPC, through a shared journal and, built with the `rdma` feature, over RDMA, and a panic on any thread ends it with status 101 so that a supervisor restarts it.
 use std::{
     env, panic,
     process::{self, ExitCode},
@@ -8,7 +8,7 @@ const PANIC_EXIT_STATUS: i32 = 101;
 
 fn main() -> ExitCode {
     exit_on_panic();
-    solana_hydrant::run(env::args().skip(1))
+    hydrant_solana::run(env::args().skip(1))
 }
 
 fn exit_on_panic() {

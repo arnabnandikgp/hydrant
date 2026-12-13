@@ -4,7 +4,7 @@ use {
         journal::{JournalConfig, Opened, Sealed, SweepStats, Writer, open},
         ring::{Assembled, Cell, Delivery, Origin, Publishable, SweepClock, encode_chunks},
     },
-    solana_hydrant::{
+    hydrant_solana::{
         account_event::{AccountHeader, AccountUpdate, CHUNK_CAPACITY},
         bench::{AccountLanes, AccountMeta},
     },

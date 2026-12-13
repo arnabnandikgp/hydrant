@@ -3,7 +3,7 @@ name = "hydrant-fuzz"
 version = "0.0.0"
 edition = "2024"
 license = "Apache-2.0"
-description = "Fuzz targets for hydrant, hydrant-grpc and solana-hydrant."
+description = "Fuzz targets for hydrant, hydrant-grpc and hydrant-solana."
 repository = "https://github.com/loocapro/hydrant"
 publish = false
 
@@ -32,7 +32,7 @@ server = []
 
 [workspace]
 
-# the library includes the solana-hydrant sources, whose tests belong to that crate
+# the library includes the hydrant-solana sources, whose tests belong to that crate
 [lib]
 test = false
 doctest = false

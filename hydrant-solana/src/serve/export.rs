@@ -270,4 +270,4 @@ impl Export {
 }
 
 /// Why a daemon built without the `rdma` feature cannot export.
-pub const NOT_BUILT: &str = "this daemon was built without RDMA support; build it with `--features rdma` (cargo build --release -p solana-hydrant --features rdma)";
+pub const NOT_BUILT: &str = "this daemon was built without RDMA support; build it with `--features rdma` (cargo build --release -p hydrant-solana --features rdma)";

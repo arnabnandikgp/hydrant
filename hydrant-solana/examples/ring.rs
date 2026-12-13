@@ -1,7 +1,7 @@
 //! Prints every account update from the journal a daemon shares on this machine, from a slot if one is given.
 use {
     clap::Parser,
-    solana_hydrant::{Received, Receiver},
+    hydrant_solana::{Received, Receiver},
     std::{
         error::Error,
         path::{Path, PathBuf},

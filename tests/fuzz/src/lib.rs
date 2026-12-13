@@ -1,9 +1,9 @@
 #![allow(
     dead_code,
-    reason = "the solana-hydrant sources are included whole and the targets use part of them"
+    reason = "the hydrant-solana sources are included whole and the targets use part of them"
 )]
 
-#[path = "../../../solana-hydrant/src"]
+#[path = "../../../hydrant-solana/src"]
 mod geyser {
     pub mod account;
     pub mod account_assembly;

@@ -9,7 +9,7 @@ use {
         pin,
         ring::Delivery,
     },
-    solana_hydrant::bench::{AccountMeta, CaptureLanes, open_reader},
+    hydrant_solana::bench::{AccountMeta, CaptureLanes, open_reader},
     std::{
         fmt::{self, Display},
         path::{Path, PathBuf},

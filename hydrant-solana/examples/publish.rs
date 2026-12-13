@@ -1,7 +1,7 @@
 //! Stands in for a validator: publishes one small account update every 100 ms into the events directory given.
 use {
     clap::Parser,
-    solana_hydrant::{AccountHeader, AccountPublisher},
+    hydrant_solana::{AccountHeader, AccountPublisher},
     solana_pubkey::Pubkey,
     std::{error::Error, path::PathBuf, thread, time::Duration},
 };

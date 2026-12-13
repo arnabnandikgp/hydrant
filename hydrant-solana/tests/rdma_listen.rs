@@ -3,7 +3,7 @@
 
 use std::process::Command;
 
-const DAEMON: &str = env!("CARGO_BIN_EXE_solana-hydrant");
+const DAEMON: &str = env!("CARGO_BIN_EXE_hydrant-solana");
 const CLAP_REFUSAL: i32 = 2;
 
 fn refusal(args: &[&str]) -> (Option<i32>, String) {
@@ -90,7 +90,7 @@ mod device {
     use {
         super::DAEMON,
         hydrant_rdma::{Remote, Secret},
-        solana_hydrant::{AccountHeader, AccountMeta, AccountPublisher, Received, Receiver},
+        hydrant_solana::{AccountHeader, AccountMeta, AccountPublisher, Received, Receiver},
         solana_pubkey::Pubkey,
         std::{
             env, fs,

@@ -678,7 +678,7 @@ fn a_stop_while_the_journal_is_written_without_a_pause_returns_within_two_second
     assert!(after_large < STOP_WITHIN, "{after_large:?}");
 }
 
-/// The default journal of `solana-hydrant`: a budget of 10 GiB, so segments of 32 MiB, for accounts of up to 10 MiB, which the large area keeps in slots of 16 MiB. The ring follows the slot and not the segment, and holds an event that fills a whole slot.
+/// The default journal of `hydrant-solana`: a budget of 10 GiB, so segments of 32 MiB, for accounts of up to 10 MiB, which the large area keeps in slots of 16 MiB. The ring follows the slot and not the segment, and holds an event that fills a whole slot.
 #[test]
 #[ignore = "needs an RDMA device"]
 fn a_reader_of_a_ten_gib_journal_of_ten_mib_accounts_pins_a_ring_of_sixty_four_mib_and_reads_every_payload_whole()

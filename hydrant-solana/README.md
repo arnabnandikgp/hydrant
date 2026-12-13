@@ -1,4 +1,4 @@
-# solana-hydrant
+# hydrant-solana
 
 A daemon built on [hydrant](../README.md) that serves a Solana validator's account updates from outside the validator, in place of the Yellowstone geyser plugin.
 
@@ -83,25 +83,25 @@ It serves account updates at processed commitment. It does not serve slots, tran
 Build from the repository root (Rust 1.98.1 or later):
 
 ```
-cargo build --release -p solana-hydrant --bins --examples
+cargo build --release -p hydrant-solana --bins --examples
 ```
 
-On Linux the `solana-rdma` example links `libibverbs.so.1` (package `libibverbs1` on Debian and Ubuntu). The daemon links it only when built with `--features rdma`, and the other examples never do.
+On Linux the `rdma` example links `libibverbs.so.1` (package `libibverbs1` on Debian and Ubuntu). The daemon links it only when built with `--features rdma`, and the other examples never do.
 
 Serve the bundled capture and read it. This works on any platform. Start a client once the daemon prints `listening on 127.0.0.1:10000`. The first `cargo run` of the daemon builds it again for some seconds, and a client started before that line is refused the connection.
 
 ```
-cargo run --release -p solana-hydrant -- --capture solana-hydrant/tests/fixtures/capture-small.bin --pace max --wait-for 1
-cargo run --release -p solana-hydrant --example solana-grpc
+cargo run --release -p hydrant-solana -- --capture hydrant-solana/tests/fixtures/capture-small.bin --pace max --wait-for 1
+cargo run --release -p hydrant-solana --example grpc
 ```
 
 Serve live updates on Linux. `publish` stands in for a validator. It creates the stream and refuses a directory that already holds one, so remove `/tmp/events` before publishing again:
 
 ```
-cargo run --release -p solana-hydrant --example publish -- /tmp/events
-cargo run --release -p solana-hydrant -- --events-dir /tmp/events --listen 127.0.0.1:10000 --share-dir /tmp/share
-cargo run --release -p solana-hydrant --example solana-grpc               # gRPC client
-cargo run --release -p solana-hydrant --example solana-ring -- /tmp/share # same-machine reader
+cargo run --release -p hydrant-solana --example publish -- /tmp/events
+cargo run --release -p hydrant-solana -- --events-dir /tmp/events --listen 127.0.0.1:10000 --share-dir /tmp/share
+cargo run --release -p hydrant-solana --example grpc               # gRPC client
+cargo run --release -p hydrant-solana --example ring -- /tmp/share # same-machine reader
 ```
 
 ## With a validator
@@ -110,7 +110,7 @@ Build `agave-validator` from the branch [`loocapro/hydrant-account-publisher`](h
 
 ```
 AGAVE_EVENTS=accounts.update agave-validator --ledger <ledger> --account-update-stream …
-./solana-hydrant --events-dir <ledger>/events --listen 127.0.0.1:10000
+./hydrant-solana --events-dir <ledger>/events --listen 127.0.0.1:10000
 ```
 
 ## Reading over gRPC
@@ -144,7 +144,7 @@ Filters, statuses and differences from the plugin: [docs/grpc.md](docs/grpc.md).
 Start the daemon with `--share-dir` and attach to that directory:
 
 ```rust
-use solana_hydrant::{Received, Receiver};
+use hydrant_solana::{Received, Receiver};
 
 let mut receiver = Receiver::attach_when_serving("/tmp/share".as_ref())?;
 loop {
@@ -166,8 +166,8 @@ loop {
 With [`hydrant-rdma`](../hydrant-rdma), a program on another machine follows the same journal through a ring the daemon fills with RDMA writes. Build the daemon with the `rdma` feature (Linux, `libibverbs.so.1`) and give it the address of its RDMA interface beside `--share-dir`:
 
 ```
-cargo build --release -p solana-hydrant --features rdma
-./target/release/solana-hydrant --events-dir <ledger>/events --listen 127.0.0.1:10000 --share-dir /run/hydrant --rdma-listen 192.168.1.5:9300
+cargo build --release -p hydrant-solana --features rdma
+./target/release/hydrant-solana --events-dir <ledger>/events --listen 127.0.0.1:10000 --share-dir /run/hydrant --rdma-listen 192.168.1.5:9300
 ```
 
 The reader differs from the same-machine one by its first line:
@@ -176,7 +176,7 @@ The reader differs from the same-machine one by its first line:
 let mut receiver = Receiver::over(Remote::connect("192.168.1.5:9300")?);
 ```
 
-`cargo run --release -p solana-hydrant --example solana-rdma -- receive 192.168.1.5:9300` prints the accounts. Secrets, pacing, metrics and restarts: [Exporting over RDMA](docs/running.md#exporting-over-rdma). [`examples/rdma.rs`](examples/rdma.rs) is the complete reader, and its `export` shows the exporter as library code for a program of your own.
+`cargo run --release -p hydrant-solana --example rdma -- receive 192.168.1.5:9300` prints the accounts. Secrets, pacing, metrics and restarts: [Exporting over RDMA](docs/running.md#exporting-over-rdma). [`examples/rdma.rs`](examples/rdma.rs) is the complete reader, and its `export` shows the exporter as library code for a program of your own.
 
 ## Documentation
 

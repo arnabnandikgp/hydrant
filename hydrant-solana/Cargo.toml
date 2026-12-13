@@ -1,5 +1,5 @@
 [package]
-name = "solana-hydrant"
+name = "hydrant-solana"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -67,24 +67,21 @@ server = [
 rdma = ["server", "dep:hydrant-rdma"]
 
 [[bin]]
-name = "solana-hydrant"
+name = "hydrant-solana"
 required-features = ["server"]
 
 [[example]]
 name = "publish"
 
 [[example]]
-name = "solana-grpc"
-path = "examples/grpc.rs"
+name = "grpc"
 required-features = ["server"]
 
 [[example]]
-name = "solana-rdma"
-path = "examples/rdma.rs"
+name = "rdma"
 
 [[example]]
-name = "solana-ring"
-path = "examples/ring.rs"
+name = "ring"
 
 [[bench]]
 name = "append_readers"

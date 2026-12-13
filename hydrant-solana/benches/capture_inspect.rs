@@ -8,7 +8,7 @@ use {
         journal::{Cause, JournalConfig, Opened, Sealed, Writer, open},
         ring::{Cell, Delivery},
     },
-    solana_hydrant::{
+    hydrant_solana::{
         account_event::{AccountUpdate, CHUNK_CAPACITY},
         bench::{AccountMeta, CaptureLanes, open_reader},
     },

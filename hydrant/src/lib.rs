@@ -63,7 +63,7 @@
 //!
 //! # Further reading
 //!
-//! - [`README.md`](https://github.com/loocapro/hydrant/blob/main/README.md) has the measurements and the runnable examples, and each of `solana-hydrant`, `hydrant-grpc` and `hydrant-rdma` has a README of its own.
+//! - [`README.md`](https://github.com/loocapro/hydrant/blob/main/README.md) has the measurements and the runnable examples, and each of `hydrant-solana`, `hydrant-grpc` and `hydrant-rdma` has a README of its own.
 //! - [`INVARIANTS.md`](https://github.com/loocapro/hydrant/blob/main/INVARIANTS.md) lists every operation that could panic outside tests and what keeps it from panicking. The `# Panics` sections of this documentation name the panics that are deliberate.
 //! - `UPSTREAM.md` lists the patched crates the workspace builds against.
 

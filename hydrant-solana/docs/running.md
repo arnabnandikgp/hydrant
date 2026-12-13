@@ -1,6 +1,6 @@
 # Running the daemon
 
-How to start, configure, stop and monitor the `solana-hydrant` daemon.
+How to start, configure, stop and monitor the `hydrant-solana` daemon.
 
 ## Quick start
 
@@ -8,16 +8,16 @@ Live ring (Linux). Start the publisher first. It creates the stream. Start a cli
 
 ```
 EV=/tmp/hydrant-events    # must not hold a stream yet
-cargo run --release -p solana-hydrant --example publish -- $EV
-cargo run --release -p solana-hydrant --bin solana-hydrant -- --events-dir $EV --listen 127.0.0.1:10000 --metrics 127.0.0.1:10001
-cargo run --release -p solana-hydrant --example solana-grpc
+cargo run --release -p hydrant-solana --example publish -- $EV
+cargo run --release -p hydrant-solana --bin hydrant-solana -- --events-dir $EV --listen 127.0.0.1:10000 --metrics 127.0.0.1:10001
+cargo run --release -p hydrant-solana --example grpc
 ```
 
 From a capture (any platform):
 
 ```
-cargo run --release -p solana-hydrant --bin solana-hydrant -- --capture solana-hydrant/tests/fixtures/capture-small.bin --pace max --wait-for 1
-cargo run --release -p solana-hydrant --example solana-grpc
+cargo run --release -p hydrant-solana --bin hydrant-solana -- --capture hydrant-solana/tests/fixtures/capture-small.bin --pace max --wait-for 1
+cargo run --release -p hydrant-solana --example grpc
 ```
 
 ## Load tools
@@ -25,8 +25,8 @@ cargo run --release -p solana-hydrant --example solana-grpc
 To load a daemon, run the `publish_load` and `grpc_load` benches instead of the examples:
 
 ```
-cargo bench -p solana-hydrant --bench publish_load -- --events-dir $EV --rate 20000 --size 300 --big-every 1000 --big-size 1048576
-cargo bench -p solana-hydrant --bench grpc_load -- 127.0.0.1:10000 4
+cargo bench -p hydrant-solana --bench publish_load -- --events-dir $EV --rate 20000 --size 300 --big-every 1000 --big-size 1048576
+cargo bench -p hydrant-solana --bench grpc_load -- 127.0.0.1:10000 4
 ```
 
 `grpc_load <addr> <clients> [owner:<pubkey> | accounts:<pubkey>,...] [gzip | zstd]` opens that many subscriptions and, once the daemon has ended every stream, prints messages, uncompressed bytes and throughput per client. With an encoding it accepts compressed responses.
@@ -37,12 +37,12 @@ It also prints latency percentiles, per client and over all clients. The latency
 
 | command | does |
 |---|---|
-| `solana-hydrant --events-dir <dir> [flags]` | Serve the live ring. |
-| `solana-hydrant --capture <file> [--pace max\|realtime] [--wait-for N] [flags]` | Serve a capture, for development. Takes every flag except `--events-dir`. |
-| `cargo bench -p solana-hydrant --bench capture_inspect -- <capture>` | Print ordering, burst and lag measurements. |
-| `cargo bench -p solana-hydrant --bench capture_replay -- <capture> [--shards N]` | Run the in-process pipeline at full speed and print its report. |
+| `hydrant-solana --events-dir <dir> [flags]` | Serve the live ring. |
+| `hydrant-solana --capture <file> [--pace max\|realtime] [--wait-for N] [flags]` | Serve a capture, for development. Takes every flag except `--events-dir`. |
+| `cargo bench -p hydrant-solana --bench capture_inspect -- <capture>` | Print ordering, burst and lag measurements. |
+| `cargo bench -p hydrant-solana --bench capture_replay -- <capture> [--shards N]` | Run the in-process pipeline at full speed and print its report. |
 
-The two bench programs run in `solana-hydrant/`, so a relative capture path starts there.
+The two bench programs run in `hydrant-solana/`, so a relative capture path starts there.
 
 ## Server flags
 
@@ -100,15 +100,15 @@ The two bench programs run in `solana-hydrant/`, so a relative capture path star
 - A reader maps the journal only up to its large area. It reads large updates with `pread`.
 - A reader never slows the daemon. The daemon never waits for it.
 - A reader a whole journal behind gets `Lapped` and resumes at the oldest retained update.
-- A killed daemon leaves dangling links until the next start replaces them. The `solana-ring` example waits for that start.
+- A killed daemon leaves dangling links until the next start replaces them. The `ring` example waits for that start.
 
 ### Exporting over RDMA
 
-`--rdma-listen ADDR` serves the shared journal to readers on other machines from inside the daemon. A reader is an `hydrant_rdma::Remote`, or `solana_hydrant::Receiver::over(Remote::connect(addr)?)` for accounts.
+`--rdma-listen ADDR` serves the shared journal to readers on other machines from inside the daemon. A reader is an `hydrant_rdma::Remote`, or `hydrant_solana::Receiver::over(Remote::connect(addr)?)` for accounts.
 
 ```
-cargo build --release -p solana-hydrant --features rdma
-solana-hydrant --events-dir $EV --share-dir /run/hydrant --listen 127.0.0.1:10000 --rdma-listen 192.168.1.5:9300 --rdma-secret-file /etc/hydrant/rdma.key
+cargo build --release -p hydrant-solana --features rdma
+hydrant-solana --events-dir $EV --share-dir /run/hydrant --listen 127.0.0.1:10000 --rdma-listen 192.168.1.5:9300 --rdma-secret-file /etc/hydrant/rdma.key
 ```
 
 - The `rdma` feature links `libibverbs.so.1` (`libibverbs1` on Debian and Ubuntu). A daemon built without it does not, and refuses `--rdma-listen` with status 2 and the build command. Off Linux the daemon refuses it the same way.
@@ -152,7 +152,7 @@ A second signal exits at once with status 1.
 Start the successor when you send the signal, and retry while it is refused:
 
 ```
-kill -TERM "$old"; until solana-hydrant --events-dir …; do sleep 0.01; done
+kill -TERM "$old"; until hydrant-solana --events-dir …; do sleep 0.01; done
 ```
 
 - The ring covers only as long as its busiest lane takes to fill (8,192 cells).
@@ -208,7 +208,7 @@ Not supported, unlike the plugin: SNI certificate directory (`cert_dir`), TLS 1.
 | `--capture <file> [--pace realtime\|max]` | realtime | Republish a capture instead. |
 
 - Prints published and dropped counts at the end. A full ring drops and counts the update, like the validator hook.
-- In a validator, the accounts-commit hook calls `publish(header, data)` from each committing thread (`solana-hydrant/examples/publish.rs`).
+- In a validator, the accounts-commit hook calls `publish(header, data)` from each committing thread (`hydrant-solana/examples/publish.rs`).
 
 ## Sizing the journal
 

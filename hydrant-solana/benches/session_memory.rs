@@ -4,7 +4,7 @@ use {
         journal::{EventRef, JournalConfig, Opened, SweepStats, open},
         shard::{Pulled, Shard, Sink},
     },
-    solana_hydrant::{
+    hydrant_solana::{
         account_event::AccountHeader,
         bench::{AccountMeta, Routes, Subscription, framed},
     },

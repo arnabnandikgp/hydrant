@@ -92,7 +92,7 @@ let server = serve::start::<MyWire>(source, shutdown, config)?;
 server.join()?;
 ```
 
-`Router` picks which subscriber gets which event, `parse` turns a request into a subscription, and `record` writes one event to the frames. [`src/events.rs`](src/events.rs) is the short example. [`solana-hydrant`](../solana-hydrant) is the full one: it serves Yellowstone gRPC this way.
+`Router` picks which subscriber gets which event, `parse` turns a request into a subscription, and `record` writes one event to the frames. [`src/events.rs`](src/events.rs) is the short example. [`hydrant-solana`](../hydrant-solana) is the full one: it serves Yellowstone gRPC this way.
 
 ## License
 

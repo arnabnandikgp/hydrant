@@ -1,6 +1,6 @@
 # gRPC clients
 
-What the `solana-hydrant` daemon serves to Yellowstone gRPC clients, and where it differs from the Yellowstone geyser plugin.
+What the `hydrant-solana` daemon serves to Yellowstone gRPC clients, and where it differs from the Yellowstone geyser plugin.
 
 ## Methods
 
@@ -172,4 +172,4 @@ The daemon holds at most 1,048,576 complete updates for ordering. At that bound 
 ## Wire format and test data
 
 - Wire format: `geyser.proto` from the `yellowstone-grpc-proto` crate (Apache-2.0).
-- `solana-hydrant/tests/fixtures/capture-small.bin` comes from a synthetic test cluster. Set `HYDRANT_CAPTURE_SMALL` to test with another capture.
+- `hydrant-solana/tests/fixtures/capture-small.bin` comes from a synthetic test cluster. Set `HYDRANT_CAPTURE_SMALL` to test with another capture.

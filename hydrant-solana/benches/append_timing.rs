@@ -8,7 +8,7 @@ use {
         journal::{JournalConfig, Opened, Sealed, SweepStats, Writer, open},
         ring::{Assembled, Delivery, Publishable, SweepClock},
     },
-    solana_hydrant::{
+    hydrant_solana::{
         account_event::{AccountHeader, AccountUpdate, CHUNK_CAPACITY},
         bench::{AccountMeta, CaptureLanes, CaptureRecord, framed, open_reader},
     },

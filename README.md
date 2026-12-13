@@ -6,7 +6,7 @@ hydrant is a Rust library for streaming events from one process to many readers 
 
 ## Against the Solana geyser plugin
 
-[`solana-hydrant`](solana-hydrant) replaces the geyser plugin. A client reads the validator's account updates in one of three ways:
+[`hydrant-solana`](hydrant-solana) replaces the geyser plugin. A client reads the validator's account updates in one of three ways:
 
 | Way | Where the client runs |
 |---|---|
@@ -66,7 +66,7 @@ hydrant serves its clients outside the validator. The plugin serves them inside 
 - gRPC rotates which client gets each update first, so no client is favoured. At 1,000 clients each client's median is 5.7 to 6.2 ms, against 6.5 to 8.7 ms with the plugin.
 - Tails vary between runs. Light load, 2 clients, p99: gRPC 79 to 186 µs, shared ring 13 to 37 µs, RDMA 62 to 110 µs.
 - Checked again at a5850cc and 42a0f27: p50 within 0.9 µs.
-- All figures: [measurements](solana-hydrant/docs/benchmarks.md).
+- All figures: [measurements](hydrant-solana/docs/benchmarks.md).
 
 ## Features
 

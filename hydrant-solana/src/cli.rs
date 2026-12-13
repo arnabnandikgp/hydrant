@@ -10,7 +10,7 @@ use {
 /// It blocks those two signals on the calling thread and takes them on a thread of its own.
 /// On a clean stop it prints the serve report to standard output, and the RDMA exporter's on a line of its own when it ran one, and returns `SUCCESS`. On an error it prints `error: ` and the error to standard error and returns `FAILURE`.
 /// Arguments clap refuses are answered with clap's message and exit code, which is 0 for `--help`.
-/// The flags are listed by `--help` and described in `solana-hydrant/docs/running.md`.
+/// The flags are listed by `--help` and described in `hydrant-solana/docs/running.md`.
 pub fn run(args: impl Iterator<Item = String>) -> ExitCode {
     let program = Args::command().get_name().to_owned();
     let args = match Args::from_argv(iter::once(program).chain(args)) {

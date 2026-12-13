@@ -4,7 +4,7 @@ mod support;
 
 use {
     clap::Parser,
-    solana_hydrant::bench::Args,
+    hydrant_solana::bench::Args,
     std::{
         alloc::{GlobalAlloc, Layout, System},
         ffi::OsString,

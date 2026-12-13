@@ -24,13 +24,13 @@ use {
 };
 
 const USAGE: &str = "\
-solana-hydrant --events-dir <dir> [flags]
-       solana-hydrant --capture <file> [--pace realtime|max] [--wait-for <n>] [flags]";
+hydrant-solana --events-dir <dir> [flags]
+       hydrant-solana --capture <file> [--pace realtime|max] [--wait-for <n>] [flags]";
 const KIB_BITS: u32 = 10;
 const CAPTURE_WAIT_FOR: usize = 1;
 
 #[derive(Debug, Parser)]
-#[command(name = "solana-hydrant", override_usage = USAGE)]
+#[command(name = "hydrant-solana", override_usage = USAGE)]
 #[command(group = ArgGroup::new("origin").required(true).args(["events_dir", "capture"]))]
 // clap takes a doc comment on the struct as the text `--help` opens with, and reads only literal doc strings: this one is built by a macro, so the help stays as it was
 #[doc = concat!("The daemon's command line, parsed. Public only for the workspace's benches.")]
@@ -353,7 +353,7 @@ fn refusal(message: String) -> clap::Error {
 mod tests {
     use {super::*, hydrant::journal::Share};
 
-    const BIN: &str = "solana-hydrant";
+    const BIN: &str = "hydrant-solana";
 
     fn argv<'a>(args: &[&'a str]) -> Vec<&'a str> {
         [&[BIN], args].concat()

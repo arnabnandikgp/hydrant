@@ -551,7 +551,7 @@ fn a_follower_maps_the_journal_only_up_to_its_large_area_and_reads_a_large_updat
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// The default journal of `solana-hydrant` at a tenth: its 10 GiB budget makes segments of 32 MiB, twice the 16 MiB slots of its 10 MiB accounts, and a budget of 1 GiB makes segments of 4 MiB, twice the 2 MiB slots of updates of 1 MiB.
+/// The default journal of `hydrant-solana` at a tenth: its 10 GiB budget makes segments of 32 MiB, twice the 16 MiB slots of its 10 MiB accounts, and a budget of 1 GiB makes segments of 4 MiB, twice the 2 MiB slots of updates of 1 MiB.
 #[test]
 fn a_journal_with_segments_larger_than_its_largest_slot_bounds_its_payloads_by_the_slot() {
     const SEGMENTED_BUDGET: usize = 1 << 30;

@@ -1,6 +1,6 @@
 # Invariants behind panicking operations
 
-These tables list every operation in the four crates (`hydrant/src/`, `solana-hydrant/src/`, `hydrant-grpc/src/` and `hydrant-rdma/src/`) that could panic outside tests: `expect`, `unwrap`, `unreachable!`, `assert!`, indexing, `split_at`, division or remainder by a value that is not a constant, and narrowing `as` casts. Each row says why it cannot panic and what enforces that. Paths are relative to the crate's `src/`. A cast between `u64` and `usize` is not narrowing on the 64-bit targets the crates are built for, and is listed only where its value comes from outside.
+These tables list every operation in the four crates (`hydrant/src/`, `hydrant-solana/src/`, `hydrant-grpc/src/` and `hydrant-rdma/src/`) that could panic outside tests: `expect`, `unwrap`, `unreachable!`, `assert!`, indexing, `split_at`, division or remainder by a value that is not a constant, and narrowing `as` casts. Each row says why it cannot panic and what enforces that. Paths are relative to the crate's `src/`. A cast between `u64` and `usize` is not narrowing on the 64-bit targets the crates are built for, and is listed only where its value comes from outside.
 
 "Input" says whether the value can come from outside the process: the ring (written by the validator), a capture file, a gRPC client, a remote RDMA peer, the journal file a follower maps, or an operator's flag. Rows marked "fixed" could once be reached from outside. They are now bounded or rejected, and each has a test. "Internal" on a journal row means the value is read from the journal's own memory. When the journal is shared, that memory is a file only the daemon can write: followers open it read-only (test `a_client_cannot_write_the_control_mapping_nor_reopen_the_journal_for_writing`).
 
@@ -63,7 +63,7 @@ Some panics are deliberate: an `assert!` or `expect` that turns a broken invaria
 | `event/subscriber.rs` `unreadable` | `horizon.saturating_add(1)` | an event whose payload the source refuses to copy (the buffer could not grow, or the record places the payload outside the journal) is not passed over: it is returned as a gap of cause `Abandoned` that resumes one past its horizon, which saturates | tests `an_event_whose_payload_the_buffer_cannot_grow_for_is_received_as_a_gap_past_its_horizon`, `an_event_whose_payload_lies_outside_the_journal_is_received_as_a_gap_past_its_horizon` | journal file, checked |
 | `pin.rs` `pin_to` | `CPU_SETSIZE as usize` | positive constant | none needed | none |
 
-## `solana-hydrant` (`solana-hydrant/src/`)
+## `hydrant-solana` (`hydrant-solana/src/`)
 
 | Where | Operation | Invariant | Enforced by | Input |
 |---|---|---|---|---|
@@ -85,7 +85,7 @@ Some panics are deliberate: an `assert!` or `expect` that turns a broken invaria
 | `grpc/version.rs` `hostname` | `buffer[..end]` | `end` is the position of a byte found in the buffer | `position` | OS |
 | `serve/args.rs` `launch`, `config`, `GrpcOptions::apply` | `unreachable!("clap requires one origin")`, `expect("the account ring is shareable")`, `kib.saturating_mul(1 << KIB_BITS)` | the argument group requires `--events-dir` or `--capture`; the default journal config comes from `ACCOUNT_RING` and names the largest update and the open drafts; the multiplication saturates | clap, `serve::defaults`, test `a_config_without_a_largest_update_cannot_be_shared_and_a_literal_that_is_shared_anyway_is_refused_at_open` | operator, checked |
 | `pipeline.rs` `run`, `spawn_shard` | `expect` on spare port, `join`, live session, collector task | offline pipeline of the bench tools; `ports` is `shards + 1` long; a failed join is a panic that propagates by design | construction | internal |
-| `solana-hydrant/benches/capture_inspect.rs`, `solana-hydrant/benches/capture_replay.rs` | `as u64`, `as usize`, `multi_chunk_in_flight[lane]`, `received[0]` | offline tools on captures; lane is checked by the capture reader and the vector is resized to it first; the shard count is a `NonZeroUsize` | `capture.rs` | capture file, fixed |
+| `hydrant-solana/benches/capture_inspect.rs`, `hydrant-solana/benches/capture_replay.rs` | `as u64`, `as usize`, `multi_chunk_in_flight[lane]`, `received[0]` | offline tools on captures; lane is checked by the capture reader and the vector is resized to it first; the shard count is a `NonZeroUsize` | `capture.rs` | capture file, fixed |
 | `main.rs` | none beyond the panic hook, which ends the process | | | |
 
 ## `hydrant-grpc` (`hydrant-grpc/src/`)

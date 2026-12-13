@@ -2,7 +2,7 @@
 use {
     clap::Parser,
     hydrant_rdma::{Exporter, Pace, Remote, Secret},
-    solana_hydrant::{AccountMeta, Received, Receiver},
+    hydrant_solana::{AccountMeta, Received, Receiver},
     std::{
         error::Error,
         io,

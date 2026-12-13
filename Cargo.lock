@@ -626,6 +626,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "hydrant-solana"
+version = "0.1.0"
+dependencies = [
+ "agave-event-system",
+ "base64 0.23.1",
+ "bs58",
+ "bytes",
+ "clap",
+ "flate2",
+ "http",
+ "http-body",
+ "hydrant",
+ "hydrant-grpc",
+ "hydrant-rdma",
+ "hyper",
+ "hyper-util",
+ "libc",
+ "prost",
+ "prost-types",
+ "rustls",
+ "solana-pubkey",
+ "solana-signature",
+ "tokio",
+ "tokio-stream",
+ "tonic",
+ "tonic-prost",
+ "yellowstone-grpc-proto",
+ "zstd",
+]
+
+[[package]]
 name = "hyper"
 version = "1.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1359,37 +1390,6 @@ name = "solana-define-syscall"
 version = "5.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8506988b0997022c4f2801985d9c4dccfb18c16e6a38f30390a47d54efeca805"
-
-[[package]]
-name = "solana-hydrant"
-version = "0.1.0"
-dependencies = [
- "agave-event-system",
- "base64 0.23.1",
- "bs58",
- "bytes",
- "clap",
- "flate2",
- "http",
- "http-body",
- "hydrant",
- "hydrant-grpc",
- "hydrant-rdma",
- "hyper",
- "hyper-util",
- "libc",
- "prost",
- "prost-types",
- "rustls",
- "solana-pubkey",
- "solana-signature",
- "tokio",
- "tokio-stream",
- "tonic",
- "tonic-prost",
- "yellowstone-grpc-proto",
- "zstd",
-]
 
 [[package]]
 name = "solana-program-error"

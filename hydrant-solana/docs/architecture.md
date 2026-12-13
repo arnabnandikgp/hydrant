@@ -95,5 +95,5 @@ After either kind of stop:
 
 ## Ring sizing
 
-- `ACCOUNT_RING` in `solana-hydrant/src/account_event.rs` sizes the ring: `RingPlan::DEFAULT.with_publishing_threads(64).with_peak_cells_per_second(50_000).with_worst_reader_stall(Duration::from_millis(100))`.
+- `ACCOUNT_RING` in `hydrant-solana/src/account_event.rs` sizes the ring: `RingPlan::DEFAULT.with_publishing_threads(64).with_peak_cells_per_second(50_000).with_worst_reader_stall(Duration::from_millis(100))`.
 - Its numbers (64 threads, 50,000 cells/s, 100 ms) are provisional, not measured.

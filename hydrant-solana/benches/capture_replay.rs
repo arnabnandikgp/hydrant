@@ -5,7 +5,7 @@ mod support;
 use {
     clap::Parser,
     hydrant::shard::{Close, ShardReport},
-    solana_hydrant::bench::{CaptureSource, PipelineConfig, run_pipeline},
+    hydrant_solana::bench::{CaptureSource, PipelineConfig, run_pipeline},
     std::{
         fmt, io,
         num::NonZeroUsize,

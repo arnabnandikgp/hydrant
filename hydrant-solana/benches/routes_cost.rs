@@ -6,7 +6,7 @@ use {
         shard::{Match, Pulled, Router, SessionHandle, SessionKey, Shard, Sink},
     },
     hydrant_grpc::protocol::Selects,
-    solana_hydrant::{
+    hydrant_solana::{
         account_event::AccountHeader,
         bench::{
             AccountFilter, AccountMeta, DataSlice, Head, Memcmp, Routes, Subscription, filter_name,
