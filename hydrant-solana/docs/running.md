@@ -101,6 +101,7 @@ The two bench programs run in `hydrant-solana/`, so a relative capture path star
 - A reader never slows the daemon. The daemon never waits for it.
 - A reader a whole journal behind gets `Lapped` and resumes at the oldest retained update.
 - A killed daemon leaves dangling links until the next start replaces them. The `ring` example waits for that start.
+- Without `--listen`, `--metrics` is bound before the journal is published, so an address in use refuses the start with status 1 and leaves the links of a daemon still serving `DIR` as they were.
 
 ### Exporting over RDMA
 

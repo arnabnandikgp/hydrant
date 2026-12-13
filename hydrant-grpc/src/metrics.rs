@@ -416,6 +416,29 @@ pub struct Scrapes<M> {
     shutdown: ShutdownSignal,
 }
 
+/// The address of a [`Scrapes`] endpoint, bound before the [`Stats`] it answers with exist, so that a daemon refuses an address in use before it opens its journal.
+pub struct ScrapeAddress(TcpListener);
+
+impl ScrapeAddress {
+    /// Binds `address` and prints the address bound on standard output.
+    pub fn bind(address: SocketAddr) -> io::Result<Self> {
+        let listener = TcpListener::bind(address)
+            .map_err(|error| hydrant::acceptor::naming(&address, error))?;
+        println!("metrics: listening on {}", listener.local_addr()?);
+        listener.set_nonblocking(true)?;
+        Ok(Self(listener))
+    }
+
+    /// The endpoint on this address, answering with `stats` once spawned.
+    pub fn serving<M>(self, stats: Stats<M>, shutdown: ShutdownSignal) -> Scrapes<M> {
+        Scrapes {
+            listener: self.0,
+            stats,
+            shutdown,
+        }
+    }
+}
+
 impl<M: Send + Sync + 'static> Scrapes<M> {
     /// Binds the endpoint to `address` and prints the address bound on standard output. Nothing is answered before [`spawn`](Self::spawn).
     pub fn bind(
@@ -423,15 +446,7 @@ impl<M: Send + Sync + 'static> Scrapes<M> {
         stats: Stats<M>,
         shutdown: ShutdownSignal,
     ) -> io::Result<Self> {
-        let listener = TcpListener::bind(address)
-            .map_err(|error| hydrant::acceptor::naming(&address, error))?;
-        println!("metrics: listening on {}", listener.local_addr()?);
-        listener.set_nonblocking(true)?;
-        Ok(Self {
-            listener,
-            stats,
-            shutdown,
-        })
+        Ok(ScrapeAddress::bind(address)?.serving(stats, shutdown))
     }
 
     /// Starts the thread that answers scrapes until the shutdown signal is requested, which it notices within 100 ms.
