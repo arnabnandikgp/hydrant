@@ -75,6 +75,12 @@ hydrant serves its clients outside the validator. The plugin serves them inside 
 - Readers on other machines use gRPC ([`grpc-hydrant`](grpc-hydrant)) or RDMA ([`rdma-hydrant`](rdma-hydrant)).
 - A reader can replay recent events, and one that missed events is told exactly where.
 
+## How the shared ring works
+
+![hydrant's shared ring: publisher threads write cells into a shaq ring, the daemon appends each update once to a sealed memfd journal, and readers on the same machine map it read-only](docs/ring.svg)
+
+Publisher threads write cells into a shared-memory ring. The daemon reads them and appends each update once to a sealed memfd journal. Readers on the same machine find it through links in the share dir and map it read-only: no socket, no serialisation. An idle reader either spins on its own core or parks on a futex that the daemon wakes through the bell.
+
 ## Usage
 
 Three runnable examples (Linux, Rust 1.98.1 or later):

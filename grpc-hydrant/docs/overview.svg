@@ -1,0 +1,97 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1400 665" width="1400" height="665" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#1c2540"/>
+    </marker>
+    <style>
+      .t { font-size: 34px; font-weight: 700; fill: #1c2540; }
+      .h { font-size: 20px; font-weight: 700; }
+      .b { font-size: 20px; font-weight: 700; fill: #1c2540; }
+      .s { font-size: 16px; fill: #2c3552; }
+      .l { font-size: 16px; font-style: italic; fill: #2c3552; }
+      .w { stroke: #1c2540; stroke-width: 2.5; fill: none; }
+      .d { stroke: #1c2540; stroke-width: 2; fill: none; stroke-dasharray: 6 5; }
+      .blue { fill: #e8f0fc; stroke: #3b6fc4; stroke-width: 2; }
+      .green { fill: #e3f4dc; stroke: #4a9a3a; stroke-width: 2; }
+      .orange { fill: #fdebd9; stroke: #d9772b; stroke-width: 2; }
+      .gray { fill: #ececec; stroke: #8a8a8a; stroke-width: 2; }
+    </style>
+  </defs>
+  <rect width="1400" height="665" fill="#ffffff"/>
+  <text x="700" y="58" text-anchor="middle" class="t">grpc-hydrant: from the journal to gRPC clients</text>
+
+  <!-- row 1: source, pump, journal -->
+  <rect x="30" y="100" width="190" height="80" rx="10" class="green"/>
+  <text x="125" y="135" text-anchor="middle" class="b">SOURCE</text>
+  <text x="125" y="160" text-anchor="middle" class="s">hydrant ring</text>
+  <path class="w" d="M220 140 H303" marker-end="url(#a)"/>
+  <text x="262" y="130" text-anchor="middle" class="l">reads</text>
+  <rect x="305" y="100" width="190" height="80" rx="10" class="orange"/>
+  <text x="400" y="135" text-anchor="middle" class="b">PUMP</text>
+  <text x="400" y="160" text-anchor="middle" class="s">one thread</text>
+  <path class="w" d="M495 140 H598" marker-end="url(#a)"/>
+  <text x="547" y="130" text-anchor="middle" class="l">appends</text>
+  <rect x="600" y="100" width="190" height="80" rx="10" class="green"/>
+  <text x="695" y="135" text-anchor="middle" class="b">JOURNAL</text>
+  <text x="695" y="160" text-anchor="middle" class="s">bounded, replayable</text>
+  <path class="w" d="M695 180 V278" marker-end="url(#a)"/>
+  <text x="707" y="212" class="l">one port per shard</text>
+
+  <!-- shard threads -->
+  <rect x="575" y="225" width="795" height="330" rx="14" fill="#fff8f1" stroke="#d9772b" stroke-width="2" stroke-dasharray="7 5"/>
+  <text x="1352" y="258" text-anchor="end" class="h" fill="#b9501a">N SHARD THREADS</text>
+
+  <rect x="600" y="280" width="190" height="80" rx="10" class="orange"/>
+  <text x="695" y="315" text-anchor="middle" class="b">READ PORT</text>
+  <text x="695" y="340" text-anchor="middle" class="s">each event once</text>
+  <path class="w" d="M790 328 H858" marker-end="url(#a)"/>
+  <text x="825" y="314" text-anchor="middle" class="l">routes</text>
+  <rect x="860" y="280" width="190" height="80" rx="10" class="orange"/>
+  <text x="955" y="315" text-anchor="middle" class="b">ROUTER</text>
+  <text x="955" y="340" text-anchor="middle" class="s">picks the streams</text>
+  <path class="w" d="M1050 328 H1158" marker-end="url(#a)"/>
+  <text x="1104" y="314" text-anchor="middle" class="l">seq + mask</text>
+  <rect x="1160" y="280" width="190" height="80" rx="10" class="orange"/>
+  <text x="1255" y="315" text-anchor="middle" class="b">QUEUE</text>
+  <text x="1255" y="340" text-anchor="middle" class="s">one per stream</text>
+
+  <path class="w" d="M1210 360 V400 H955 V438" marker-end="url(#a)"/>
+  <text x="1082" y="392" text-anchor="middle" class="l">wakes, pulls</text>
+  <path class="d" d="M1305 360 V438" marker-end="url(#a)"/>
+  <text x="1313" y="405" class="l">full</text>
+
+  <rect x="1160" y="440" width="190" height="80" rx="10" fill="#ffffff" stroke="#8a8a8a" stroke-width="2" stroke-dasharray="6 5"/>
+  <text x="1255" y="475" text-anchor="middle" class="b">SLOW STREAM</text>
+  <text x="1255" y="500" text-anchor="middle" class="s">replays from journal</text>
+
+  <rect x="860" y="440" width="190" height="80" rx="10" class="orange"/>
+  <text x="955" y="475" text-anchor="middle" class="b">STREAM TASK</text>
+  <text x="955" y="500" text-anchor="middle" class="s">frames per client</text>
+  <path class="w" d="M860 480 H792" marker-end="url(#a)"/>
+  <text x="826" y="470" text-anchor="middle" class="l">writes</text>
+  <rect x="600" y="440" width="190" height="80" rx="10" class="gray"/>
+  <text x="695" y="475" text-anchor="middle" class="b">HTTP/2 + TLS</text>
+  <text x="695" y="500" text-anchor="middle" class="s">hyper, patched h2</text>
+
+  <!-- clients and acceptor -->
+  <path class="w" d="M600 480 H497" marker-end="url(#a)"/>
+  <text x="548" y="470" text-anchor="middle" class="l">DATA</text>
+  <rect x="305" y="440" width="190" height="80" rx="10" class="blue"/>
+  <text x="400" y="475" text-anchor="middle" class="b">gRPC CLIENTS</text>
+  <text x="400" y="500" text-anchor="middle" class="s">Subscribe stream</text>
+  <path class="w" d="M305 480 H222" marker-end="url(#a)"/>
+  <text x="263" y="470" text-anchor="middle" class="l">connect</text>
+  <rect x="30" y="440" width="190" height="80" rx="10" class="orange"/>
+  <text x="125" y="475" text-anchor="middle" class="b">ACCEPTOR</text>
+  <text x="125" y="500" text-anchor="middle" class="s">one thread</text>
+  <path class="w" d="M125 520 V585 H695 V522" marker-end="url(#a)"/>
+  <text x="410" y="577" text-anchor="middle" class="l">to the least-loaded shard</text>
+
+  <!-- legend -->
+  <line x1="30" y1="612" x2="1370" y2="612" stroke="#d8d8de" stroke-width="1.5"/>
+  <rect x="30" y="628" width="34" height="20" rx="5" class="green"/><text x="74" y="644" class="s">memory</text>
+  <rect x="180" y="628" width="34" height="20" rx="5" class="orange"/><text x="224" y="644" class="s">hydrant threads</text>
+  <rect x="380" y="628" width="34" height="20" rx="5" class="gray"/><text x="424" y="644" class="s">network</text>
+  <rect x="530" y="628" width="34" height="20" rx="5" class="blue"/><text x="574" y="644" class="s">your code</text>
+  <text x="1370" y="644" text-anchor="end" class="b">One journal read per shard, one queue per stream</text>
+</svg>

@@ -1,5 +1,9 @@
 # rdma-hydrant
 
+![rdma-hydrant: an exporter copies each event once into staging and RDMA-writes it into every reader's landing ring; the reader spins on its own memory](docs/overview.svg)
+
+The exporter copies each event once into a staging buffer and writes it with one-sided RDMA into a ring each reader registered with its NIC. The reader spins on that ring and checks each frame's seals and checksum. The exporter reads back each reader's consumed count. TCP carries only the handshake and the liveness check.
+
 rdma-hydrant lets a reader on another machine follow a shared hydrant journal. An exporter next to the journal follows it and pushes every event into a ring in the reader's memory with one-sided RDMA writes. The reader spins on that ring the way a same-machine follower spins on its mapping, and never sends a request across the network.
 
 ## Features

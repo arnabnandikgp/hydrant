@@ -1,5 +1,9 @@
 # grpc-hydrant
 
+![grpc-hydrant: the pump appends to one journal, each shard thread reads it once and queues an entry per stream, and each stream frames its own messages over HTTP/2](docs/overview.svg)
+
+The pump appends every event to one journal. Each shard thread reads it once through its own port and queues a 16-byte entry for each subscribed stream. Each stream frames its own messages over HTTP/2, and a stream whose queue fills reads the journal on its own, so no client holds back another.
+
 grpc-hydrant serves a hydrant event stream to gRPC clients. It works with any hydrant event as it is, and with your own wire format once you implement one trait.
 
 ## Features
