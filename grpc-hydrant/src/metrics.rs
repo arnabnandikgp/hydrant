@@ -1,8 +1,9 @@
 //! The counters of a server and the Prometheus endpoint that exposes them.
 //!
-//! Every process exposes the journal series: `hydrant_events_total`, `hydrant_event_bytes_total`, `hydrant_rejected_cells`, `hydrant_retained_records`, `hydrant_retained_bytes`, `hydrant_gaps_total` by `cause`, `hydrant_version`, and the four a [`Vocabulary`] names. A gRPC server adds `hydrant_subscribers_active`, `hydrant_subscribers_joined_total`, `hydrant_lagged_closes_total`, `hydrant_stalled_resets_total`, `hydrant_open_connections`, `hydrant_dropped_connections_total`, `hydrant_authorized_total`, `hydrant_unauthorized_total`, `hydrant_closed_subscribers_messages_total`, `hydrant_closed_subscribers_bytes_total`, `hydrant_session_closes_total` by `reason`, and `hydrant_subscriber_messages_total`, `hydrant_subscriber_bytes_total` and `hydrant_subscriber_streams` by `subscriber`.
+//! Every process exposes the journal series: `hydrant_events_total`, `hydrant_event_bytes_total`, `hydrant_rejected_cells`, `hydrant_retained_records`, `hydrant_retained_bytes`, `hydrant_gaps_total` by `cause`, `hydrant_version`, and the four a [`Vocabulary`] names. A gRPC server adds `hydrant_subscribers_active`, `hydrant_subscribers_joined_total`, `hydrant_lagged_closes_total`, `hydrant_stalled_resets_total`, `hydrant_open_connections`, `hydrant_dropped_connections_total`, `hydrant_authorized_total`, `hydrant_unauthorized_total`, `hydrant_closed_subscribers_messages_total`, `hydrant_closed_subscribers_bytes_total`, `hydrant_session_closes_total` by `reason`, and `hydrant_subscriber_messages_total`, `hydrant_subscriber_bytes_total` and `hydrant_subscriber_streams` by `subscriber`. A process adds series of its own as [`Extra`]s, written after these and before `hydrant_version`.
 
 mod census;
+mod extra;
 mod stats;
 pub(crate) mod traffic;
 
@@ -23,6 +24,7 @@ use {
 };
 pub use {
     census::Subscribers,
+    extra::Extra,
     stats::{Discarded, Stats},
 };
 
@@ -262,6 +264,9 @@ impl<M> Display for Exposition<'_, M> {
         match self.0.stats.audience {
             Audience::Grpc => self.grpc_series(out)?,
             Audience::Ring => {}
+        }
+        for extra in self.0.stats.extra.iter() {
+            extra.write(out)?;
         }
         version_row(out, words)
     }
@@ -512,6 +517,7 @@ mod tests {
             journal::{JournalConfig, Lost, Opened, SweepStats, Writer, open},
             shard::Reason,
         },
+        std::sync::atomic::{AtomicU64, Ordering::Relaxed},
     };
 
     struct Rig {
@@ -541,6 +547,7 @@ mod tests {
             loads: vec![load.clone()],
             audience: Audience::Grpc,
             vocabulary: Echo::VOCABULARY,
+            extra: Arc::default(),
         };
         for position in 10..13 {
             writer.put(&[0; 8], (), position);
@@ -805,5 +812,37 @@ mod tests {
         assert!(posted.starts_with("HTTP/1.1 405 "));
         assert!(posted.contains("Allow: GET\r\n"));
         assert!(query.starts_with("HTTP/1.1 200 "));
+    }
+
+    #[test]
+    fn the_extra_series_are_scraped_as_read_after_the_servers_own_and_before_the_version() {
+        let Opened { observer, .. } = open::<()>(JournalConfig::default()).unwrap();
+        let readers = Arc::new(AtomicU64::new(2));
+        let read = Arc::clone(&readers);
+        let extra = vec![
+            Extra::gauge("extra_readers", "Readers now", move || read.load(Relaxed)),
+            Extra::counter("extra_events_total", "Events sent", || 7),
+        ];
+        let stats =
+            Stats::journal_only(observer, Discarded::default(), Echo::VOCABULARY).with_extra(extra);
+        let address = free_address();
+        Scrapes::bind(address, stats, ShutdownSignal::manual().0)
+            .unwrap()
+            .spawn()
+            .unwrap();
+
+        let before = exchange_with(address, "GET /metrics HTTP/1.1\r\n\r\n");
+        readers.store(5, Relaxed);
+        let after = exchange_with(address, "GET /metrics HTTP/1.1\r\n\r\n");
+
+        assert!(before.contains(
+            "# HELP extra_readers Readers now\n# TYPE extra_readers gauge\nextra_readers 2\n"
+        ));
+        assert!(before.contains("# TYPE extra_events_total counter\nextra_events_total 7\n"));
+        assert!(after.contains("\nextra_readers 5\n"));
+        let at = |name: &str| before.find(name).unwrap();
+        assert!(at("hydrant_gaps_total") < at("extra_readers"));
+        assert!(at("extra_readers") < at("extra_events_total"));
+        assert!(at("extra_events_total") < at("hydrant_version"));
     }
 }

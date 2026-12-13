@@ -8,7 +8,7 @@ use {
         connection::Keepalive,
         drain::{Listeners, Open},
         log,
-        metrics::{Audience, Discarded, Scrapes, Stats, Subscribers},
+        metrics::{Audience, Discarded, Extra, Scrapes, Stats, Subscribers},
         protocol::{Limits, Meta, Protocol},
         quota::{QuotaConfig, Quotas},
         service::ServicePolicy,
@@ -58,6 +58,8 @@ pub struct ServeConfig<P: Protocol> {
     pub ping_interval: Duration,
     /// The address of the Prometheus endpoint. Default `None`, which is no endpoint.
     pub metrics: Option<SocketAddr>,
+    /// Series the endpoint writes after the server's own, for what the process runs beside the server. Default empty.
+    pub extra_series: Vec<Extra>,
     /// The CPU the pump thread is pinned to. Default `None`, which is not pinned.
     pub pump_cpu: Option<usize>,
     /// The CPU each shard thread is pinned to, by shard index. A shard past the end of the list is not pinned. Default empty.
@@ -89,6 +91,7 @@ impl<P: Protocol> ServeConfig<P> {
             drain: DRAIN,
             ping_interval: PING_INTERVAL,
             metrics: None,
+            extra_series: Vec::new(),
             pump_cpu: None,
             shard_cpus: Vec::new(),
             keepalive: Keepalive::default(),
@@ -137,6 +140,14 @@ impl<P: Protocol> ServeConfig<P> {
     /// Sets [`metrics`](Self::metrics).
     pub fn with_metrics(self, metrics: Option<SocketAddr>) -> Self {
         Self { metrics, ..self }
+    }
+
+    /// Sets [`extra_series`](Self::extra_series).
+    pub fn with_extra_series(self, extra_series: Vec<Extra>) -> Self {
+        Self {
+            extra_series,
+            ..self
+        }
     }
 
     /// Sets [`pump_cpu`](Self::pump_cpu).
@@ -268,6 +279,7 @@ pub fn start<P: Protocol>(
         loads: loads.clone(),
         audience: Audience::Grpc,
         vocabulary: P::VOCABULARY,
+        extra: config.extra_series.clone().into(),
     };
     let scrapes = config
         .metrics
