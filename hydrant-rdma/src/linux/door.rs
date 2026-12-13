@@ -674,11 +674,8 @@ impl<M: Plain> Admission<M> {
         }
     }
 
+    /// Admits a caller to the journal shared now. One that names an earlier one is told it was shared again before any seat is looked for, so it is never refused as busy, nor counted so, for a seek it cannot make.
     fn admit(&mut self, hello: &Hello, stream: &TcpStream) -> Result<Admitted<M>, Refusal> {
-        let seated = match hello.start {
-            Start::Head => None,
-            Start::Slot(_) => Some(self.seated(hello.replacing.as_ref(), stream)?),
-        };
         let mut follower = Follower::<M>::attach(&self.share, hello.schema)?;
         if hello
             .continuing
@@ -686,6 +683,10 @@ impl<M: Plain> Admission<M> {
         {
             return Err(Refusal::Reshared);
         }
+        let seated = match hello.start {
+            Start::Head => None,
+            Start::Slot(_) => Some(self.seated(hello.replacing.as_ref(), stream)?),
+        };
         if let Start::Slot(slot) = hello.start {
             follower.seek(slot).map_err(Refusal::Incomplete)?;
         }
@@ -1113,12 +1114,24 @@ mod tests {
             replacing: Option<Token>,
             continuing: Option<u64>,
         ) -> Result<Admitted<u64>, Refusal> {
+            let gid = Port::carrying(test_address()).unwrap().gid;
+            self.admit_from(gid, slot, replacing, continuing)
+        }
+
+        /// Admits a caller at `gid`, which needs no RDMA device for a refusal that comes before the queue pair.
+        fn admit_from(
+            &mut self,
+            gid: Ipv6Addr,
+            slot: u64,
+            replacing: Option<Token>,
+            continuing: Option<u64>,
+        ) -> Result<Admitted<u64>, Refusal> {
             let hello = Hello {
                 schema: SCHEMA,
                 endpoint: Endpoint {
                     qpn: 1,
                     psn: 2,
-                    gid: Port::carrying(test_address()).unwrap().gid,
+                    gid,
                     mtu: MTU,
                 },
                 start: Start::Slot(slot),
@@ -1184,6 +1197,24 @@ mod tests {
         assert_eq!(reshared, Err(Refusal::Reshared));
         assert!(anew.is_ok_and(|anew| anew != first));
         assert_eq!(seating.taken(), 0);
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri cannot share a journal in a sealed memfd")]
+    fn a_caller_that_names_a_reshared_journal_is_told_so_and_not_busy_when_every_seat_is_taken() {
+        let mut seating = OneSeat::over("reshared-full");
+        let first = Follower::<u64>::attach(&seating.dir, SCHEMA)
+            .unwrap()
+            .generation();
+        let _taken = seating.admission.seats.take().expect("the one seat");
+        let _earlier = seating.share_again();
+
+        let reshared = seating
+            .admit_from(Ipv6Addr::LOCALHOST, HELD_SLOT, None, Some(first))
+            .err();
+
+        assert_eq!(reshared, Some(Refusal::Reshared));
+        assert_eq!(seating.admission.seats.seating().busy, 0);
     }
 
     #[test]

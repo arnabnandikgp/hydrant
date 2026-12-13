@@ -983,8 +983,10 @@ mod tests {
         .unwrap();
 
         let wire = admitting(key).frame(pact.as_mut());
+        let unsealed = admitting(key).frame(None);
 
-        let key_at = Offer::HEAD - TOKEN - KEY;
+        let key_at = Offer::HEAD - GENERATION - TOKEN - KEY;
+        assert_eq!(unsealed[key_at..][..KEY], key.bits().to_le_bytes());
         assert_ne!(wire[key_at..][..KEY], key.bits().to_le_bytes());
     }
 }
