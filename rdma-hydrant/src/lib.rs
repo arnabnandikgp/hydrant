@@ -4,7 +4,7 @@
 //!
 //! # Pieces
 //!
-//! - [`Exporter`], made by [`Exporter::bind`] or the [`Binding`] builder, serves any number of readers from one thread in [`Exporter::serve`]. A [`Stop`] stops it from another thread, [`Counters`] reads what it counted as a [`Snapshot`], and [`Pace`] says whether its serving thread spins or sleeps when idle.
+//! - [`Exporter`], made by [`Exporter::bind`] or the [`Binding`] builder, serves any number of readers from one thread in [`Exporter::serve`]. A [`Stop`] stops it, or closes its listener alone, from another thread, [`Counters`] reads what it counted as a [`Snapshot`], and [`Pace`] says whether its serving thread spins or sleeps when idle.
 //! - [`Remote`], made by [`Remote::connect`] or the [`Dialing`] builder, is one reader. [`Remote::seek_to`] moves it to a slot the journal still holds.
 //! - [`Secret`] is the shared secret both ends prove in the handshake when they are given one.
 //! - [`ConnectError`] and [`SeekError`] say why a reader did not connect or did not move.

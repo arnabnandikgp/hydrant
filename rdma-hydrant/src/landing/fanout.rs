@@ -1,6 +1,6 @@
 use {
     super::{
-        Completion, Key, LINE, Posted, Reader, Shape, Wire,
+        Completion, Key, LINE, Parting, Posted, Reader, Shape, Wire,
         cursor::{Cursor, Holding, Observed, Pinned},
         frame::{
             BODY_AT, CAUSE_AT, CauseWords, EVENTS_AT, FINISH_AT, FINISH_BODY, Finish, GAP_BODY,
@@ -138,7 +138,7 @@ impl<M: Plain, S: Source<M>, W: Wire> Fanout<M, S, W> {
     /// Stops serving `reader` without counting it dropped, and hands its peer to [`Wire::close`]. The handle of a reader that already left or was cut is ignored.
     pub fn leave(&mut self, reader: Reader) {
         if self.cursor(reader).is_some() {
-            self.drop_slot(reader.slot as usize);
+            self.drop_slot(reader.slot as usize, Parting::Parted);
         }
     }
 
@@ -166,7 +166,7 @@ impl<M: Plain, S: Source<M>, W: Wire> Fanout<M, S, W> {
     /// Closes every reader still served, without counting it dropped.
     pub fn part(&mut self) {
         for slot in 0..self.readers.len() {
-            self.drop_slot(slot);
+            self.drop_slot(slot, Parting::Parted);
         }
     }
 
@@ -509,16 +509,16 @@ impl<M: Plain, S: Source<M>, W: Wire> Fanout<M, S, W> {
 
     fn cut(&mut self, slot: usize) {
         self.tally.dropped += 1;
-        self.drop_slot(slot);
+        self.drop_slot(slot, Parting::Cut);
     }
 
-    fn drop_slot(&mut self, slot: usize) {
+    fn drop_slot(&mut self, slot: usize, parting: Parting) {
         let slot = &mut self.readers[slot];
         if let Some(cursor) = slot.cursor.take() {
             self.attached -= 1;
             let (reader, peer, reading_from) = cursor.into_parts();
             slot.fence = Some(Fence { reading_from });
-            self.wire.wire.close(reader, peer);
+            self.wire.wire.close(reader, peer, parting);
             self.visits.forget(reader.slot());
         }
     }
@@ -693,8 +693,8 @@ impl<W: Wire> Wire for Counted<W> {
         self.wire.grace(peer)
     }
 
-    fn close(&mut self, reader: Reader, peer: W::Peer) {
-        self.wire.close(reader, peer);
+    fn close(&mut self, reader: Reader, peer: W::Peer, parting: Parting) {
+        self.wire.close(reader, peer, parting);
     }
 }
 

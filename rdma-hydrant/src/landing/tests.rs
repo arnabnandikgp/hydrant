@@ -4,7 +4,7 @@ mod traced;
 
 use {
     super::{
-        Key, LINE, LandingReader, Liveness, Shape, Turned,
+        Key, LINE, LandingReader, Liveness, Parting, Shape, Turned,
         fanout::CHUNK,
         frame::{
             ADVANCE_AT, BODY_AT, BODY_BITS, Header, Kind, NEXT_SEQ_AT, TRAILER, WORD, event_body,
@@ -388,7 +388,7 @@ fn a_reader_whose_write_never_lands_holds_back_the_source_only_for_its_grace() {
     alive[0].extend(got.next().unwrap());
     alive[1].extend(got.next().unwrap());
 
-    assert!(rig.closed(DEAD));
+    assert_eq!(rig.parting(DEAD), Some(Parting::Cut));
     assert!(!rig.closed(late));
     assert_eq!(rig.queued(), 0);
     assert_eq!((rig.served(), rig.tally().dropped), (3, 1));
@@ -433,7 +433,10 @@ fn readers_reported_gone_together_free_the_source_on_the_next_turn_without_waiti
 
     assert!(resumed > pulls);
     assert_eq!(survivor, events(0..FLOOD, |_| TINY));
-    assert!(gone.iter().all(|lane| rig.closed(*lane)));
+    assert!(
+        gone.iter()
+            .all(|lane| rig.parting(*lane) == Some(Parting::Parted))
+    );
     assert_eq!((rig.served(), rig.tally().dropped), (1, 0));
 }
 
@@ -482,7 +485,7 @@ fn parting_closes_every_reader_uncounted_and_leaves_the_fan_out_vacant_once_all_
     rig.release_closed();
     rig.turn();
 
-    assert!((0..DIES_AT.len()).all(|lane| rig.closed(lane)));
+    assert!((0..DIES_AT.len()).all(|lane| rig.parting(lane) == Some(Parting::Parted)));
     assert_eq!(held, (0, true, false));
     assert_eq!((rig.vacant(), rig.tally().dropped), (true, 0));
 }

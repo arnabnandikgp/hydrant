@@ -1,7 +1,7 @@
 use {
     super::super::{
-        Completion, Fanout, Key, LINE, LandingReader, Payloads, Posted, Reader, Shape, Tally,
-        Turned, Wire,
+        Completion, Fanout, Key, LINE, LandingReader, Parting, Payloads, Posted, Reader, Shape,
+        Tally, Turned, Wire,
         frame::{ADVANCE_AT, HEADER_AT, Header, Kind, SEAL_AT, TRAILER, WORD},
         sum::Seed,
     },
@@ -318,6 +318,11 @@ impl<M: Tagged> Rig<M> {
     }
 
     pub(super) fn closed(&self, lane: usize) -> bool {
+        self.parting(lane).is_some()
+    }
+
+    /// Why the fan-out closed the reader of `lane`, once it did.
+    pub(super) fn parting(&self, lane: usize) -> Option<Parting> {
         self.wiring.borrow().lanes[lane].closed
     }
 
@@ -681,7 +686,7 @@ struct Lane {
     queued: VecDeque<Queued>,
     log: Vec<Post>,
     frontier: u64,
-    closed: bool,
+    closed: Option<Parting>,
 }
 
 impl Lane {
@@ -695,7 +700,7 @@ impl Lane {
             queued: VecDeque::new(),
             log: Vec::new(),
             frontier: 0,
-            closed: false,
+            closed: None,
         }
     }
 
@@ -771,7 +776,10 @@ impl Wiring {
         self.serial += 1;
         let lane_pending = self.pending.iter().any(|pending| pending.lane == lane);
         let queue = &mut self.lanes[lane];
-        assert!(!queue.closed, "nothing is posted to a closed reader");
+        assert!(
+            queue.closed.is_none(),
+            "nothing is posted to a closed reader"
+        );
         if queue.choked || queue.queued.len() >= SEND_DEPTH {
             return Posted::Full;
         }
@@ -945,9 +953,9 @@ impl Wire for TestWire {
         self.0.borrow().lanes[*lane].grace
     }
 
-    fn close(&mut self, reader: Reader, lane: usize) {
+    fn close(&mut self, reader: Reader, lane: usize, parting: Parting) {
         let mut wiring = self.0.borrow_mut();
-        wiring.lanes[lane].closed = true;
+        wiring.lanes[lane].closed = Some(parting);
         wiring.closed.push_back(reader);
     }
 }

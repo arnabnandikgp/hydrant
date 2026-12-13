@@ -39,6 +39,15 @@ pub const READER_BITS: u32 = 62;
 const SLOT_BITS: u32 = u32::BITS;
 const GENERATIONS: u32 = 1 << (READER_BITS - SLOT_BITS);
 
+/// Why a fan-out no longer serves a reader, as [`Wire::close`] is told.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Parting {
+    /// The reader left, or the fan-out was parted at the end of its stream or at a stop: nothing went wrong.
+    Parted,
+    /// The fan-out cut the reader and counted it dropped: a write to it failed or went unacknowledged, or it reported more consumed than it was sent.
+    Cut,
+}
+
 /// A fan-out's handle on one reader it serves: a slot and the generation of that slot.
 ///
 /// A slot is given to another reader only after the wire released the reader before, and then under the next generation, so a completion for a reader that left never reaches the one that took its slot.
@@ -155,8 +164,8 @@ pub trait Wire {
     /// How long a write to this reader may go unacknowledged before its path counts as dead.
     fn grace(&self, peer: &Self::Peer) -> Duration;
 
-    /// The fan-out no longer serves this reader; what was posted to it may read the slab until `poll` answers `Released` for it.
-    fn close(&mut self, reader: Reader, peer: Self::Peer);
+    /// The fan-out no longer serves this reader, for the reason `parting` gives; what was posted to it may read the slab until `poll` answers `Released` for it.
+    fn close(&mut self, reader: Reader, peer: Self::Peer, parting: Parting);
 }
 
 /// Tells a [`LandingReader`] whether its exporter has gone. The reader asks only after many empty polls and at the end of a `park` that found nothing. Any `FnMut() -> bool` is one.

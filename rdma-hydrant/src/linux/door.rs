@@ -13,7 +13,7 @@ use {
     crate::{
         Counters, Secret, Stop,
         control::Seating,
-        landing::{Key, Shape},
+        landing::{Key, Parting, Shape},
     },
     hydrant::journal::{Follower, Plain},
     std::{
@@ -35,6 +35,13 @@ use {
 };
 
 pub(super) type Ticket = u64;
+
+/// A reader the serving side no longer serves, and why.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Gone {
+    pub(super) ticket: Ticket,
+    pub(super) parting: Parting,
+}
 
 const TICK: Duration = Duration::from_millis(20);
 const PAUSE_AFTER_FAILED_ACCEPT: Duration = Duration::from_millis(100);
@@ -71,7 +78,7 @@ pub(super) enum Arrival<M: Plain> {
 /// What ties the door to the serving thread.
 pub(super) struct Inside<M: Plain> {
     pub(super) arrivals: Sender<Arrival<M>>,
-    pub(super) gone: Receiver<Ticket>,
+    pub(super) gone: Receiver<Gone>,
     pub(super) ended: Stop,
     pub(super) counters: Counters,
 }
@@ -83,13 +90,13 @@ enum Serving {
 }
 
 pub(super) struct Door<M: Plain> {
-    listener: TcpListener,
+    listener: Option<TcpListener>,
     admission: Admission<M>,
     stop: Stop,
     ended: Stop,
     most_greetings: usize,
     arrivals: Sender<Arrival<M>>,
-    gone: Receiver<Ticket>,
+    gone: Receiver<Gone>,
     greetings: Vec<Greeting<M>>,
     established: Vec<Established>,
     next_ticket: Ticket,
@@ -114,7 +121,7 @@ impl<M: Plain> Door<M> {
             counters,
         } = inside;
         Self {
-            listener,
+            listener: Some(listener),
             admission: Admission {
                 share,
                 key,
@@ -138,6 +145,9 @@ impl<M: Plain> Door<M> {
 
     pub(super) fn run(mut self) -> io::Result<()> {
         while self.hear_gone() == Serving::Running && !self.ended.stopped() {
+            if !self.stop.listening() {
+                self.listener = None;
+            }
             let listening = self.listening();
             let mut watched = self.watch_list(listening);
             wait(&mut watched, self.timeout())?;
@@ -158,14 +168,15 @@ impl<M: Plain> Door<M> {
     fn hear_gone(&mut self) -> Serving {
         loop {
             match self.gone.try_recv() {
-                Ok(ticket) => self.drop_reader(ticket),
+                Ok(gone) => self.drop_reader(gone.ticket, gone.parting),
                 Err(TryRecvError::Empty) => return Serving::Running,
                 Err(TryRecvError::Disconnected) => return Serving::Ended,
             }
         }
     }
 
-    fn drop_reader(&mut self, ticket: Ticket) {
+    /// Forgets the connection of a reader the serving side no longer serves, and reports it when it was cut. A reader parted at the end of its journal or at a stop took the end, which is no error.
+    fn drop_reader(&mut self, ticket: Ticket, parting: Parting) {
         let Some(at) = self
             .established
             .iter()
@@ -174,16 +185,24 @@ impl<M: Plain> Door<M> {
             return;
         };
         let reader = self.established.swap_remove(at);
-        report(reader.addr, "the exporter dropped it");
+        if parting == Parting::Cut {
+            report(reader.addr, "the exporter dropped it");
+        }
         self.leave(ticket);
     }
 
     fn listening(&self) -> usize {
-        usize::from(!self.stop.stopped() && self.greetings.len() < self.most_greetings)
+        usize::from(
+            self.listener.is_some()
+                && !self.stop.stopped()
+                && self.greetings.len() < self.most_greetings,
+        )
     }
 
     fn watch_list(&self, listening: usize) -> Vec<libc::pollfd> {
-        let listener = (listening > 0).then(|| watch(&self.listener, libc::POLLIN));
+        let listener = (self.listener.as_ref())
+            .filter(|_| listening > 0)
+            .map(|listener| watch(listener, libc::POLLIN));
         let greetings = self
             .greetings
             .iter()
@@ -293,7 +312,7 @@ impl<M: Plain> Door<M> {
     /// A reader that keeps the connection it has replaced open is cut from it, so one seat never pins two stagings for long.
     fn cut_replaced(&mut self) {
         for ticket in self.admission.seats.overdue(Instant::now()) {
-            self.drop_reader(ticket);
+            self.drop_reader(ticket, Parting::Cut);
         }
     }
 
@@ -306,8 +325,11 @@ impl<M: Plain> Door<M> {
     }
 
     fn accept(&mut self) {
+        let Some(listener) = self.listener.as_ref() else {
+            return;
+        };
         while self.greetings.len() < self.most_greetings {
-            match self.listener.accept() {
+            match listener.accept() {
                 Ok((stream, addr)) => match Greeting::new(stream, addr) {
                     Ok(greeting) => self.greetings.push(greeting),
                     Err(error) => report(addr, error),

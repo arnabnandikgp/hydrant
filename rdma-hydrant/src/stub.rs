@@ -92,7 +92,7 @@ impl<M: Plain> Exporter<M> {
 
     /// Serves until stopped or until serving fails. Once stopped it returns within a bounded time: readers get about a second to take the end, and a reader's queue pair the device does not destroy is waited for only while others still are.
     ///
-    /// Blocks the calling thread, which serves every reader, and runs two more threads until it returns: one for the handshakes and the liveness of the connections, one that destroys the queue pairs of the readers that left. A reader that cannot be served is dropped, with a line on standard error, and the serving goes on.
+    /// Blocks the calling thread, which serves every reader, and runs two more threads until it returns: one for the handshakes and the liveness of the connections, one that destroys the queue pairs of the readers that left. A reader that cannot be served is dropped, with a line on standard error, and the serving goes on. A reader let go at the end of its journal or at a stop gets no such line.
     ///
     /// # Errors
     ///

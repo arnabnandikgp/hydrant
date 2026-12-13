@@ -1,5 +1,5 @@
 use {
-    super::{Audience, Vocabulary, census::Subscribers, traffic::Readout},
+    super::{Audience, Extra, Vocabulary, census::Subscribers, traffic::Readout},
     hydrant::{
         acceptor::{DroppedConnections, Load},
         journal::Observer,
@@ -20,6 +20,7 @@ pub struct Stats<M> {
     pub(crate) loads: Vec<Load>,
     pub(crate) audience: Audience,
     pub(crate) vocabulary: &'static Vocabulary,
+    pub(crate) extra: Arc<[Extra]>,
 }
 
 /// A counter of events dropped before they reached the journal, exposed under the name of [`Vocabulary::discarded`]. A clone counts into the same total.
@@ -57,6 +58,15 @@ impl<M> Stats<M> {
             loads: Vec::new(),
             audience: Audience::Ring,
             vocabulary,
+            extra: Arc::default(),
+        }
+    }
+
+    /// The same stats with `extra` written after the server's own series at each scrape, in the order given.
+    pub fn with_extra(self, extra: Vec<Extra>) -> Self {
+        Self {
+            extra: extra.into(),
+            ..self
         }
     }
 
@@ -87,6 +97,7 @@ impl<M> Clone for Stats<M> {
             loads: self.loads.clone(),
             audience: self.audience,
             vocabulary: self.vocabulary,
+            extra: Arc::clone(&self.extra),
         }
     }
 }

@@ -1,5 +1,9 @@
 use {
-    super::{Realtime, ServeConfig, ServeReport, Server, start, start_ring},
+    super::{
+        Realtime, ServeConfig, ServeReport, Server,
+        export::{Export, Exported},
+        start, start_ring,
+    },
     crate::{
         account::AccountMeta,
         account_event::AccountUpdate,
@@ -11,8 +15,62 @@ use {
         ring::RingDirs,
         shutdown::{ShutdownSignal, Signals},
     },
-    std::{io, path::PathBuf},
+    std::{fmt, io, path::PathBuf},
 };
+
+/// The daemon's origin, its settings and the RDMA export it runs beside them, if any.
+pub struct Launch {
+    pub origin: Origin,
+    pub config: ServeConfig,
+    pub export: Option<Export>,
+}
+
+/// What a daemon that stopped cleanly reports: the server's counts, and the exporter's when it exported over RDMA.
+pub struct Stopped {
+    /// What the pump and the shards counted.
+    pub serve: ServeReport,
+    /// What the RDMA exporter counted, when the daemon ran one.
+    pub exported: Option<Exported>,
+}
+
+impl Launch {
+    /// Takes SIGINT and SIGTERM on a thread of its own, then serves until a stop, the end of a capture or an error, beside the RDMA exporter when there is one.
+    pub fn run(self) -> io::Result<Stopped> {
+        let process = Signals::spawn()?.signal();
+        let Self {
+            origin,
+            config,
+            export,
+        } = self;
+        match export {
+            None => Ok(Stopped {
+                serve: origin.run(config, process)?,
+                exported: None,
+            }),
+            Some(export) => {
+                let (serve, exported) =
+                    export.alongside(&process, config, |shutdown, config| {
+                        origin.run(config, shutdown)
+                    })?;
+                Ok(Stopped {
+                    serve,
+                    exported: Some(exported),
+                })
+            }
+        }
+    }
+}
+
+impl fmt::Display for Stopped {
+    /// The server's report, and on a line of its own the exporter's, each as its `Debug` text.
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(out, "{:?}", self.serve)?;
+        match &self.exported {
+            Some(exported) => write!(out, "\nrdma: {exported:?}"),
+            None => Ok(()),
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, clap::ValueEnum)]
 pub enum Pace {
@@ -32,8 +90,7 @@ pub enum Serving {
 }
 
 impl Origin {
-    pub fn run(self, config: ServeConfig) -> io::Result<ServeReport> {
-        let shutdown = Signals::spawn()?.signal();
+    pub fn run(self, config: ServeConfig, shutdown: ShutdownSignal) -> io::Result<ServeReport> {
         match self {
             Self::Capture { path, pace } => {
                 let source = CaptureSource::open(&path)?;

@@ -1,6 +1,9 @@
 use {
-    super::{door::Ticket, push::Lane},
-    crate::landing::Reader,
+    super::{
+        door::{Gone, Ticket},
+        push::Lane,
+    },
+    crate::landing::{Parting, Reader},
     std::{
         io, iter,
         sync::mpsc::{Receiver, Sender},
@@ -38,14 +41,21 @@ pub(super) struct Released<F> {
 pub(super) struct Closing<L: Reapable = Lane> {
     lane: Option<L>,
     reader: Reader,
+    parting: Parting,
     released: Sender<Released<L::Freed>>,
 }
 
 impl<L: Reapable> Closing<L> {
-    pub(super) fn new(lane: L, reader: Reader, released: Sender<Released<L::Freed>>) -> Self {
+    pub(super) fn new(
+        lane: L,
+        reader: Reader,
+        parting: Parting,
+        released: Sender<Released<L::Freed>>,
+    ) -> Self {
         Self {
             lane: Some(lane),
             reader,
+            parting,
             released,
         }
     }
@@ -56,9 +66,12 @@ impl<L: Reapable> Closing<L> {
         }
     }
 
-    fn finish(self, gone: &Sender<Ticket>) {
+    fn finish(self, gone: &Sender<Gone>) {
         if let Some(lane) = &self.lane {
-            let _ = gone.send(lane.ticket());
+            let _ = gone.send(Gone {
+                ticket: lane.ticket(),
+                parting: self.parting,
+            });
         }
     }
 }
@@ -78,12 +91,12 @@ impl<L: Reapable> Drop for Closing<L> {
 
 pub(super) struct Reaper<L: Reapable = Lane> {
     closing: Receiver<Closing<L>>,
-    gone: Sender<Ticket>,
+    gone: Sender<Gone>,
     linger: Linger,
 }
 
 impl<L: Reapable> Reaper<L> {
-    pub(super) fn new(closing: Receiver<Closing<L>>, gone: Sender<Ticket>, linger: Linger) -> Self {
+    pub(super) fn new(closing: Receiver<Closing<L>>, gone: Sender<Gone>, linger: Linger) -> Self {
         Self {
             closing,
             gone,
@@ -162,6 +175,14 @@ mod tests {
         }
     }
 
+    /// Every odd reader was cut, every even one parted.
+    fn parting(ticket: Ticket) -> Parting {
+        match ticket % 2 {
+            0 => Parting::Parted,
+            _ => Parting::Cut,
+        }
+    }
+
     fn closing(ticket: Ticket, log: &Log) -> (Closing<Fake>, Heard) {
         let (release, released) = mpsc::channel();
         let released = Arc::new(Mutex::new(released));
@@ -171,7 +192,7 @@ mod tests {
             released: Arc::clone(&released),
         };
         (
-            Closing::new(lane, Reader::from_bits(ticket), release),
+            Closing::new(lane, Reader::from_bits(ticket), parting(ticket), release),
             released,
         )
     }
@@ -185,7 +206,8 @@ mod tests {
     }
 
     #[test]
-    fn a_batch_is_failed_together_and_each_reader_released_only_after_its_lane_is_destroyed() {
+    fn a_batch_is_failed_together_and_each_reader_released_only_after_its_lane_is_destroyed_and_reported_gone_as_it_parted()
+     {
         let log = Log::default();
         let (close, closings) = mpsc::channel();
         let (gone, heard) = mpsc::channel();
@@ -205,7 +227,14 @@ mod tests {
             *log.lock().unwrap(),
             failed.chain(destroyed).collect::<Vec<_>>()
         );
-        assert_eq!(heard.try_iter().collect::<Vec<_>>(), [0, 1, 2]);
+        let gone = (0..READERS).map(|ticket| Gone {
+            ticket,
+            parting: parting(ticket),
+        });
+        assert_eq!(
+            heard.try_iter().collect::<Vec<_>>(),
+            gone.collect::<Vec<_>>()
+        );
         for (ticket, heard) in (0..READERS).zip(&waiting) {
             assert_eq!(released(heard), [(Reader::from_bits(ticket), ticket)]);
         }

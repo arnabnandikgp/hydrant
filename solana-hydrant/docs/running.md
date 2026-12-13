@@ -55,6 +55,9 @@ The two bench programs run in `solana-hydrant/`, so a relative capture path star
 | `--metrics <addr>` | off | Serve `GET /metrics`. See [Metrics](#metrics). |
 | `--pin-pump <cpu>`, `--pin-shards <cpu,...>` | none | CPU affinity on Linux, one CPU per shard in order. A warning elsewhere. |
 | `--share-dir DIR` | off | Share the journal locally. See [Sharing the journal](#sharing-the-journal). |
+| `--rdma-listen <addr>` | off | Export the shared journal over RDMA. Needs `--share-dir`, Linux and a build with `--features rdma`. See [Exporting over RDMA](#exporting-over-rdma). |
+| `--rdma-pace spin\|park` | `park` | `spin` keeps the exporter's core busy for the lowest latency. `park` spins 12 µs after the last update, then sleeps until the journal moves. |
+| `--rdma-secret-file <file>` | none | Admit only RDMA readers that prove this secret: 64 hex characters or 32 raw bytes. |
 | `--journal-bytes N` | 10737418240 (10 GiB) | Journal budget. Sets the replay depth. See [Sizing the journal](#sizing-the-journal). |
 | `--max-filters N` | 128 | Account filters per request (plugin: `accounts.max`, unlimited there). |
 | `--max-data-slices N` | unlimited | Data slices per request. |
@@ -88,6 +91,8 @@ The two bench programs run in `solana-hydrant/`, so a relative capture path star
 | `--share-dir` | Pump, journal and metrics only. gRPC-only options are refused: `--pin-shards`, limits, quotas, `--x-token`, TLS. |
 | both | Both. |
 
+`--rdma-listen` adds the RDMA exporter to either mode.
+
 - Readers must share the daemon's user, machine and pid namespace. `DIR/journal` and `DIR/bell` link into `/proc/<pid>/fd`.
 - The journal file has mode `0400` and the bell `0600`, so a reader opens the journal read-only and cannot map it for writing. Both are sealed against resizing and against further seals.
 - The mode guards against a mistaken write. It is not a boundary inside one user: the daemon's user can change the mode back, or trace the daemon. Root can open both files for writing.
@@ -97,13 +102,33 @@ The two bench programs run in `solana-hydrant/`, so a relative capture path star
 - A reader a whole journal behind gets `Lapped` and resumes at the oldest retained update.
 - A killed daemon leaves dangling links until the next start replaces them. The `solana-ring` example waits for that start.
 
+### Exporting over RDMA
+
+`--rdma-listen ADDR` serves the shared journal to readers on other machines from inside the daemon. A reader is an `rdma_hydrant::Remote`, or `solana_hydrant::Receiver::over(Remote::connect(addr)?)` for accounts.
+
+```
+cargo build --release -p solana-hydrant --features rdma
+solana-hydrant --events-dir $EV --share-dir /run/hydrant --listen 127.0.0.1:10000 --rdma-listen 192.168.1.5:9300 --rdma-secret-file /etc/hydrant/rdma.key
+```
+
+- The `rdma` feature links `libibverbs.so.1` (`libibverbs1` on Debian and Ubuntu). A daemon built without it does not, and refuses `--rdma-listen` with status 2 and the build command. Off Linux the daemon refuses it the same way.
+- `--share-dir` is required: the exporter attaches each reader to the journal shared there. Without `--listen` the daemon serves the shared journal and RDMA, no gRPC.
+- `ADDR` is an address of the RDMA interface, or `0.0.0.0` or `::`: the device is found from each connection's local address. The daemon prints `rdma: listening on <addr>`.
+- The address is bound before the reader lock is taken. One still in use after 1 s refuses the start with status 1: `cannot listen on [<addr>]: ...`. The second covers a predecessor that is closing it.
+- An unreadable or malformed `--rdma-secret-file` refuses the start with status 1, naming the file. Readers prove the same secret. Without one, anyone who can reach `ADDR` reads the whole stream, unencrypted.
+- One `hydrant-rdma` thread serves every reader. A door thread runs the handshakes and a reaper thread destroys the queue pairs of readers that left.
+- An exporter that fails, for example on a device error, stops the daemon as a signal would and exits with status 1: `error: the RDMA export on <addr> failed: ...`.
+- Readers at the head are not capped. At most 32 readers that started from a slot are served at once. More: [rdma-hydrant](../../rdma-hydrant/README.md).
+- [`examples/rdma.rs`](../examples/rdma.rs) shows the library calls: its `export` is this exporter as a program of its own, and its `receive` prints the accounts exported at an address.
+
 ## Stopping and restarting
 
 SIGINT or SIGTERM starts a stop. In order, the server:
 
-1. Closes every listener (`--listen`, `--metrics`) and removes `unix://` socket files.
+1. Closes every listener (`--listen`, `--metrics`, `--rdma-listen`) and removes `unix://` socket files. The RDMA listener closes within 20 ms.
 2. Stops reading the ring, journals every update it already read, and closes the journal.
 3. Releases the reader lock.
+4. With `--rdma-listen`, stops the exporter once every reader took the end of the journal, or after about a second.
 
 Until step 3, a new server on the same `--events-dir` exits with status 1: `another reader of this stream holds the reader lock or the claim on the queue`. After it, every old address is free.
 
@@ -112,6 +137,7 @@ While it drains, the old server:
 - Never touches the ring, lock file or socket paths again. A new server on the same port or path does not affect its connections.
 - Answers no scrape. Both servers hold their journals.
 - Sends each reading client every journaled update matching its filters, then `UNAVAILABLE` with the resume slot of the last update sent. That slot is replayed on resume, so its updates come again.
+- Sends each RDMA reader every journaled update, then the end of the stream (`Received::Ended`). A new RDMA caller is refused.
 - Resets connections still open 5 s after the signal. Those clients get no status.
 
 A second signal exits at once with status 1.
@@ -132,6 +158,7 @@ kill -TERM "$old"; until solana-hydrant --events-dir …; do sleep 0.01; done
 - The ring covers only as long as its busiest lane takes to fill (8,192 cells).
 - A non-reading client keeps the old process alive the full 5 s. The retry keeps the ring read meanwhile.
 - A successor started after the exit loses what was published meanwhile, reported as `dropped`.
+- With `--rdma-listen`, the successor binds the same address as soon as the old server closed it in step 1, so it never waits on the old exporter. RDMA readers get every update the old server journaled, then `Ended`. They connect again (refused until the successor is bound) and read from the successor's newest update. The successor's journal holds only what it read itself, so a reader that seeks to a slot it missed gets `Incomplete` when that slot started before the successor did.
 
 systemd: run two instances of a template unit with `Restart=on-failure` and `RestartSec=10ms` in `[Service]` and `StartLimitIntervalSec=0` in `[Unit]`. Restart with `systemctl kill --signal=TERM hydrant@a; systemctl start hydrant@b`. Plain `systemctl restart` waits for the exit.
 
@@ -263,6 +290,24 @@ Close reasons: `gap`, `lagged`, `overrun`, `incomplete`, `shutdown`, `source_exh
 - A reconnecting subscriber starts from zero. `rate()` handles it.
 - Labels are escaped (backslash, quote, newline) and cut at 128 bytes. Ids equal in the first 128 bytes share a row.
 
+### RDMA
+
+With `--rdma-listen`, read from the exporter at each scrape. They follow `rdma_hydrant::Snapshot`.
+
+| series | type | meaning |
+|---|---|---|
+| `hydrant_rdma_readers` | gauge | Readers being served, at the head and from a slot. |
+| `hydrant_rdma_events_total` | counter | Updates staged for readers: once for all readers at the head, once more for each reader from a slot. None before the first reader connects. |
+| `hydrant_rdma_bytes_total` | counter | Bytes posted to the readers' rings, framing included, summed over readers. |
+| `hydrant_rdma_lapped_total` | counter | Times a reader fell a whole ring behind. |
+| `hydrant_rdma_dropped_total` | counter | Readers the exporter cut: a failed write, no acknowledgement, or a bad consumed count. Not those that closed their own connection. |
+| `hydrant_rdma_seats`, `hydrant_rdma_replacing` | gauge | Seats taken by readers from a slot, and those a seek is replacing. |
+| `hydrant_rdma_stagings`, `hydrant_rdma_staging_bytes` | gauge | Staging buffers pinned for readers from a slot, and their bytes. |
+| `hydrant_rdma_busy_total` | counter | Readers refused because every seat was taken. |
+| `hydrant_rdma_contested_total` | counter | Callers refused because another connection was already replacing the reader whose token they showed. |
+
+The seat series are up to 20 ms old.
+
 ## Final report
 
 On exit: `ServeReport { pump: PumpReport { .. }, shards: [ShardReport { .. }, ..] }`.
@@ -270,3 +315,4 @@ On exit: `ServeReport { pump: PumpReport { .. }, shards: [ShardReport { .. }, ..
 - **PumpReport:** `events`, `bytes` appended. `by_cause` gap records, in `hydrant_gaps_total` order (`torn`, `reconnected`, `dropped`, `missed_before_attach`, `publisher_gone`, `abandoned`). `lost` accounts. `rejected_cells`.
 - **ShardReport:** `routed` events (read by the shard and matched against its sessions' filters, whether or not any matched). `overruns` (journal overran the cursor). `gaps` seen. `lagged` closes. `evicted` stalled-stream resets. `replaced` subscriptions (a stream's first subscribing request counts, since it opens with an empty one; a request refused for its `from_slot` does not).
 - A dormant shard reads no record, so its `routed`, `overruns` and `gaps` stay zero.
+- **rdma:** with `--rdma-listen`, a second line `rdma: Snapshot { .. }` holds the exporter's counts, named as the [`hydrant_rdma_*` series](#rdma). `readers` is 0 once the exporter stopped.

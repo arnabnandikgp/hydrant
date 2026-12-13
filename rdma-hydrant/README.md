@@ -31,7 +31,7 @@ let _pumped = Pumped::shared::<Message>(Path::new("/tmp/events"), Path::new("/tm
 Exporter::<Message>::bind(Path::new("/tmp/share"), "192.168.1.5:9300")?.serve(Pace::Spinning)?;
 ```
 
-`Pace::Spinning` keeps a core busy for the lowest latency. `Pace::Parking` spins for 12 µs after the last event, then sleeps until the journal moves. Take `stopper()` and `counters()` before `serve` to stop the exporter from another thread and to read what it counts: the `readers` it serves now, the `events` it staged, the `bytes` it posted summed over the readers, and the readers it `lapped` and `dropped`. An event counts once for all the readers at the head together and once more for each reader that started from a slot and is sent it, and none counts before the first reader connects. The same snapshot shows the seats of the readers that started from a slot: `seats` taken, `replacing` for the seated readers a seek is replacing right now, `stagings` and `staging_bytes` for the staging buffers those readers pin, `busy` for the callers refused since the start because every seat was taken, and `contested` for the callers refused because another connection was already replacing the reader whose token they showed. The door thread keeps these, off the path of the events, and they are at most 20 ms old. Receive it on another machine:
+`Pace::Spinning` keeps a core busy for the lowest latency. `Pace::Parking` spins for 12 µs after the last event, then sleeps until the journal moves. Take `stopper()` and `counters()` before `serve` to stop the exporter from another thread and to read what it counts. `stop_listening()` on the stopper closes the listener alone, within 20 ms, and serves the readers already admitted on: a process handing its readers to a successor calls it so the successor can bind the address while the readers take the end of the journal. The counts: the `readers` it serves now, the `events` it staged, the `bytes` it posted summed over the readers, and the readers it `lapped` and `dropped`. An event counts once for all the readers at the head together and once more for each reader that started from a slot and is sent it, and none counts before the first reader connects. The same snapshot shows the seats of the readers that started from a slot: `seats` taken, `replacing` for the seated readers a seek is replacing right now, `stagings` and `staging_bytes` for the staging buffers those readers pin, `busy` for the callers refused since the start because every seat was taken, and `contested` for the callers refused because another connection was already replacing the reader whose token they showed. The door thread keeps these, off the path of the events, and they are at most 20 ms old. Receive it on another machine:
 
 ```rust
 use {hydrant::{Received, Subscriber}, rdma_hydrant::Remote};
@@ -71,10 +71,9 @@ cargo run --release --example rdma -- receive 192.168.1.5:9300
 
 Both examples take `--secret-file PATH` on the exporting and the receiving command.
 
-[`solana-hydrant/examples/rdma.rs`](../solana-hydrant/examples/rdma.rs) exports the journal of a running `solana-hydrant` daemon and prints its accounts on another machine:
+The `solana-hydrant` daemon runs this exporter itself: build it with `--features rdma` and start it with `--share-dir DIR --rdma-listen ADDR` ([running the daemon](../solana-hydrant/docs/running.md#exporting-over-rdma)). [`solana-hydrant/examples/rdma.rs`](../solana-hydrant/examples/rdma.rs) prints its accounts on another machine, and its `export` is the same exporter as a program of its own:
 
 ```
-cargo run --release -p solana-hydrant --example solana-rdma -- export /tmp/share 192.168.1.5:9300
 cargo run --release -p solana-hydrant --example solana-rdma -- receive 192.168.1.5:9300 [SLOT]
 ```
 
