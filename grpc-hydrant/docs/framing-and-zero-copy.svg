@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1400 610" width="1400" height="610" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#1c2540"/>
+    </marker>
+    <style>
+      .t { font-size: 32px; font-weight: 700; fill: #1c2540; }
+      .h { font-size: 20px; font-weight: 700; }
+      .b { font-size: 20px; font-weight: 700; fill: #1c2540; }
+      .s { font-size: 16px; fill: #2c3552; }
+      .p { font-size: 16px; font-weight: 600; fill: #2c3552; }
+      .l { font-size: 16px; font-style: italic; fill: #2c3552; }
+      .w { stroke: #1c2540; stroke-width: 2.5; fill: none; }
+      .d { stroke: #1c2540; stroke-width: 2; fill: none; stroke-dasharray: 6 5; }
+      .blue { fill: #e8f0fc; stroke: #3b6fc4; stroke-width: 2; }
+      .green { fill: #e3f4dc; stroke: #4a9a3a; stroke-width: 2; }
+      .orange { fill: #fdebd9; stroke: #d9772b; stroke-width: 2; }
+      .gray { fill: #ececec; stroke: #8a8a8a; stroke-width: 2; }
+      .note { fill: #ffffff; stroke: #8a8a8a; stroke-width: 2; stroke-dasharray: 6 5; }
+    </style>
+  </defs>
+  <rect width="1400" height="610" fill="#ffffff"/>
+  <text x="700" y="56" text-anchor="middle" class="t">grpc-hydrant: framing a message for each client</text>
+  <text x="30" y="112" text-anchor="start" class="h" fill="#b9501a">ONE UPDATE MESSAGE (Events format)</text>
+  <rect x="30" y="130" width="70" height="56" class="orange"/>
+  <text x="65.0" y="156" text-anchor="middle" class="p">0</text>
+  <text x="65.0" y="176" text-anchor="middle" class="s">flag</text>
+  <rect x="100" y="130" width="130" height="56" class="orange"/>
+  <text x="165.0" y="156" text-anchor="middle" class="p">length</text>
+  <text x="165.0" y="176" text-anchor="middle" class="s">4 B</text>
+  <rect x="230" y="130" width="90" height="56" class="orange"/>
+  <text x="275.0" y="164" text-anchor="middle" class="p">tag 1</text>
+  <rect x="320" y="130" width="80" height="56" class="orange"/>
+  <text x="360.0" y="164" text-anchor="middle" class="p">len</text>
+  <rect x="400" y="130" width="230" height="56" class="orange"/>
+  <text x="515.0" y="164" text-anchor="middle" class="p">wincode header</text>
+  <rect x="630" y="130" width="90" height="56" class="orange"/>
+  <text x="675.0" y="164" text-anchor="middle" class="p">tag 2</text>
+  <rect x="720" y="130" width="80" height="56" class="orange"/>
+  <text x="760.0" y="164" text-anchor="middle" class="p">len</text>
+  <rect x="800" y="130" width="570" height="56" class="green"/>
+  <text x="1085.0" y="164" text-anchor="middle" class="p">payload</text>
+  <path d="M30 192 V202 H230 V192" stroke="#1c2540" stroke-width="2" fill="none"/>
+  <text x="130.0" y="224" text-anchor="middle" class="l">gRPC prefix, 5 B</text>
+  <path d="M230 192 V202 H800 V192" stroke="#1c2540" stroke-width="2" fill="none"/>
+  <text x="515.0" y="224" text-anchor="middle" class="l">encoded for each client</text>
+  <path d="M800 192 V202 H1370 V192" stroke="#1c2540" stroke-width="2" fill="none"/>
+  <text x="1085.0" y="224" text-anchor="middle" class="l">bytes from the journal, not re-encoded</text>
+  <text x="30" y="290" text-anchor="start" class="h" fill="#b9501a">IDENTITY STREAM</text>
+  <rect x="30" y="310" width="250" height="80" rx="10" class="green"/>
+  <text x="155.0" y="346.0" text-anchor="middle" class="b">INLINE PAYLOAD</text>
+  <text x="155.0" y="370.0" text-anchor="middle" class="s">in the record's segment</text>
+  <rect x="30" y="420" width="250" height="80" rx="10" class="green"/>
+  <text x="155.0" y="456.0" text-anchor="middle" class="b">LARGE PAYLOAD</text>
+  <text x="155.0" y="480.0" text-anchor="middle" class="s">a buffer of its own</text>
+  <path class="w" d="M280 350 H408" marker-end="url(#a)"/>
+  <text x="344" y="340" text-anchor="middle" class="l">copied</text>
+  <path class="w" d="M280 460 H408" marker-end="url(#a)"/>
+  <text x="344" y="450" text-anchor="middle" class="l">by reference</text>
+  <rect x="410" y="320" width="260" height="60" class="orange"/>
+  <text x="540" y="356" text-anchor="middle" class="p">prefix + head + small</text>
+  <rect x="410" y="430" width="260" height="60" class="green"/>
+  <text x="540" y="466" text-anchor="middle" class="p">shared journal buffer</text>
+  <text x="540" y="522" text-anchor="middle" class="l">by reference only from 16,384 B in a large buffer</text>
+  <text x="540" y="544" text-anchor="middle" class="l">the buffer is kept while shared</text>
+  <text x="760" y="290" text-anchor="start" class="h" fill="#b9501a">GZIP OR ZSTD STREAM</text>
+  <rect x="760" y="310" width="280" height="80" rx="10" class="orange"/>
+  <text x="900.0" y="346.0" text-anchor="middle" class="b">WHOLE MESSAGE</text>
+  <text x="900.0" y="370.0" text-anchor="middle" class="s">compressed, flag 1</text>
+  <rect x="760" y="420" width="280" height="80" rx="10" class="orange"/>
+  <text x="900.0" y="456.0" text-anchor="middle" class="b">STREAM'S OWN BUFFER</text>
+  <text x="900.0" y="480.0" text-anchor="middle" class="s">nothing by reference</text>
+  <path class="w" d="M900 390 V418" marker-end="url(#a)"/>
+  <rect x="1110" y="310" width="260" height="80" rx="10" class="orange"/>
+  <text x="1240.0" y="346.0" text-anchor="middle" class="b">READY TO SEND</text>
+  <text x="1240.0" y="370.0" text-anchor="middle" class="s">at 32 KiB, or a large chunk</text>
+  <rect x="400" y="310" width="280" height="190" rx="10" class="note" style="fill:none"/>
+  <path class="w" d="M680 405 H715 V262 H1240 V308" marker-end="url(#a)"/>
+  <text x="1000" y="254" text-anchor="middle" class="l">chunks, in order</text>
+  <path class="w" d="M1040 460 H1080 V350 H1108" marker-end="url(#a)"/>
+  <rect x="1110" y="420" width="260" height="80" rx="10" class="gray"/>
+  <text x="1240.0" y="445.0" text-anchor="middle" class="b">PATCHED h2</text>
+  <text x="1240.0" y="469.0" text-anchor="middle" class="s">one vectored write for</text>
+  <text x="1240.0" y="490.0" text-anchor="middle" class="s">a large message</text>
+  <path class="w" d="M1240 390 V418" marker-end="url(#a)"/>
+  <text x="1252" y="410" text-anchor="start" class="l">body chunks</text>
+  <line x1="30" y1="560" x2="1370" y2="560" stroke="#d8d8de" stroke-width="1.5"/>
+  <text x="1370" y="590" text-anchor="end" class="b">Uncompressed, a large payload goes by reference</text>
+</svg>

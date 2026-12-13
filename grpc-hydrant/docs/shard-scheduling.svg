@@ -1,0 +1,86 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1400 660" width="1400" height="660" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#1c2540"/>
+    </marker>
+    <style>
+      .t { font-size: 32px; font-weight: 700; fill: #1c2540; }
+      .h { font-size: 20px; font-weight: 700; }
+      .b { font-size: 20px; font-weight: 700; fill: #1c2540; }
+      .s { font-size: 16px; fill: #2c3552; }
+      .p { font-size: 16px; font-weight: 600; fill: #2c3552; }
+      .l { font-size: 16px; font-style: italic; fill: #2c3552; }
+      .w { stroke: #1c2540; stroke-width: 2.5; fill: none; }
+      .d { stroke: #1c2540; stroke-width: 2; fill: none; stroke-dasharray: 6 5; }
+      .blue { fill: #e8f0fc; stroke: #3b6fc4; stroke-width: 2; }
+      .green { fill: #e3f4dc; stroke: #4a9a3a; stroke-width: 2; }
+      .orange { fill: #fdebd9; stroke: #d9772b; stroke-width: 2; }
+      .gray { fill: #ececec; stroke: #8a8a8a; stroke-width: 2; }
+      .note { fill: #ffffff; stroke: #8a8a8a; stroke-width: 2; stroke-dasharray: 6 5; }
+    </style>
+  </defs>
+  <rect width="1400" height="660" fill="#ffffff"/>
+  <text x="700" y="56" text-anchor="middle" class="t">grpc-hydrant: when a shard thread runs</text>
+  <rect x="30" y="95" width="400" height="470" rx="14" fill="#fff8f1" stroke="#d9772b" stroke-width="2" stroke-dasharray="7 5"/>
+  <text x="48" y="125" text-anchor="start" class="h" fill="#b9501a">ONE SHARD THREAD</text>
+  <text x="48" y="148" text-anchor="start" class="s">pinned to its shard_cpus entry, one runtime</text>
+  <rect x="55" y="170" width="350" height="80" rx="10" class="orange"/>
+  <text x="230.0" y="206.0" text-anchor="middle" class="b">SHARD FUTURE</text>
+  <text x="230.0" y="230.0" text-anchor="middle" class="s">reads the port, routes</text>
+  <rect x="55" y="270" width="350" height="80" rx="10" class="orange"/>
+  <text x="230.0" y="306.0" text-anchor="middle" class="b">CONNECTION TASKS</text>
+  <text x="230.0" y="330.0" text-anchor="middle" class="s">hyper HTTP/2</text>
+  <rect x="55" y="370" width="350" height="80" rx="10" class="orange"/>
+  <text x="230.0" y="406.0" text-anchor="middle" class="b">STREAM TASKS</text>
+  <text x="230.0" y="430.0" text-anchor="middle" class="s">pull their queues</text>
+  <rect x="55" y="470" width="350" height="80" rx="10" class="orange"/>
+  <text x="230.0" y="506.0" text-anchor="middle" class="b">TICKER</text>
+  <text x="230.0" y="530.0" text-anchor="middle" class="s">every 2.5 s: pings, stalls</text>
+  <rect x="480" y="140" width="210" height="90" rx="10" class="orange"/>
+  <text x="585.0" y="181.0" text-anchor="middle" class="b">DORMANT</text>
+  <text x="585.0" y="205.0" text-anchor="middle" class="s">no segment pinned</text>
+  <rect x="820" y="140" width="210" height="90" rx="10" class="orange"/>
+  <text x="925.0" y="170.0" text-anchor="middle" class="b">DRAINING</text>
+  <text x="925.0" y="194.0" text-anchor="middle" class="s">reads and routes,</text>
+  <text x="925.0" y="215.0" text-anchor="middle" class="s">yields on budget</text>
+  <rect x="1160" y="140" width="210" height="90" rx="10" class="orange"/>
+  <text x="1265.0" y="181.0" text-anchor="middle" class="b">SPINNING</text>
+  <text x="1265.0" y="205.0" text-anchor="middle" class="s">polls the head</text>
+  <rect x="1160" y="330" width="210" height="90" rx="10" class="gray"/>
+  <text x="1265.0" y="371.0" text-anchor="middle" class="b">PARKED</text>
+  <text x="1265.0" y="395.0" text-anchor="middle" class="s">waker registered</text>
+  <path class="w" d="M690 165 H818" marker-end="url(#a)"/>
+  <text x="754" y="155" text-anchor="middle" class="l">new session</text>
+  <path class="w" d="M820 205 H692" marker-end="url(#a)"/>
+  <text x="756" y="227" text-anchor="middle" class="l">no session</text>
+  <path class="w" d="M1030 165 H1158" marker-end="url(#a)"/>
+  <text x="1094" y="155" text-anchor="middle" class="l">port empty</text>
+  <path class="w" d="M1160 205 H1032" marker-end="url(#a)"/>
+  <text x="1096" y="227" text-anchor="middle" class="l">record found</text>
+  <path class="w" d="M1265 230 V328" marker-end="url(#a)"/>
+  <text x="1277" y="285" text-anchor="start" class="l">after 12 µs</text>
+  <path class="w" d="M1160 375 H925 V232" marker-end="url(#a)"/>
+  <text x="1042" y="365" text-anchor="middle" class="l">writer publishes</text>
+  <text x="480" y="470" text-anchor="start" class="h" fill="#b9501a">WAKING PARKED SHARDS</text>
+  <rect x="480" y="490" width="170" height="70" rx="10" class="orange"/>
+  <text x="565.0" y="521.0" text-anchor="middle" class="b">PUMP</text>
+  <text x="565.0" y="545.0" text-anchor="middle" class="s">appends</text>
+  <rect x="720" y="500" width="70" height="50" rx="8" class="gray"/>
+  <text x="755" y="531" text-anchor="middle" class="p">port</text>
+  <rect x="810" y="500" width="70" height="50" rx="8" class="gray"/>
+  <text x="845" y="531" text-anchor="middle" class="p">port</text>
+  <rect x="900" y="500" width="70" height="50" rx="8" class="gray"/>
+  <text x="935" y="531" text-anchor="middle" class="p">port</text>
+  <rect x="990" y="500" width="70" height="50" rx="8" class="gray"/>
+  <text x="1025" y="531" text-anchor="middle" class="p">port</text>
+  <path class="w" d="M650 525 H718" marker-end="url(#a)"/>
+  <text x="820" y="590" text-anchor="middle" class="l">wakes at most 4 itself</text>
+  <rect x="1150" y="500" width="70" height="50" rx="8" class="note"/>
+  <text x="1185" y="531" text-anchor="middle" class="p">port</text>
+  <rect x="1240" y="500" width="70" height="50" rx="8" class="note"/>
+  <text x="1275" y="531" text-anchor="middle" class="p">port</text>
+  <path class="d" d="M1060 525 H1148" marker-end="url(#a)"/>
+  <text x="1210" y="590" text-anchor="middle" class="l">the woken ones relay</text>
+  <line x1="30" y1="615" x2="1370" y2="615" stroke="#d8d8de" stroke-width="1.5"/>
+  <text x="1370" y="645" text-anchor="end" class="b">A shard holds no core while parked or dormant</text>
+</svg>

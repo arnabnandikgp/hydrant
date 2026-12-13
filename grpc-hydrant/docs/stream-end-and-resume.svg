@@ -1,0 +1,87 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1400 600" width="1400" height="600" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#1c2540"/>
+    </marker>
+    <style>
+      .t { font-size: 32px; font-weight: 700; fill: #1c2540; }
+      .h { font-size: 20px; font-weight: 700; }
+      .b { font-size: 20px; font-weight: 700; fill: #1c2540; }
+      .s { font-size: 16px; fill: #2c3552; }
+      .p { font-size: 16px; font-weight: 600; fill: #2c3552; }
+      .l { font-size: 16px; font-style: italic; fill: #2c3552; }
+      .w { stroke: #1c2540; stroke-width: 2.5; fill: none; }
+      .d { stroke: #1c2540; stroke-width: 2; fill: none; stroke-dasharray: 6 5; }
+      .blue { fill: #e8f0fc; stroke: #3b6fc4; stroke-width: 2; }
+      .green { fill: #e3f4dc; stroke: #4a9a3a; stroke-width: 2; }
+      .orange { fill: #fdebd9; stroke: #d9772b; stroke-width: 2; }
+      .gray { fill: #ececec; stroke: #8a8a8a; stroke-width: 2; }
+      .note { fill: #ffffff; stroke: #8a8a8a; stroke-width: 2; stroke-dasharray: 6 5; }
+    </style>
+  </defs>
+  <rect width="1400" height="600" fill="#ffffff"/>
+  <text x="700" y="56" text-anchor="middle" class="t">grpc-hydrant: how a stream ends and resumes</text>
+  <rect x="30" y="95" width="450" height="400" rx="14" fill="#fafafa" stroke="#8a8a8a" stroke-width="2" stroke-dasharray="7 5"/>
+  <text x="50" y="127" text-anchor="start" class="h" fill="#6a6a6a">WHY IT ENDED</text>
+  <text x="460" y="127" text-anchor="end" class="h" fill="#6a6a6a">STATUS</text>
+  <text x="50" y="170" text-anchor="start" class="s">gap in the journal</text>
+  <text x="460" y="170" text-anchor="end" class="p">DATA_LOSS</text>
+  <line x1="50" y1="186" x2="460" y2="186" stroke="#e2e2e8" stroke-width="1"/>
+  <text x="50" y="214" text-anchor="start" class="s">publisher gone</text>
+  <text x="460" y="214" text-anchor="end" class="p">DATA_LOSS</text>
+  <line x1="50" y1="230" x2="460" y2="230" stroke="#e2e2e8" stroke-width="1"/>
+  <text x="50" y="258" text-anchor="start" class="s">stream lagged</text>
+  <text x="460" y="258" text-anchor="end" class="p">INTERNAL</text>
+  <line x1="50" y1="274" x2="460" y2="274" stroke="#e2e2e8" stroke-width="1"/>
+  <text x="50" y="302" text-anchor="start" class="s">shard lapped</text>
+  <text x="460" y="302" text-anchor="end" class="p">INTERNAL</text>
+  <line x1="50" y1="318" x2="460" y2="318" stroke="#e2e2e8" stroke-width="1"/>
+  <text x="50" y="346" text-anchor="start" class="s">from not held</text>
+  <text x="460" y="346" text-anchor="end" class="p">OUT_OF_RANGE</text>
+  <line x1="50" y1="362" x2="460" y2="362" stroke="#e2e2e8" stroke-width="1"/>
+  <text x="50" y="390" text-anchor="start" class="s">shutdown or drain</text>
+  <text x="460" y="390" text-anchor="end" class="p">UNAVAILABLE</text>
+  <line x1="50" y1="406" x2="460" y2="406" stroke="#e2e2e8" stroke-width="1"/>
+  <text x="50" y="434" text-anchor="start" class="s">source ended</text>
+  <text x="460" y="434" text-anchor="end" class="p">OK, no trailer</text>
+  <rect x="540" y="110" width="220" height="100" rx="10" class="orange"/>
+  <text x="650.0" y="156.0" text-anchor="middle" class="b">CLOSE</text>
+  <text x="650.0" y="180.0" text-anchor="middle" class="s">reason + position?</text>
+  <rect x="840" y="110" width="240" height="100" rx="10" class="orange"/>
+  <text x="960.0" y="145.0" text-anchor="middle" class="b">PICK N</text>
+  <text x="960.0" y="169.0" text-anchor="middle" class="s">own position, else</text>
+  <text x="960.0" y="190.0" text-anchor="middle" class="s">last sent or floor</text>
+  <rect x="1160" y="110" width="210" height="100" rx="10" class="orange"/>
+  <text x="1265.0" y="156.0" text-anchor="middle" class="b">RAISE N</text>
+  <text x="1265.0" y="180.0" text-anchor="middle" class="s">to the replay floor</text>
+  <path class="w" d="M760 160 H838" marker-end="url(#a)"/>
+  <path class="w" d="M1080 160 H1158" marker-end="url(#a)"/>
+  <rect x="1100" y="280" width="270" height="110" rx="10" class="gray"/>
+  <text x="1235.0" y="320.0" text-anchor="middle" class="b">STATUS + TRAILER</text>
+  <text x="1235.0" y="344.0" text-anchor="middle" class="s">&quot;…, resubscribe with from N&quot;</text>
+  <text x="1235.0" y="365.0" text-anchor="middle" class="s">x-hydrant-resume: N</text>
+  <path class="w" d="M1265 210 V278" marker-end="url(#a)"/>
+  <text x="1277" y="250" text-anchor="start" class="l">non-OK</text>
+  <rect x="840" y="280" width="190" height="110" rx="10" class="blue"/>
+  <text x="935.0" y="331.0" text-anchor="middle" class="b">CLIENT</text>
+  <text x="935.0" y="355.0" text-anchor="middle" class="s">keeps N</text>
+  <path class="w" d="M1100 335 H1032" marker-end="url(#a)"/>
+  <text x="1066" y="325" text-anchor="middle" class="l">sends</text>
+  <rect x="540" y="280" width="220" height="110" rx="10" class="orange"/>
+  <text x="650.0" y="331.0" text-anchor="middle" class="b">N STILL HELD?</text>
+  <text x="650.0" y="355.0" text-anchor="middle" class="s">replay floor ≤ N</text>
+  <path class="w" d="M840 335 H762" marker-end="url(#a)"/>
+  <text x="801" y="325" text-anchor="middle" class="l">from: N</text>
+  <rect x="540" y="440" width="220" height="80" rx="10" class="orange"/>
+  <text x="650.0" y="476.0" text-anchor="middle" class="b">REPLAY</text>
+  <text x="650.0" y="500.0" text-anchor="middle" class="s">then live</text>
+  <rect x="840" y="440" width="240" height="80" rx="10" class="gray"/>
+  <text x="960.0" y="476.0" text-anchor="middle" class="b">OUT_OF_RANGE</text>
+  <text x="960.0" y="500.0" text-anchor="middle" class="s">names the floor</text>
+  <path class="w" d="M650 390 V438" marker-end="url(#a)"/>
+  <text x="662" y="420" text-anchor="start" class="l">yes</text>
+  <path class="w" d="M730 390 V410 H960 V438" marker-end="url(#a)"/>
+  <text x="845" y="402" text-anchor="middle" class="l">no</text>
+  <line x1="30" y1="550" x2="1370" y2="550" stroke="#d8d8de" stroke-width="1.5"/>
+  <text x="1370" y="580" text-anchor="end" class="b">A resume position is never one the server refuses</text>
+</svg>

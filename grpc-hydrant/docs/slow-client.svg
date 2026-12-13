@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1400 570" width="1400" height="570" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#1c2540"/>
+    </marker>
+    <style>
+      .t { font-size: 32px; font-weight: 700; fill: #1c2540; }
+      .h { font-size: 20px; font-weight: 700; }
+      .b { font-size: 20px; font-weight: 700; fill: #1c2540; }
+      .s { font-size: 16px; fill: #2c3552; }
+      .p { font-size: 16px; font-weight: 600; fill: #2c3552; }
+      .l { font-size: 16px; font-style: italic; fill: #2c3552; }
+      .w { stroke: #1c2540; stroke-width: 2.5; fill: none; }
+      .d { stroke: #1c2540; stroke-width: 2; fill: none; stroke-dasharray: 6 5; }
+      .blue { fill: #e8f0fc; stroke: #3b6fc4; stroke-width: 2; }
+      .green { fill: #e3f4dc; stroke: #4a9a3a; stroke-width: 2; }
+      .orange { fill: #fdebd9; stroke: #d9772b; stroke-width: 2; }
+      .gray { fill: #ececec; stroke: #8a8a8a; stroke-width: 2; }
+      .note { fill: #ffffff; stroke: #8a8a8a; stroke-width: 2; stroke-dasharray: 6 5; }
+    </style>
+  </defs>
+  <rect width="1400" height="570" fill="#ffffff"/>
+  <text x="700" y="56" text-anchor="middle" class="t">grpc-hydrant: what happens to a slow stream</text>
+  <rect x="60" y="150" width="300" height="120" rx="10" class="orange"/>
+  <text x="210.0" y="195.0" text-anchor="middle" class="b">LIVE</text>
+  <text x="210.0" y="219.0" text-anchor="middle" class="s">routed by the shard</text>
+  <text x="210.0" y="240.0" text-anchor="middle" class="s">queue: 8,192 × 16 B</text>
+  <rect x="560" y="150" width="300" height="120" rx="10" class="orange"/>
+  <text x="710.0" y="195.0" text-anchor="middle" class="b">REPLAY</text>
+  <text x="710.0" y="219.0" text-anchor="middle" class="s">out of the router,</text>
+  <text x="710.0" y="240.0" text-anchor="middle" class="s">reads the journal itself</text>
+  <rect x="1060" y="150" width="300" height="120" rx="10" class="gray"/>
+  <text x="1210.0" y="206.0" text-anchor="middle" class="b">CLOSED: LAGGED</text>
+  <text x="1210.0" y="230.0" text-anchor="middle" class="s">INTERNAL + resume trailer</text>
+  <path class="w" d="M360 185 H558" marker-end="url(#a)"/>
+  <text x="459" y="175" text-anchor="middle" class="l">queue full</text>
+  <path class="w" d="M560 240 H362" marker-end="url(#a)"/>
+  <text x="461" y="262" text-anchor="middle" class="l">caught up with shard</text>
+  <path class="w" d="M860 210 H1058" marker-end="url(#a)"/>
+  <text x="959" y="200" text-anchor="middle" class="l">owed record evicted</text>
+  <path class="w" d="M210 150 V112 H1210 V148" marker-end="url(#a)"/>
+  <text x="710" y="104" text-anchor="middle" class="l">queued record evicted</text>
+  <text x="60" y="345" text-anchor="start" class="h" fill="#b9501a">A stream nobody reads</text>
+  <rect x="60" y="370" width="300" height="110" rx="10" class="orange"/>
+  <text x="210.0" y="410.0" text-anchor="middle" class="b">TICK</text>
+  <text x="210.0" y="434.0" text-anchor="middle" class="s">every 2.5 s</text>
+  <text x="210.0" y="455.0" text-anchor="middle" class="s">(ping interval / 4)</text>
+  <rect x="560" y="370" width="300" height="110" rx="10" class="orange"/>
+  <text x="710.0" y="410.0" text-anchor="middle" class="b">STALLED?</text>
+  <text x="710.0" y="434.0" text-anchor="middle" class="s">not pulled since last tick</text>
+  <text x="710.0" y="455.0" text-anchor="middle" class="s">and owes an evicted record</text>
+  <rect x="1060" y="370" width="300" height="110" rx="10" class="gray"/>
+  <text x="1210.0" y="410.0" text-anchor="middle" class="b">RESET</text>
+  <text x="1210.0" y="434.0" text-anchor="middle" class="s">RST_STREAM CANCEL, no status</text>
+  <text x="1210.0" y="455.0" text-anchor="middle" class="s">connection stays open</text>
+  <path class="w" d="M360 425 H558" marker-end="url(#a)"/>
+  <text x="459" y="415" text-anchor="middle" class="l">checks each stream</text>
+  <path class="w" d="M860 425 H1058" marker-end="url(#a)"/>
+  <text x="959" y="415" text-anchor="middle" class="l">yes</text>
+  <line x1="30" y1="520" x2="1370" y2="520" stroke="#d8d8de" stroke-width="1.5"/>
+  <text x="1370" y="550" text-anchor="end" class="b">The pump and the shard never wait for a stream</text>
+</svg>

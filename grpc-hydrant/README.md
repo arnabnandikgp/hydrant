@@ -6,6 +6,14 @@ The pump appends every event to one journal. Each shard thread reads it once thr
 
 grpc-hydrant serves a hydrant event stream to gRPC clients. It works with any hydrant event as it is, and with your own wire format once you implement one trait.
 
+Diagrams, one mechanism each:
+
+- [Slow stream](docs/slow-client.svg): a full queue replays from the journal, and when a stream is closed or reset.
+- [Stream end and resume](docs/stream-end-and-resume.svg): each close's gRPC status, and the position a client resumes from.
+- [Framing](docs/framing-and-zero-copy.svg): the bytes of one message, and when a payload goes by reference.
+- [Admission and TLS](docs/admission-and-tls.svg): from accept to a session, and the AES-GCM key budget.
+- [Shard scheduling](docs/shard-scheduling.svg): when a shard thread drains, spins, parks or sleeps.
+
 ## Features
 
 - One call serves an events directory until SIGINT or SIGTERM, then drains and returns.
