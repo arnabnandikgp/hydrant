@@ -16,7 +16,7 @@ use {
         fs,
         io::{self, Read, Write},
         mem,
-        net::{SocketAddr, TcpStream},
+        net::{SocketAddr, TcpListener, TcpStream},
         path::{Path, PathBuf},
         process,
         thread::{self, JoinHandle},
@@ -232,6 +232,18 @@ fn others_ran() -> Duration {
         stat.split_whitespace().next()?.parse::<u64>().ok()
     });
     Duration::from_nanos(ran.sum())
+}
+
+/// Binds `addr` again until it is free, and says whether it was before the patience ran out.
+fn freed(addr: SocketAddr) -> bool {
+    let began = Instant::now();
+    while began.elapsed() < STOP_PATIENCE {
+        if TcpListener::bind(addr).is_ok() {
+            return true;
+        }
+        thread::sleep(SETTLE);
+    }
+    false
 }
 
 /// Reads until the journal the connection follows ends, and says whether it did before the connection was gone.
@@ -622,4 +634,41 @@ fn a_stop_while_the_journal_is_written_without_a_pause_returns_within_two_second
     assert!(small > 0 && large > 0);
     assert!(after_small < STOP_WITHIN, "{after_small:?}");
     assert!(after_large < STOP_WITHIN, "{after_large:?}");
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Miri cannot share a journal in a sealed memfd")]
+fn an_exporter_that_stopped_listening_frees_its_address_and_refuses_a_caller_before_it_is_stopped()
+{
+    let served = Served::on_one_seat("unlistened", None, NEVER_CUT);
+
+    served.stop.stop_listening();
+    let free = freed(served.addr);
+    let called = TcpStream::connect(served.addr);
+
+    assert!(free);
+    assert!(called.is_err());
+    assert!(
+        served
+            .serving
+            .as_ref()
+            .is_some_and(|serving| !serving.is_finished())
+    );
+}
+
+#[test]
+#[ignore = "needs an RDMA device"]
+fn a_reader_admitted_before_the_exporter_stopped_listening_reads_on_and_takes_the_end_of_its_journal()
+ {
+    let mut served = Served::on_one_seat("listened", None, NEVER_CUT);
+    let mut reader = served.follow().unwrap();
+
+    served.stop.stop_listening();
+    let free = freed(served.addr);
+    let last = served.write(WRITTEN_LATER);
+    let reads_on = reads_to(&mut reader, last);
+    drop(served.replace(JournalConfig::sized_for(LARGEST_UPDATE, 1)));
+    let ended = reads_the_end(&mut reader);
+
+    assert!(free && reads_on && ended);
 }

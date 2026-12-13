@@ -6,19 +6,37 @@ use std::sync::{
     },
 };
 
-/// Stops an [`Exporter`](crate::Exporter) from another thread. It is taken with [`Exporter::stopper`](crate::Exporter::stopper) before the exporter serves, and its clones share one flag.
+/// Stops an [`Exporter`](crate::Exporter) from another thread. It is taken with [`Exporter::stopper`](crate::Exporter::stopper) before the exporter serves, and its clones share its flags.
 #[derive(Clone, Debug, Default)]
-pub struct Stop(Arc<AtomicBool>);
+pub struct Stop(Arc<Flags>);
+
+#[derive(Debug, Default)]
+struct Flags {
+    stopped: AtomicBool,
+    deaf: AtomicBool,
+}
 
 impl Stop {
     /// Asks the exporter to stop, and returns at once. The exporter accepts no more readers, sends every reader the end of the stream and returns from [`Exporter::serve`](crate::Exporter::serve). A second call does nothing more.
     pub fn stop(&self) {
-        self.0.store(true, Release);
+        self.0.stopped.store(true, Release);
+    }
+
+    /// Asks the exporter to close its listener, and returns at once. The exporter closes it within about 20 ms, after which the address is free for another exporter and a caller is refused. The readers already admitted, and the handshakes already accepted, are served on until [`stop`](Self::stop) or the end of their journal. A second call does nothing more.
+    ///
+    /// A process that hands its readers to a successor calls this when it is asked to stop, so the successor can bind the same address while the readers take the last events of this process's journal.
+    pub fn stop_listening(&self) {
+        self.0.deaf.store(true, Release);
     }
 
     #[cfg_attr(not(target_os = "linux"), expect(dead_code))]
     pub(crate) fn stopped(&self) -> bool {
-        self.0.load(Relaxed)
+        self.0.stopped.load(Relaxed)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn listening(&self) -> bool {
+        !self.0.deaf.load(Relaxed)
     }
 }
 

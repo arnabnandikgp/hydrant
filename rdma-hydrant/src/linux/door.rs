@@ -83,7 +83,7 @@ enum Serving {
 }
 
 pub(super) struct Door<M: Plain> {
-    listener: TcpListener,
+    listener: Option<TcpListener>,
     admission: Admission<M>,
     stop: Stop,
     ended: Stop,
@@ -114,7 +114,7 @@ impl<M: Plain> Door<M> {
             counters,
         } = inside;
         Self {
-            listener,
+            listener: Some(listener),
             admission: Admission {
                 share,
                 key,
@@ -138,6 +138,9 @@ impl<M: Plain> Door<M> {
 
     pub(super) fn run(mut self) -> io::Result<()> {
         while self.hear_gone() == Serving::Running && !self.ended.stopped() {
+            if !self.stop.listening() {
+                self.listener = None;
+            }
             let listening = self.listening();
             let mut watched = self.watch_list(listening);
             wait(&mut watched, self.timeout())?;
@@ -179,11 +182,17 @@ impl<M: Plain> Door<M> {
     }
 
     fn listening(&self) -> usize {
-        usize::from(!self.stop.stopped() && self.greetings.len() < self.most_greetings)
+        usize::from(
+            self.listener.is_some()
+                && !self.stop.stopped()
+                && self.greetings.len() < self.most_greetings,
+        )
     }
 
     fn watch_list(&self, listening: usize) -> Vec<libc::pollfd> {
-        let listener = (listening > 0).then(|| watch(&self.listener, libc::POLLIN));
+        let listener = (self.listener.as_ref())
+            .filter(|_| listening > 0)
+            .map(|listener| watch(listener, libc::POLLIN));
         let greetings = self
             .greetings
             .iter()
@@ -306,8 +315,11 @@ impl<M: Plain> Door<M> {
     }
 
     fn accept(&mut self) {
+        let Some(listener) = self.listener.as_ref() else {
+            return;
+        };
         while self.greetings.len() < self.most_greetings {
-            match self.listener.accept() {
+            match listener.accept() {
                 Ok((stream, addr)) => match Greeting::new(stream, addr) {
                     Ok(greeting) => self.greetings.push(greeting),
                     Err(error) => report(addr, error),
