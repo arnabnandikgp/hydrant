@@ -70,15 +70,20 @@ A validator publishes account updates into the ring through one hook,
 `--account-update-stream`. It lives on the branch
 [`loocapro/hydrant-account-publisher`](https://github.com/loocapro/agave/tree/loocapro/hydrant-account-publisher)
 of a fork of [anza-xyz/agave](https://github.com/anza-xyz/agave), at commit
-`bdf5749eac07444aa7e76e9c3ee919e8f2dbc1df` when this page was written, with
-Agave at version 5.0.0-alpha.1. The branch
-depends on hydrant by git and carries shaq and event-system pins in its own
-`[patch.crates-io]`: the earlier pins, `377d3ccf35cf58c04defae64e6bed711370d60f4`
-and `b0191ecb560eedf48ba75a410ab9b0d6b780ae3c`. The validator only creates the
-stream and publishes, and the owner change touches neither: it keeps the queue
-layout and header version, a slot that is free is still zero, and publishers
-never read the subscriber slots. A validator built on the earlier pins serves a
-reader built on these.
+`6ef7384` when this page was written, with Agave at version 5.0.0-alpha.1. The
+branch depends on `hydrant` and `hydrant-solana` by git, at commit `a5f7566` of
+this repository, and carries the same shaq and event-system pins as this
+repository in its own `[patch.crates-io]`.
+
+The owner change keeps the queue layout and header version, a free slot is still
+zero, and publishers never read the subscriber slots. So a validator built on the
+earlier pins (fork commit `bdf5749`) also serves today's daemon.
+
+One upgrade needs a validator restart: replacing a daemon older than the owner
+tag with a current one while the validator keeps running. The older daemon joined
+the slot without a tag, and a current daemon recovers only a slot that carries
+hydrant's tag, so it refuses with `SlotHeldByAnotherSubscriber`. Restarting the
+validator once creates the stream again, and the current daemon then attaches.
 
 The hook is optional in the validator: nothing is published without the flag,
 and it runs beside a geyser plugin or in its place. It is the last change to

@@ -159,6 +159,7 @@ kill -TERM "$old"; until hydrant-solana --events-dir …; do sleep 0.01; done
 - A non-reading client keeps the old process alive the full 5 s. The retry keeps the ring read meanwhile.
 - A successor started after the exit loses what was published meanwhile, reported as `dropped`.
 - With `--rdma-listen`, the successor binds the same address as soon as the old server closed it in step 1, so it never waits on the old exporter. RDMA readers get every update the old server journaled, then `Ended`. They connect again (refused until the successor is bound) and read from the successor's newest update. The successor's journal holds only what it read itself, so a reader that seeks to a slot it missed gets `Incomplete` when that slot started before the successor did.
+- Replacing a daemon built before the ring's owner tag ([UPSTREAM.md](../../UPSTREAM.md#validator)) needs one validator restart: the successor refuses the slot the older daemon joined without a tag, with `SlotHeldByAnotherSubscriber`, until the validator creates the stream again.
 
 systemd: run two instances of a template unit with `Restart=on-failure` and `RestartSec=10ms` in `[Service]` and `StartLimitIntervalSec=0` in `[Unit]`. Restart with `systemctl kill --signal=TERM hydrant@a; systemctl start hydrant@b`. Plain `systemctl restart` waits for the exit.
 
