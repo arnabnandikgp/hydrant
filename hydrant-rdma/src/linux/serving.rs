@@ -23,6 +23,7 @@ use {
 const SPIN_BEFORE_PARK: Duration = Duration::from_micros(12);
 const REST: Duration = Duration::from_millis(20);
 const STOP_GRACE: Duration = Duration::from_secs(1);
+const FINISH_GRACE: Duration = Duration::from_secs(1);
 const PARTING_NAP: Duration = Duration::from_micros(100);
 const PARTING_STALL: Duration = Duration::from_secs(2);
 
@@ -111,10 +112,11 @@ impl<M: Plain> Serving<M> {
 
     fn serve(&mut self, pace: Pace) -> io::Result<()> {
         let mut pacer = Pacer::new(pace);
+        let mut finishing = None;
         while self.welcome() == Door::Open {
             let turned = self.turn()?;
             self.publish();
-            if self.stop.stopped() {
+            if self.stop.stopped() || self.finished(&mut finishing) {
                 break;
             }
             if turned == Turned::Moved {
@@ -126,6 +128,15 @@ impl<M: Plain> Serving<M> {
             }
         }
         self.shut()
+    }
+
+    /// True once a finish was asked and every reader took the end of its journal, or the grace a finish gives them ran out since `since`, set at the first call after the ask.
+    fn finished(&self, since: &mut Option<Instant>) -> bool {
+        if !self.stop.finishing() {
+            return false;
+        }
+        let since = *since.get_or_insert_with(Instant::now);
+        self.ended() || since.elapsed() >= FINISH_GRACE
     }
 
     fn welcome(&mut self) -> Door {
@@ -291,7 +302,10 @@ impl<M: Plain> Serving<M> {
     fn turn(&mut self) -> io::Result<Turned> {
         let mut turned = Turned::Idle;
         if let Some(shared) = self.shared.as_mut() {
-            shared.turned = shared.fanout.turn()?;
+            shared.turned = match shared.fanout.readers() {
+                0 => shared.fanout.reap().map(|()| Turned::Idle)?,
+                _ => shared.fanout.turn()?,
+            };
             turned = turned.or(moved(shared.turned));
         }
         for own in &mut self.own {
@@ -307,6 +321,10 @@ impl<M: Plain> Serving<M> {
     }
 
     fn retire_vacant(&mut self) {
+        if let Some(over) = self.shared.take_if(|shared| shared.fanout.vacant()) {
+            self.retired = self.retired.plus(over.fanout.tally());
+            self.seats.clear();
+        }
         let (vacant, kept): (Vec<_>, Vec<_>) =
             self.own.drain(..).partition(|own| own.fanout.vacant());
         self.own = kept;
@@ -319,6 +337,9 @@ impl<M: Plain> Serving<M> {
         if !self.waiting.is_empty() {
             return thread::sleep(PARTING_NAP);
         }
+        if self.in_flight() {
+            return;
+        }
         match self.following() {
             Some(fanout) => {
                 fanout.park();
@@ -327,17 +348,25 @@ impl<M: Plain> Serving<M> {
         }
     }
 
-    /// A fan-out that still forwards its journal to a reader, to park on: the one the readers at the head share, else one of a reader that started from a slot.
+    /// True while a fan-out waits on the wire or on its own copy, which a park would not hear for up to 20 ms: the serving thread spins on instead.
+    fn in_flight(&self) -> bool {
+        let shared = self.shared.iter().map(|shared| &shared.fanout);
+        let mut fanouts = shared.chain(self.own.iter().map(|own| &own.fanout));
+        fanouts.any(Fanout::in_flight)
+    }
+
+    /// A fan-out that still forwards its journal to a reader, to park on: the one the readers at the head share, else that of the reader that started from a slot last, whose journal is the likeliest to be the one the directory holds now.
     ///
-    /// Whichever it is, the park ends when the journal moves for any of them. A turn that pulled nothing left each at the head it saw, and the park returns at once when the head has passed the one parked on: a head that moved since any of them looked has passed all that looked before, and one that looked later and found nothing stands at the same head. Neither a reader's credit nor a journal the directory held before rings that bell: both are heard at the next turn, which a park puts off by 20 ms at most, as beside the readers at the head.
+    /// Whichever it is, the park ends when the journal moves for any of them. A turn that pulled nothing left each at the head it saw, and the park returns at once when the head has passed the one parked on: a head that moved since any of them looked has passed all that looked before, and one that looked later and found nothing stands at the same head. A journal the directory held before does not ring that bell: it is heard at the next turn, which a park puts off by 20 ms at most, as beside the readers at the head. Nor does a reader's credit, but no park starts while its read is owed.
     fn following(&mut self) -> Option<&mut Forwarding<M>> {
         let shared = self.shared.as_mut();
-        let shared = shared.filter(|shared| shared.turned != Turned::Ended);
+        let shared =
+            shared.filter(|shared| shared.turned != Turned::Ended && shared.fanout.readers() > 0);
         let own = self.own.iter_mut().map(|own| &mut own.fanout);
         let mut own = own.filter(|fanout| fanout.readers() > 0 && !fanout.finished());
         match shared {
             Some(shared) => Some(&mut shared.fanout),
-            None => own.next(),
+            None => own.next_back(),
         }
     }
 

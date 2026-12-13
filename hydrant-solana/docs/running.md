@@ -56,7 +56,7 @@ The two bench programs run in `hydrant-solana/`, so a relative capture path star
 | `--pin-pump <cpu>`, `--pin-shards <cpu,...>` | none | CPU affinity on Linux, one CPU per shard in order. A warning elsewhere. |
 | `--share-dir DIR` | off | Share the journal locally. See [Sharing the journal](#sharing-the-journal). |
 | `--rdma-listen <addr>` | off | Export the shared journal over RDMA. Needs `--share-dir`, Linux and a build with `--features rdma`. See [Exporting over RDMA](#exporting-over-rdma). |
-| `--rdma-pace spin\|park` | `park` | `spin` keeps the exporter's core busy for the lowest latency. `park` spins 12 µs after the last update, then sleeps until the journal moves. |
+| `--rdma-pace spin\|park` | `park` | `spin` keeps the exporter's core busy for the lowest latency. `park` spins 12 µs after the last update, then sleeps until the journal moves. It spins on while a reader's ring is full, until the reader makes room. |
 | `--rdma-secret-file <file>` | none | Admit only RDMA readers that prove this secret: 64 hex characters or 32 raw bytes. |
 | `--journal-bytes N` | 10737418240 (10 GiB) | Journal budget. Sets the replay depth. See [Sizing the journal](#sizing-the-journal). |
 | `--max-filters N` | 128 | Account filters per request (plugin: `accounts.max`, unlimited there). |
@@ -130,7 +130,7 @@ SIGINT or SIGTERM starts a stop. In order, the server:
 1. Closes every listener (`--listen`, `--metrics`, `--rdma-listen`) and removes `unix://` socket files. The RDMA listener closes within 20 ms.
 2. Stops reading the ring, journals every update it already read, and closes the journal.
 3. Releases the reader lock.
-4. With `--rdma-listen`, stops the exporter once every reader took the end of the journal, or after about a second.
+4. With `--rdma-listen`, stops the exporter once every reader took every journaled update and the end of the journal. A reader that has not after a second is sent the end at once, and the exporter stops within about another second.
 
 Until step 3, a new server on the same `--events-dir` exits with status 1: `another reader of this stream holds the reader lock or the claim on the queue`. After it, every old address is free.
 
@@ -300,7 +300,7 @@ With `--rdma-listen`, read from the exporter at each scrape. They follow `hydran
 | series | type | meaning |
 |---|---|---|
 | `hydrant_rdma_readers` | gauge | Readers being served, at the head and from a slot. |
-| `hydrant_rdma_events_total` | counter | Updates staged for readers: once for all readers at the head, once more for each reader from a slot. None before the first reader connects. |
+| `hydrant_rdma_events_total` | counter | Updates staged for readers: once for all readers at the head, once more for each reader from a slot. None while no reader is connected. |
 | `hydrant_rdma_bytes_total` | counter | Bytes posted to the readers' rings, framing included, summed over readers. |
 | `hydrant_rdma_lapped_total` | counter | Times a reader fell a whole ring behind. |
 | `hydrant_rdma_dropped_total` | counter | Readers the exporter cut: a failed write, no acknowledgement, or a bad consumed count. Not those that closed their own connection. |

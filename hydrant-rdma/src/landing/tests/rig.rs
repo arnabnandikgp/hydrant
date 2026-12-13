@@ -264,6 +264,10 @@ impl<M: Tagged> Rig<M> {
         self.fanout.tally()
     }
 
+    pub(super) fn in_flight(&self) -> bool {
+        self.fanout.in_flight()
+    }
+
     pub(super) fn hold_completions(&self) {
         self.wiring.borrow_mut().held = true;
     }

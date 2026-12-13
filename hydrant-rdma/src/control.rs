@@ -13,6 +13,7 @@ pub struct Stop(Arc<Flags>);
 #[derive(Debug, Default)]
 struct Flags {
     stopped: AtomicBool,
+    finishing: AtomicBool,
     deaf: AtomicBool,
 }
 
@@ -29,9 +30,22 @@ impl Stop {
         self.0.deaf.store(true, Release);
     }
 
+    /// Asks the exporter to stop once its readers took the end of their journal, and returns at once. The exporter closes its listener as [`stop_listening`](Self::stop_listening) does, sends every reader what its journal holds through its end, then that end, and returns from [`Exporter::serve`](crate::Exporter::serve) once every reader took it. A journal that does not end within about a second, or a reader that does not take its end by then, is stopped as [`stop`](Self::stop) stops it. A second call does nothing more.
+    ///
+    /// The owner of the journal calls this once it closed the journal, so its readers miss nothing it wrote.
+    pub fn finish(&self) {
+        self.0.deaf.store(true, Release);
+        self.0.finishing.store(true, Release);
+    }
+
     #[cfg_attr(not(target_os = "linux"), expect(dead_code))]
     pub(crate) fn stopped(&self) -> bool {
         self.0.stopped.load(Relaxed)
+    }
+
+    #[cfg_attr(not(target_os = "linux"), expect(dead_code))]
+    pub(crate) fn finishing(&self) -> bool {
+        self.0.finishing.load(Relaxed)
     }
 
     #[cfg(target_os = "linux")]
@@ -46,7 +60,7 @@ impl Stop {
 pub struct Snapshot {
     /// Readers being served right now, at the head and from a slot alike.
     pub readers: u64,
-    /// Events staged for readers since the exporter started. An event counts once for all the readers at the head together, and once more for each reader that started from a slot and is sent it. The exporter follows the journal only once a reader has connected, so events before that are not counted.
+    /// Events staged for readers since the exporter started. An event counts once for all the readers at the head together, and once more for each reader that started from a slot and is sent it. The exporter follows a journal only while it serves a reader from it, so events written while it serves none are not counted.
     pub events: u64,
     /// Bytes posted to the readers' rings since the exporter started, summed over the readers. The framing around each event is counted.
     pub bytes: u64,

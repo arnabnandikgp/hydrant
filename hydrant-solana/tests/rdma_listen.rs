@@ -201,6 +201,8 @@ mod device {
     const PUBLISH_PERIOD: Duration = Duration::from_millis(1);
     const SETTLE: Duration = Duration::from_millis(10);
     const READ_BEFORE_STOP: u64 = 200;
+    const FLOODED_FOR: Duration = Duration::from_millis(200);
+    const FLOOD_DATA: usize = 64 << 10;
     const RDMA_LISTENING: &str = "rdma: listening on ";
     const METRICS_LISTENING: &str = "metrics: listening on ";
     const SERVE_REPORT: &str = "ServeReport {";
@@ -273,6 +275,53 @@ mod device {
     }
 
     impl Drop for Publishing {
+        fn drop(&mut self) {
+            self.stop.store(true, Relaxed);
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
+            }
+        }
+    }
+
+    /// A publisher on its own thread that writes updates of `FLOOD_DATA` bytes, each starting with its slot, at slots 1, 2, 3 and on, as fast as the ring takes them, once it is told to start and until it is dropped.
+    struct Flooding {
+        start: Arc<AtomicBool>,
+        stop: Arc<AtomicBool>,
+        thread: Option<JoinHandle<()>>,
+    }
+
+    impl Flooding {
+        fn create(events: &Path) -> Self {
+            let mut publisher = AccountPublisher::create(events).unwrap();
+            let start = Arc::new(AtomicBool::new(false));
+            let stop = Arc::new(AtomicBool::new(false));
+            let (started, stopped) = (start.clone(), stop.clone());
+            let thread = thread::spawn(move || {
+                while !started.load(Relaxed) && !stopped.load(Relaxed) {
+                    thread::sleep(PUBLISH_PERIOD);
+                }
+                let mut data = vec![0; FLOOD_DATA];
+                let mut slot = 0;
+                while !stopped.load(Relaxed) {
+                    slot += 1;
+                    data[..8].copy_from_slice(&u64::to_le_bytes(slot));
+                    while publisher.publish(&header(slot), &data).is_err() {
+                        if stopped.load(Relaxed) {
+                            return;
+                        }
+                        thread::yield_now();
+                    }
+                }
+            });
+            Self {
+                start,
+                stop,
+                thread: Some(thread),
+            }
+        }
+    }
+
+    impl Drop for Flooding {
         fn drop(&mut self) {
             self.stop.store(true, Relaxed);
             if let Some(thread) = self.thread.take() {
@@ -393,6 +442,26 @@ mod device {
         Err(format!("read {} updates in {PATIENCE:?}", slots.len()))
     }
 
+    /// The updates read until the end of the stream, or an error naming anything but an update, a gap, idling or the end. A gap is skipped: the daemon journals one when the publisher outran it.
+    fn count_to_the_end(receiver: &mut Receiver<Remote<AccountMeta>>) -> Result<u64, String> {
+        let (began, mut read) = (Instant::now(), 0);
+        while began.elapsed() < PATIENCE {
+            match receiver.next() {
+                Received::Account(account) => {
+                    if account.data[..8] != account.slot.to_le_bytes() {
+                        return Err(format!("slot {} came with other data", account.slot));
+                    }
+                    read += 1;
+                }
+                Received::Gap { .. } => {}
+                Received::Idle => receiver.park(),
+                Received::Ended => return Ok(read),
+                other => return Err(format!("{other:?}")),
+            }
+        }
+        Err(format!("read {read} updates in {PATIENCE:?}"))
+    }
+
     fn scrape(address: &str) -> String {
         let mut stream = TcpStream::connect(address).unwrap();
         stream.write_all(b"GET /metrics HTTP/1.1\r\n\r\n").unwrap();
@@ -475,5 +544,49 @@ mod device {
         assert_eq!(counted(&rdma_report, "readers"), Some(0), "{rdma_report}");
         assert!(counted(&rdma_report, "events").is_some_and(|events| events >= slots.len() as u64));
         assert!(freed, "the RDMA address is free once the daemon exited");
+    }
+
+    #[test]
+    #[ignore = "needs an RDMA device"]
+    fn a_remote_reader_receives_every_update_the_daemon_journaled_before_the_end_when_sigterm_comes_during_a_flood()
+     {
+        let dir = scratch("flood");
+        let (events, share, secret_file) =
+            (dir.join("events"), dir.join("share"), dir.join("secret"));
+        fs::write(&secret_file, SECRET).unwrap();
+        let secret = Secret::from_file(&secret_file).unwrap();
+        let flooding = Flooding::create(&events);
+        let mut daemon = Daemon::start(&[
+            "--events-dir",
+            events.to_str().unwrap(),
+            "--share-dir",
+            share.to_str().unwrap(),
+            "--journal-bytes",
+            JOURNAL_BYTES,
+            "--rdma-listen",
+            "0.0.0.0:0",
+            "--rdma-secret-file",
+            secret_file.to_str().unwrap(),
+        ]);
+        let bound: SocketAddr = daemon.after(RDMA_LISTENING).unwrap().parse().unwrap();
+        let addr = SocketAddr::new(rdma_address(), bound.port());
+        let mut receiver = connect(addr, &secret);
+
+        let reading = thread::spawn(move || count_to_the_end(&mut receiver));
+        flooding.start.store(true, Relaxed);
+        thread::sleep(FLOODED_FOR);
+        daemon.terminate();
+        let code = daemon.exited();
+        drop(flooding);
+        let read = reading.join().unwrap();
+        let serve_report = daemon.after(SERVE_REPORT).unwrap();
+        let journaled = counted(&serve_report, "events");
+
+        assert_eq!(code, Some(0));
+        assert!(
+            journaled.is_some_and(|journaled| journaled > 0),
+            "{serve_report}"
+        );
+        assert_eq!(read.map(Some), Ok(journaled), "{serve_report}");
     }
 }

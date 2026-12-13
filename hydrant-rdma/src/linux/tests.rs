@@ -33,6 +33,7 @@ const FIRST: u64 = 2;
 const WRITTEN_AT_FIRST: u64 = 8;
 const WRITTEN_LATER: u64 = 8;
 const ONE_SEAT: usize = 1;
+const TWO_SEATS: usize = 2;
 const CUT_AFTER: Duration = Duration::from_secs(1);
 const CUT_SLACK: Duration = Duration::from_secs(1);
 const NEVER_CUT: Duration = Duration::from_secs(600);
@@ -56,6 +57,11 @@ const ACCOUNT: usize = 10 << 20;
 const ACCOUNT_SLOT: usize = 16 << 20;
 const ACCOUNT_RING: u64 = 64 << 20;
 const ACCOUNT_BYTE: u8 = 0xc3;
+const BURST: u64 = 160;
+const BEFORE_THE_END: Duration = Duration::from_millis(50);
+const FILLING_UPDATE: usize = 4 << 10;
+const OVERFILL: u64 = 300;
+const FILL_ROUNDS: u32 = 100;
 
 #[derive(Clone, Copy)]
 #[repr(C)]
@@ -94,12 +100,18 @@ impl Served {
         linger: Duration,
     ) -> Self {
         let config = JournalConfig::sized_for(LARGEST_UPDATE, 1);
-        Self::serving(name, config, secret, replaced_within, linger)
+        Self::serving(name, config, secret, replaced_within, linger, ONE_SEAT)
     }
 
     /// As `on_one_seat`, over a journal of `config`.
     fn sized(name: &str, config: JournalConfig) -> Self {
-        Self::serving(name, config, None, NEVER_CUT, NO_LINGER)
+        Self::serving(name, config, None, NEVER_CUT, NO_LINGER, ONE_SEAT)
+    }
+
+    /// As `on_one_seat`, with `seats` seats.
+    fn seating(name: &str, seats: usize) -> Self {
+        let config = JournalConfig::sized_for(LARGEST_UPDATE, 1);
+        Self::serving(name, config, None, NEVER_CUT, NO_LINGER, seats)
     }
 
     fn serving(
@@ -108,11 +120,12 @@ impl Served {
         secret: Option<&Secret>,
         replaced_within: Duration,
         linger: Duration,
+        seats: usize,
     ) -> Self {
         let dir = TempPath::new(&format!("rdma-{name}"));
         let writer = journal(&dir, config);
         let binding = Exporter::<Id>::binding(&dir)
-            .slot_readers(ONE_SEAT)
+            .slot_readers(seats)
             .replaced_within(replaced_within)
             .lingering(linger);
         let binding = match secret {
@@ -243,6 +256,26 @@ fn spins_to(remote: &mut Remote<Id>, last: u64, began: Instant) -> Option<Durati
     None
 }
 
+/// Reads without parking until the event at `last`, and returns the longest it waited for an event meanwhile, when the event came.
+fn longest_wait_to(remote: &mut Remote<Id>, last: u64) -> Option<Duration> {
+    let began = Instant::now();
+    let (mut since, mut longest) = (began, Duration::ZERO);
+    while began.elapsed() < PATIENCE {
+        match remote.next() {
+            Next::Event(event) => {
+                longest = longest.max(since.elapsed());
+                since = Instant::now();
+                if event.meta.0 == last {
+                    return Some(longest);
+                }
+            }
+            Next::Gone | Next::Ended(_) => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
 /// How long the threads of this process have run, the calling one aside.
 fn others_ran() -> Duration {
     let own = fs::read_link("/proc/thread-self").unwrap();
@@ -302,6 +335,23 @@ fn reads_the_end(remote: &mut Remote<Id>) -> bool {
         }
     }
     false
+}
+
+/// Reads until the journal the connection follows ends, and returns the slot of every event read before it, or `None` when the connection was gone first or anything but an event came.
+fn reads_every_event_to_the_end(remote: &mut Remote<Id>) -> Option<Vec<u64>> {
+    let began = Instant::now();
+    let mut slots = Vec::new();
+    while began.elapsed() < PATIENCE {
+        match remote.next() {
+            Next::Event(event) => slots.push(event.meta.0),
+            Next::Ended(_) => return Some(slots),
+            Next::Idle => {
+                remote.park();
+            }
+            _ => return None,
+        }
+    }
+    None
 }
 
 /// Shakes hands as a reader that starts at the head, and hangs up as soon as it has sent where its ring is.
@@ -629,6 +679,54 @@ fn a_parked_exporter_whose_only_reader_started_from_a_slot_wakes_when_the_journa
 
 #[test]
 #[ignore = "needs an RDMA device"]
+fn a_parked_exporter_whose_readers_started_from_slots_of_two_journals_wakes_when_the_newer_one_moves()
+ {
+    let mut served = Served::seating("slot-wake-newer", TWO_SEATS);
+    let mut older = served.start(None).unwrap();
+    let older_caught_up = reads_to(&mut older, served.written);
+    let _still_written = served.replace(JournalConfig::sized_for(LARGEST_UPDATE, 1));
+    served.written = 0;
+    served.write(WRITTEN_AT_FIRST);
+    let mut newer = served.start(None).unwrap();
+    let caught_up = reads_to(&mut newer, served.written);
+
+    let mut delays = Vec::new();
+    for round in 0..ROUNDS {
+        thread::sleep(PARKED_AFTER + Duration::from_millis(u64::from(round % REST)));
+        let began = Instant::now();
+        let last = served.write(1);
+        delays.extend(spins_to(&mut newer, last, began));
+    }
+    delays.sort();
+
+    assert!(older_caught_up && caught_up);
+    assert_eq!(delays.len(), ROUNDS as usize);
+    let nine_in_ten = delays[delays.len() * 9 / 10];
+    assert!(nine_in_ten < PROMPT, "{nine_in_ten:?}");
+}
+
+#[test]
+#[ignore = "needs an RDMA device"]
+fn the_exporter_stages_nothing_more_once_the_last_reader_at_the_head_left() {
+    let mut served = Served::on_one_seat("head-left", None, NEVER_CUT);
+    let mut reader = served.follow().unwrap();
+    let last = served.write(WRITTEN_LATER);
+    let read = reads_to(&mut reader, last);
+
+    drop(reader);
+    let left = served.seats_when(|seats| seats.readers == 0);
+    served.write(WRITTEN_LATER);
+    thread::sleep(BUSY);
+    let after = served.seats();
+
+    assert!(read);
+    assert_eq!(left.readers, 0);
+    assert_eq!(left.events, WRITTEN_LATER);
+    assert_eq!(after.events, left.events);
+}
+
+#[test]
+#[ignore = "needs an RDMA device"]
 fn a_parked_exporter_whose_only_reader_started_from_a_slot_sleeps_while_nothing_is_written() {
     let served = Served::on_one_seat("slot-sleep", None, NEVER_CUT);
     let mut reader = served.start(None).unwrap();
@@ -641,6 +739,48 @@ fn a_parked_exporter_whose_only_reader_started_from_a_slot_sleeps_while_nothing_
 
     assert!(caught_up);
     assert!(ran < BUSY, "{ran:?}");
+}
+
+#[test]
+#[ignore = "needs an RDMA device"]
+fn a_reader_at_the_head_takes_every_event_of_a_closed_journal_before_its_end_when_the_exporter_finishes()
+ {
+    let mut served = Served::on_one_seat("finished", None, NEVER_CUT);
+    let mut reader = served.follow().unwrap();
+    let first = served.written + 1;
+
+    served.stop.finish();
+    thread::sleep(BEFORE_THE_END);
+    let last = served.write(BURST);
+    drop(served.replace(JournalConfig::sized_for(LARGEST_UPDATE, 1)));
+    let read = reads_every_event_to_the_end(&mut reader);
+    let returned = served.serving.take().map(JoinHandle::join);
+
+    assert_eq!(read, Some((first..=last).collect()));
+    assert!(matches!(returned, Some(Ok(Ok(())))));
+}
+
+/// A reader's ring holds 1 MiB, which 300 updates of 4 KiB overfill: the exporter waits for the reader to consume, asking the device how much it did, and has to hear the answer though the journal is still. The reader reads the whole ring before the exporter can send the rest, and so waits on it once in each round.
+#[test]
+#[ignore = "needs an RDMA device"]
+fn a_parked_exporter_sends_the_rest_at_once_when_a_reader_consumes_the_ring_it_filled() {
+    let mut served = Served::on_one_seat("full-ring", None, NEVER_CUT);
+    let mut reader = served.follow().unwrap();
+    let payload = [SECRET_BYTE; FILLING_UPDATE];
+
+    let mut waits = Vec::new();
+    for round in 0..FILL_ROUNDS {
+        for _ in 0..OVERFILL {
+            served.write_one(&payload);
+        }
+        thread::sleep(PARKED_AFTER + Duration::from_millis(u64::from(round % REST)));
+        waits.extend(longest_wait_to(&mut reader, served.written));
+    }
+    waits.sort();
+
+    assert_eq!(waits.len(), FILL_ROUNDS as usize);
+    let nine_in_ten = waits[waits.len() * 9 / 10];
+    assert!(nine_in_ten < PROMPT, "{nine_in_ten:?}");
 }
 
 /// Stops an exporter while events of `payload` are written without a pause, and says how many events it had counted by then and how long it took to return.
