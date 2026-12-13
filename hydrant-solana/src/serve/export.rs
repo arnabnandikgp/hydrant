@@ -76,7 +76,7 @@ mod exporting {
     impl Export {
         /// Binds the exporter, runs `serve` with a shutdown signal of its own and the exporter's series added to `config`, and serves RDMA readers on a thread meanwhile.
         ///
-        /// The signal is requested when `process` is, and when the exporter fails, so the daemon stops either way. Once requested, the exporter closes its listener and serves the readers it has on, so they take the end of the journal. It is stopped and joined once `serve` returns.
+        /// The signal is requested when `process` is, and when the exporter fails, so the daemon stops either way. Once requested, the exporter closes its listener and serves the readers it has on. Once `serve` returns, having closed the journal, the exporter is asked to finish: it sends every reader the rest of the journal and its end, then returns and is joined.
         pub fn alongside(
             self,
             process: &ShutdownSignal,
@@ -104,7 +104,7 @@ mod exporting {
             let mut config = config;
             config.extra_series.extend(series(&counters));
             let served = serve(shutdown, config);
-            stop.stop();
+            stop.finish();
             let exported = exporting
                 .join()
                 .unwrap_or_else(|_| Err(io::Error::other("the exporter thread panicked")));

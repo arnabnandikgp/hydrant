@@ -23,6 +23,7 @@ use {
 const SPIN_BEFORE_PARK: Duration = Duration::from_micros(12);
 const REST: Duration = Duration::from_millis(20);
 const STOP_GRACE: Duration = Duration::from_secs(1);
+const FINISH_GRACE: Duration = Duration::from_secs(1);
 const PARTING_NAP: Duration = Duration::from_micros(100);
 const PARTING_STALL: Duration = Duration::from_secs(2);
 
@@ -111,10 +112,11 @@ impl<M: Plain> Serving<M> {
 
     fn serve(&mut self, pace: Pace) -> io::Result<()> {
         let mut pacer = Pacer::new(pace);
+        let mut finishing = None;
         while self.welcome() == Door::Open {
             let turned = self.turn()?;
             self.publish();
-            if self.stop.stopped() {
+            if self.stop.stopped() || self.finished(&mut finishing) {
                 break;
             }
             if turned == Turned::Moved {
@@ -126,6 +128,15 @@ impl<M: Plain> Serving<M> {
             }
         }
         self.shut()
+    }
+
+    /// True once a finish was asked and every reader took the end of its journal, or the grace a finish gives them ran out since `since`, set at the first call after the ask.
+    fn finished(&self, since: &mut Option<Instant>) -> bool {
+        if !self.stop.finishing() {
+            return false;
+        }
+        let since = *since.get_or_insert_with(Instant::now);
+        self.ended() || since.elapsed() >= FINISH_GRACE
     }
 
     fn welcome(&mut self) -> Door {

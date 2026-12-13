@@ -13,6 +13,7 @@ pub struct Stop(Arc<Flags>);
 #[derive(Debug, Default)]
 struct Flags {
     stopped: AtomicBool,
+    finishing: AtomicBool,
     deaf: AtomicBool,
 }
 
@@ -29,9 +30,22 @@ impl Stop {
         self.0.deaf.store(true, Release);
     }
 
+    /// Asks the exporter to stop once its readers took the end of their journal, and returns at once. The exporter closes its listener as [`stop_listening`](Self::stop_listening) does, sends every reader what its journal holds through its end, then that end, and returns from [`Exporter::serve`](crate::Exporter::serve) once every reader took it. A journal that does not end within about a second, or a reader that does not take its end by then, is stopped as [`stop`](Self::stop) stops it. A second call does nothing more.
+    ///
+    /// The owner of the journal calls this once it closed the journal, so its readers miss nothing it wrote.
+    pub fn finish(&self) {
+        self.0.deaf.store(true, Release);
+        self.0.finishing.store(true, Release);
+    }
+
     #[cfg_attr(not(target_os = "linux"), expect(dead_code))]
     pub(crate) fn stopped(&self) -> bool {
         self.0.stopped.load(Relaxed)
+    }
+
+    #[cfg_attr(not(target_os = "linux"), expect(dead_code))]
+    pub(crate) fn finishing(&self) -> bool {
+        self.0.finishing.load(Relaxed)
     }
 
     #[cfg(target_os = "linux")]

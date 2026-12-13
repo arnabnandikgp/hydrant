@@ -56,6 +56,8 @@ const ACCOUNT: usize = 10 << 20;
 const ACCOUNT_SLOT: usize = 16 << 20;
 const ACCOUNT_RING: u64 = 64 << 20;
 const ACCOUNT_BYTE: u8 = 0xc3;
+const BURST: u64 = 160;
+const BEFORE_THE_END: Duration = Duration::from_millis(50);
 
 #[derive(Clone, Copy)]
 #[repr(C)]
@@ -302,6 +304,23 @@ fn reads_the_end(remote: &mut Remote<Id>) -> bool {
         }
     }
     false
+}
+
+/// Reads until the journal the connection follows ends, and returns the slot of every event read before it, or `None` when the connection was gone first or anything but an event came.
+fn reads_every_event_to_the_end(remote: &mut Remote<Id>) -> Option<Vec<u64>> {
+    let began = Instant::now();
+    let mut slots = Vec::new();
+    while began.elapsed() < PATIENCE {
+        match remote.next() {
+            Next::Event(event) => slots.push(event.meta.0),
+            Next::Ended(_) => return Some(slots),
+            Next::Idle => {
+                remote.park();
+            }
+            _ => return None,
+        }
+    }
+    None
 }
 
 /// Shakes hands as a reader that starts at the head, and hangs up as soon as it has sent where its ring is.
@@ -641,6 +660,25 @@ fn a_parked_exporter_whose_only_reader_started_from_a_slot_sleeps_while_nothing_
 
     assert!(caught_up);
     assert!(ran < BUSY, "{ran:?}");
+}
+
+#[test]
+#[ignore = "needs an RDMA device"]
+fn a_reader_at_the_head_takes_every_event_of_a_closed_journal_before_its_end_when_the_exporter_finishes()
+ {
+    let mut served = Served::on_one_seat("finished", None, NEVER_CUT);
+    let mut reader = served.follow().unwrap();
+    let first = served.written + 1;
+
+    served.stop.finish();
+    thread::sleep(BEFORE_THE_END);
+    let last = served.write(BURST);
+    drop(served.replace(JournalConfig::sized_for(LARGEST_UPDATE, 1)));
+    let read = reads_every_event_to_the_end(&mut reader);
+    let returned = served.serving.take().map(JoinHandle::join);
+
+    assert_eq!(read, Some((first..=last).collect()));
+    assert!(matches!(returned, Some(Ok(Ok(())))));
 }
 
 /// Stops an exporter while events of `payload` are written without a pause, and says how many events it had counted by then and how long it took to return.

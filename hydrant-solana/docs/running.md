@@ -128,7 +128,7 @@ SIGINT or SIGTERM starts a stop. In order, the server:
 1. Closes every listener (`--listen`, `--metrics`, `--rdma-listen`) and removes `unix://` socket files. The RDMA listener closes within 20 ms.
 2. Stops reading the ring, journals every update it already read, and closes the journal.
 3. Releases the reader lock.
-4. With `--rdma-listen`, stops the exporter once every reader took the end of the journal, or after about a second.
+4. With `--rdma-listen`, stops the exporter once every reader took every journaled update and the end of the journal. A reader that has not after a second is sent the end at once, and the exporter stops within about another second.
 
 Until step 3, a new server on the same `--events-dir` exits with status 1: `another reader of this stream holds the reader lock or the claim on the queue`. After it, every old address is free.
 
