@@ -10,7 +10,7 @@ use {
     },
     crate::{ConnectError, Counters, Pace, Secret, SeekError, Snapshot, Stop, landing::Payloads},
     hydrant::journal::{
-        JournalConfig, Next, Opened, Plain, Schema, Source, SweepStats, Writer, open,
+        Copied, JournalConfig, Next, Opened, Plain, Schema, Source, SweepStats, Writer, open,
     },
     std::{
         fs,
@@ -49,6 +49,11 @@ const BUSY: Duration = Duration::from_millis(100);
 const UNDER_LOAD: Duration = Duration::from_millis(200);
 const STOP_WITHIN: Duration = Duration::from_secs(2);
 const STOP_PATIENCE: Duration = Duration::from_secs(5);
+const ACCOUNT_BUDGET: usize = 10 << 30;
+const ACCOUNT: usize = 10 << 20;
+const ACCOUNT_SLOT: usize = 16 << 20;
+const ACCOUNT_RING: u64 = 64 << 20;
+const ACCOUNT_BYTE: u8 = 0xc3;
 
 #[derive(Clone, Copy)]
 #[repr(C)]
@@ -85,9 +90,25 @@ impl Served {
         replaced_within: Duration,
         linger: Duration,
     ) -> Self {
+        let config = JournalConfig::sized_for(LARGEST_UPDATE, 1);
+        Self::serving(name, config, secret, replaced_within, linger)
+    }
+
+    /// As `on_one_seat`, over a journal of `config`.
+    fn sized(name: &str, config: JournalConfig) -> Self {
+        Self::serving(name, config, None, NEVER_CUT, NO_LINGER)
+    }
+
+    fn serving(
+        name: &str,
+        config: JournalConfig,
+        secret: Option<&Secret>,
+        replaced_within: Duration,
+        linger: Duration,
+    ) -> Self {
         let dir = std::env::temp_dir().join(format!("rdma-hydrant-{name}-{}", process::id()));
         let _ = fs::remove_dir_all(&dir);
-        let writer = journal(&dir, JournalConfig::sized_for(LARGEST_UPDATE, 1));
+        let writer = journal(&dir, config);
         let binding = Exporter::<Id>::binding(&dir)
             .slot_readers(ONE_SEAT)
             .replaced_within(replaced_within)
@@ -232,6 +253,27 @@ fn others_ran() -> Duration {
         stat.split_whitespace().next()?.parse::<u64>().ok()
     });
     Duration::from_nanos(ran.sum())
+}
+
+/// Reads until the event at `last` and copies its payload, or `None` when the connection was gone first or the copy failed.
+fn payload_of(remote: &mut Remote<Id>, last: u64) -> Option<Vec<u8>> {
+    let began = Instant::now();
+    while began.elapsed() < PATIENCE {
+        match remote.next() {
+            Next::Event(event) if event.meta.0 == last => {
+                let len = event.len;
+                let mut payload = Vec::new();
+                return (remote.copy_into(0..len, &mut payload) == Copied::Whole)
+                    .then_some(payload);
+            }
+            Next::Event(_) => {}
+            Next::Gone | Next::Ended(_) => return None,
+            _ => {
+                remote.park();
+            }
+        }
+    }
+    None
 }
 
 /// Reads until the journal the connection follows ends, and says whether it did before the connection was gone.
@@ -622,4 +664,34 @@ fn a_stop_while_the_journal_is_written_without_a_pause_returns_within_two_second
     assert!(small > 0 && large > 0);
     assert!(after_small < STOP_WITHIN, "{after_small:?}");
     assert!(after_large < STOP_WITHIN, "{after_large:?}");
+}
+
+/// The default journal of `solana-hydrant`: a budget of 10 GiB, so segments of 32 MiB, for accounts of up to 10 MiB, which the large area keeps in slots of 16 MiB. The ring follows the slot and not the segment, and holds an event that fills a whole slot.
+#[test]
+#[ignore = "needs an RDMA device"]
+fn a_reader_of_a_ten_gib_journal_of_ten_mib_accounts_pins_a_ring_of_sixty_four_mib_and_reads_every_payload_whole()
+ {
+    let config = JournalConfig::sized_for(ACCOUNT, 1).with_budget(ACCOUNT_BUDGET);
+    let mut served = Served::sized("accounts", config);
+    let mut seated = served.start(None).unwrap();
+    let mut at_the_head = served.follow().unwrap();
+    let pinned = served.seats_when(|seats| seats.stagings == 1);
+
+    for len in [ACCOUNT, ACCOUNT_SLOT] {
+        let payload = vec![ACCOUNT_BYTE; len];
+        served.write_one(&payload);
+        let last = served.written;
+        let from_the_seat = payload_of(&mut seated, last);
+        let from_the_head = payload_of(&mut at_the_head, last);
+
+        assert!(
+            from_the_seat.as_ref() == Some(&payload),
+            "the seated reader, {len} bytes"
+        );
+        assert!(
+            from_the_head.as_ref() == Some(&payload),
+            "the reader at the head, {len} bytes"
+        );
+    }
+    assert_eq!(pinned.staging_bytes, ACCOUNT_RING);
 }
