@@ -298,7 +298,7 @@ With `--rdma-listen`, read from the exporter at each scrape. They follow `hydran
 | series | type | meaning |
 |---|---|---|
 | `hydrant_rdma_readers` | gauge | Readers being served, at the head and from a slot. |
-| `hydrant_rdma_events_total` | counter | Updates staged for readers: once for all readers at the head, once more for each reader from a slot. None before the first reader connects. |
+| `hydrant_rdma_events_total` | counter | Updates staged for readers: once for all readers at the head, once more for each reader from a slot. None while no reader is connected. |
 | `hydrant_rdma_bytes_total` | counter | Bytes posted to the readers' rings, framing included, summed over readers. |
 | `hydrant_rdma_lapped_total` | counter | Times a reader fell a whole ring behind. |
 | `hydrant_rdma_dropped_total` | counter | Readers the exporter cut: a failed write, no acknowledgement, or a bad consumed count. Not those that closed their own connection. |

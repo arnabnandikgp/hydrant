@@ -9,7 +9,7 @@ const PARK: &str = "park";
 pub enum Pace {
     /// Never sleeps: one core stays busy, for the lowest latency.
     Spinning,
-    /// Spins for 12 µs after the last event, then sleeps until the journal moves. It does not sleep while the device owes it a completion: a write to a reader, or the read of how much a reader whose ring is full consumed, which it asks again until the reader made room. While it follows no journal for readers at the head, because none has connected yet or their journal ended, it sleeps until a reader arrives instead, for at most 20 ms at a time.
+    /// Spins for 12 µs after the last event, then sleeps until the journal moves. It does not sleep while the device owes it a completion: a write to a reader, or the read of how much a reader whose ring is full consumed, which it asks again until the reader made room. With no reader at the head it sleeps on the journal of the reader that started from a slot last. While it serves no reader whose journal still runs, because none is connected or their journals ended, it sleeps until a reader arrives instead, for at most 20 ms at a time.
     Parking,
 }
 

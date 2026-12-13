@@ -60,7 +60,7 @@ impl Stop {
 pub struct Snapshot {
     /// Readers being served right now, at the head and from a slot alike.
     pub readers: u64,
-    /// Events staged for readers since the exporter started. An event counts once for all the readers at the head together, and once more for each reader that started from a slot and is sent it. The exporter follows the journal only once a reader has connected, so events before that are not counted.
+    /// Events staged for readers since the exporter started. An event counts once for all the readers at the head together, and once more for each reader that started from a slot and is sent it. The exporter follows a journal only while it serves a reader from it, so events written while it serves none are not counted.
     pub events: u64,
     /// Bytes posted to the readers' rings since the exporter started, summed over the readers. The framing around each event is counted.
     pub bytes: u64,
