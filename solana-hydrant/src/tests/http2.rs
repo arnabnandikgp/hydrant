@@ -1,5 +1,5 @@
 use {
-    grpc_hydrant::{connection::Keepalive, http2::Served, streams::Streams},
+    hydrant_grpc::{connection::Keepalive, http2::Served, streams::Streams},
     hyper::body::Incoming,
     std::{cell::Cell, convert::Infallible, rc::Rc},
     tokio::{net::TcpListener, sync::watch, task::LocalSet},

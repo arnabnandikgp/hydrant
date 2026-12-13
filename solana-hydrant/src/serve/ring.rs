@@ -1,14 +1,14 @@
 use {
     super::{ServeConfig, ServeReport},
     crate::{account::AccountMeta, grpc::Yellowstone},
-    grpc_hydrant::{
-        metrics::{Scrapes, Stats},
-        protocol::Protocol,
-    },
     hydrant::{
         journal::{Opened, open},
         pump::{Pump, PumpReport, Source},
         shutdown::ShutdownSignal,
+    },
+    hydrant_grpc::{
+        metrics::{Scrapes, Stats},
+        protocol::Protocol,
     },
     std::{io, thread::JoinHandle},
 };

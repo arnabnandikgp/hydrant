@@ -1,11 +1,11 @@
 //! Measures what routing costs per update against offering every update to every subscription, and the cost of fan-out, of filter names and of live delivery.
 use {
     bytes::Bytes,
-    grpc_hydrant::protocol::Selects,
     hydrant::{
         journal::{EventRef, JournalConfig, Opened, PayloadRef, SweepStats, open},
         shard::{Match, Pulled, Router, SessionHandle, SessionKey, Shard, Sink},
     },
+    hydrant_grpc::protocol::Selects,
     solana_hydrant::{
         account_event::AccountHeader,
         bench::{

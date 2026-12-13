@@ -20,7 +20,7 @@
     </style>
   </defs>
   <rect width="1400" height="600" fill="#ffffff"/>
-  <text x="700" y="56" text-anchor="middle" class="t">grpc-hydrant: how a stream ends and resumes</text>
+  <text x="700" y="56" text-anchor="middle" class="t">hydrant-grpc: how a stream ends and resumes</text>
   <rect x="30" y="95" width="450" height="400" rx="14" fill="#fafafa" stroke="#8a8a8a" stroke-width="2" stroke-dasharray="7 5"/>
   <text x="50" y="127" text-anchor="start" class="h" fill="#6a6a6a">WHY IT ENDED</text>
   <text x="460" y="127" text-anchor="end" class="h" fill="#6a6a6a">STATUS</text>

@@ -26,7 +26,7 @@ tokio = ["dep:tokio"]
 
 [dev-dependencies]
 clap = { version = "4", features = ["derive"] }
-grpc-hydrant = { path = "../grpc-hydrant" }
+hydrant-grpc = { path = "../hydrant-grpc" }
 rdma-hydrant = { path = "../rdma-hydrant" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "test-util"] }
 

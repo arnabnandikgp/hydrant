@@ -8,12 +8,12 @@ use {
         subscription::Subscription,
         wire,
     },
-    grpc_hydrant::{
+    hydrant::{journal::EventRef, shard::Opener},
+    hydrant_grpc::{
         frames::Framing,
         metrics::{Series, Vocabulary},
         protocol::{Asked, Protocol, Unary},
     },
-    hydrant::{journal::EventRef, shard::Opener},
     std::future::{Ready, ready},
     tonic::{Status, server::UnaryService},
     yellowstone_grpc_proto::geyser::{

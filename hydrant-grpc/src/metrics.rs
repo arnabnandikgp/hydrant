@@ -437,7 +437,7 @@ impl<M: Send + Sync + 'static> Scrapes<M> {
     /// Starts the thread that answers scrapes until the shutdown signal is requested, which it notices within 100 ms.
     ///
     /// ```no_run
-    /// use grpc_hydrant::metrics::Scrapes;
+    /// use hydrant_grpc::metrics::Scrapes;
     ///
     /// fn answer(scrapes: Scrapes<()>) -> std::io::Result<()> {
     ///     scrapes.spawn()

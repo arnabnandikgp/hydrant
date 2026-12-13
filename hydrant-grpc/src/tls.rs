@@ -37,7 +37,7 @@ pub(crate) trait Retire {
 /// A later version may add a setting: start from `default()` and change settings with the `with_` methods or by assigning the fields.
 ///
 /// ```
-/// use grpc_hydrant::tls::TlsConfig;
+/// use hydrant_grpc::tls::TlsConfig;
 ///
 /// let built = TlsConfig::default()
 ///     .with_cert("cert.pem".into())

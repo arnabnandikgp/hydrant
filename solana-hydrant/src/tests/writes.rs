@@ -2,14 +2,14 @@ use {
     super::support::grpc_messages,
     crate::wire,
     bytes::Bytes,
-    grpc_hydrant::{
+    http::{HeaderMap, Request, Response, header::CONTENT_TYPE},
+    http_body::{Body as HttpBody, Frame},
+    hydrant_grpc::{
         connection::{Connection, Keepalive},
         frames::HTTP2_FRAME_SIZE,
         http2::Served,
         streams::Streams,
     },
-    http::{HeaderMap, Request, Response, header::CONTENT_TYPE},
-    http_body::{Body as HttpBody, Frame},
     hyper::{body::Incoming, service::Service},
     prost::Message,
     std::{

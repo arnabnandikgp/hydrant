@@ -9,13 +9,13 @@ use {
         account_event::{ACCOUNT_RING, AccountUpdate},
         grpc::Yellowstone,
     },
-    grpc_hydrant::serve,
     hydrant::acceptor::Endpoint,
+    hydrant_grpc::serve,
     std::net::{IpAddr, Ipv4Addr, SocketAddr},
 };
 pub use {
     args::Args,
-    grpc_hydrant::serve::{ServeReport, Server, start},
+    hydrant_grpc::serve::{ServeReport, Server, start},
     realtime::Realtime,
     ring::start_ring,
 };

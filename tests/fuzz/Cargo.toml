@@ -3,7 +3,7 @@ name = "hydrant-fuzz"
 version = "0.0.0"
 edition = "2024"
 license = "Apache-2.0"
-description = "Fuzz targets for hydrant, grpc-hydrant and solana-hydrant."
+description = "Fuzz targets for hydrant, hydrant-grpc and solana-hydrant."
 repository = "https://github.com/loocapro/hydrant"
 publish = false
 
@@ -17,8 +17,8 @@ base64 = "0.23"
 bs58 = "0.5"
 bytes = "1"
 clap = { version = "4.6.10", features = ["derive"] }
-grpc-hydrant = { path = "../../grpc-hydrant" }
 hydrant = { path = "../../hydrant", features = ["fuzzing"] }
+hydrant-grpc = { path = "../../hydrant-grpc" }
 prost = "0.14"
 prost-types = "0.14"
 solana-pubkey = "4"

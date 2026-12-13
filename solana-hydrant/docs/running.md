@@ -179,7 +179,7 @@ Needs Linux. macOS refuses the flags at start.
 
 A 1.2 client that stops reading is no longer written to past that bound, and is evicted like a plain one.
 
-**Suites.** TLS 1.3: the three the kernel accepts. TLS 1.2: the six ECDHE suites (AES-128-GCM, AES-256-GCM, ChaCha20-Poly1305, each with ECDSA and RSA), the plugin's rustls defaults. The server's order wins: ChaCha20-Poly1305, AES-256-GCM, AES-128-GCM. To prefer AES-GCM, reorder `PREFERENCE` in `grpc-hydrant/src/tls/certified.rs`.
+**Suites.** TLS 1.3: the three the kernel accepts. TLS 1.2: the six ECDHE suites (AES-128-GCM, AES-256-GCM, ChaCha20-Poly1305, each with ECDSA and RSA), the plugin's rustls defaults. The server's order wins: ChaCha20-Poly1305, AES-256-GCM, AES-128-GCM. To prefer AES-GCM, reorder `PREFERENCE` in `hydrant-grpc/src/tls/certified.rs`.
 
 **Kernel.** Load `tls` (`modprobe tls`). Linux 5.1+ for TLS 1.3 with AES-GCM. 5.11+ for ChaCha20-Poly1305. At start the server installs each cipher on a loopback connection and offers only the accepted ones for 1.3. If none work or the module is missing, it refuses to start and says why.
 

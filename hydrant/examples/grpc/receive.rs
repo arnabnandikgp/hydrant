@@ -1,6 +1,6 @@
 use {
     crate::event::Message,
-    grpc_hydrant::client::Client,
+    hydrant_grpc::client::Client,
     std::{error::Error, net::SocketAddr},
     tokio::runtime::Builder,
 };

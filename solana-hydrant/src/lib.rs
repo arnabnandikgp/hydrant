@@ -12,7 +12,7 @@
 //!
 //! # Features
 //!
-//! - `server`, on by default: the daemon, that is `run`, the binary and the gRPC server, with their dependencies on tokio, tonic and `grpc-hydrant`.
+//! - `server`, on by default: the daemon, that is `run`, the binary and the gRPC server, with their dependencies on tokio, tonic and `hydrant-grpc`.
 //!   Without it the crate is the publisher and the reader alone, for a program that only publishes or only reads.
 //! - `rdma`, off by default: `--rdma-listen`, which exports the shared journal to readers on other machines through `rdma-hydrant`. It turns `server` on and links `libibverbs.so.1`. Without it the daemon refuses the flag.
 //!
@@ -102,7 +102,7 @@ pub mod bench {
         subscription::Subscription,
         wire::{filter_name, framed},
     };
-    pub use grpc_hydrant::frames::Head;
+    pub use hydrant_grpc::frames::Head;
 }
 
 pub use account::{AccountMeta, SCHEMA};

@@ -5,11 +5,11 @@ use {
         wire::{Sliced, filter_label},
     },
     bytes::{BufMut, Bytes},
-    grpc_hydrant::{
+    hydrant::journal::EventRef,
+    hydrant_grpc::{
         frames::{Framing, Head},
         protocol::Selects,
     },
-    hydrant::journal::EventRef,
     std::{iter, sync::Arc},
 };
 

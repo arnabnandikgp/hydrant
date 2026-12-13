@@ -1,7 +1,7 @@
 use {
     super::*,
     crate::tests::tls_client::{TlsClient, TlsConnector},
-    grpc_hydrant::{
+    hydrant_grpc::{
         connection::Keepalive,
         tls::{self, fixtures::Cipher},
     },

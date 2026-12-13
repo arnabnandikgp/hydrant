@@ -2,8 +2,8 @@ use {
     super::{MAX_PREFIX, resliced_prefix},
     crate::{account::AccountMeta, filter::DataSlice, subscription::Names},
     bytes::{BufMut, Bytes},
-    grpc_hydrant::frames::{Head, Pieces},
     hydrant::journal::PayloadRef,
+    hydrant_grpc::frames::{Head, Pieces},
     std::{iter, ops::Range},
 };
 
@@ -96,7 +96,7 @@ mod tests {
             tests::support::{GRPC_MESSAGE_HEADER as FRAME_HEADER_LEN, Update, account_at},
             wire::filter_name,
         },
-        grpc_hydrant::frames::{Frames, Framing, HTTP2_FRAME_SIZE},
+        hydrant_grpc::frames::{Frames, Framing, HTTP2_FRAME_SIZE},
         std::{sync::Arc, task::Context, task::Poll, task::Waker},
     };
 

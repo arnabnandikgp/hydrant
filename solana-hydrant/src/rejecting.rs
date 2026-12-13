@@ -3,12 +3,12 @@ use {
     crate::{
         account::AccountMeta, account_assembly::AccountReader, account_event::ACCOUNT_UPDATE_STREAM,
     },
-    grpc_hydrant::metrics::Discarded,
     hydrant::{
         journal::{Sealed, Writer},
         pump::{Polled, Source, SourceState, SourceStats},
         ring::{ConnectError, Ring, RingDirs, Step, live_with},
     },
+    hydrant_grpc::metrics::Discarded,
 };
 
 pub type RejectedUpdates = Discarded;

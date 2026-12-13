@@ -28,7 +28,7 @@ mod exporting {
     use {
         super::{Export, RdmaPace, ServeConfig, ServeReport, ShutdownSignal, io},
         crate::account::AccountMeta,
-        grpc_hydrant::metrics::Extra,
+        hydrant_grpc::metrics::Extra,
         rdma_hydrant::{Counters, Exporter, Pace, Secret, Snapshot},
         std::{
             thread,

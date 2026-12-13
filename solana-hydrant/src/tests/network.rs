@@ -7,7 +7,6 @@ use {
         serve::{ServeConfig, ServeReport, Server, start},
     },
     bytes::{BufMut, Bytes},
-    grpc_hydrant::connection::Keepalive,
     http::uri::PathAndQuery,
     hydrant::{
         acceptor::Endpoint as Listen,
@@ -15,6 +14,7 @@ use {
         pump::{INLINE_DRAFTS, Polled, Source},
         shutdown::{ShutdownSignal, Trigger},
     },
+    hydrant_grpc::connection::Keepalive,
     prost::Message,
     std::{
         io::Write,

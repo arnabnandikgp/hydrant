@@ -2,7 +2,7 @@ mod accounts;
 
 use {
     crate::{filter::DataSlice, subscription::Subscription},
-    grpc_hydrant::protocol::Selects,
+    hydrant_grpc::protocol::Selects,
     solana_pubkey::Pubkey,
     tonic::Status,
     yellowstone_grpc_proto::geyser::{
@@ -16,7 +16,7 @@ pub enum Request {
     Subscribe(Subscribe),
 }
 
-pub type Subscribe = grpc_hydrant::protocol::Subscribe<Subscription>;
+pub type Subscribe = hydrant_grpc::protocol::Subscribe<Subscription>;
 
 pub fn invalid(reason: impl std::fmt::Display) -> Status {
     Status::invalid_argument(format!("failed to create filter: {reason}"))
@@ -77,7 +77,7 @@ pub struct Limits {
     pub rejected_owners: Rejected,
 }
 
-impl grpc_hydrant::protocol::Limits for Limits {
+impl hydrant_grpc::protocol::Limits for Limits {
     fn message_bytes(&self) -> usize {
         self.message_bytes
     }

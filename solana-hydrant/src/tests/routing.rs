@@ -17,16 +17,16 @@ use {
         wire,
     },
     bytes::Bytes,
-    grpc_hydrant::{
-        frames::{Frames, Framing, Head},
-        protocol::Selects,
-    },
     hydrant::{
         journal::{Cause, JournalConfig, Lost, Opened, SweepStats, Writer, open},
         shard::{
             Close, ENTRY_QUEUE_BOUND, Match, Opener, Pulled, Reason, Router, SessionHandle,
             SessionKey, Shard,
         },
+    },
+    hydrant_grpc::{
+        frames::{Frames, Framing, Head},
+        protocol::Selects,
     },
     prost::Message,
     solana_pubkey::Pubkey,

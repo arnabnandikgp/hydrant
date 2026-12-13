@@ -113,7 +113,7 @@ mod tests {
 
     impl Scratch {
         fn new() -> Self {
-            let path = std::env::temp_dir().join(format!("grpc-hydrant-server-{}", process::id()));
+            let path = std::env::temp_dir().join(format!("hydrant-grpc-server-{}", process::id()));
             fs::create_dir_all(&path).unwrap();
             Self(path)
         }

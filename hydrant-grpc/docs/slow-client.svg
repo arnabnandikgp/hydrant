@@ -20,7 +20,7 @@
     </style>
   </defs>
   <rect width="1400" height="570" fill="#ffffff"/>
-  <text x="700" y="56" text-anchor="middle" class="t">grpc-hydrant: what happens to a slow stream</text>
+  <text x="700" y="56" text-anchor="middle" class="t">hydrant-grpc: what happens to a slow stream</text>
   <rect x="60" y="150" width="300" height="120" rx="10" class="orange"/>
   <text x="210.0" y="195.0" text-anchor="middle" class="b">LIVE</text>
   <text x="210.0" y="219.0" text-anchor="middle" class="s">routed by the shard</text>

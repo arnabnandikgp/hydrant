@@ -9,8 +9,8 @@ use {
         request::{MatchAll, Rejected},
     },
     clap::{ArgGroup, CommandFactory, Parser, ValueEnum, error::ErrorKind},
-    grpc_hydrant::quota::Enforcement,
     hydrant::ring::RingDirs,
+    hydrant_grpc::quota::Enforcement,
     solana_pubkey::Pubkey,
     std::{
         ffi::OsString,
@@ -606,7 +606,7 @@ mod tests {
             "/etc/hydrant/key.pem",
         ]);
 
-        let mut expected = grpc_hydrant::tls::TlsConfig::default();
+        let mut expected = hydrant_grpc::tls::TlsConfig::default();
         expected.cert = "/etc/hydrant/cert.pem".into();
         expected.key = "/etc/hydrant/key.pem".into();
 

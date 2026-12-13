@@ -9,11 +9,11 @@ use {
         wire::{self, Sliced},
     },
     bytes::Bytes,
-    grpc_hydrant::frames::{Frames, Framing, HTTP2_FRAME_SIZE},
     hydrant::{
         journal::Writer,
         ring::{Cell, Delivery, Publishable, SweepClock},
     },
+    hydrant_grpc::frames::{Frames, Framing, HTTP2_FRAME_SIZE},
     prost::Message,
     std::{
         sync::Arc,

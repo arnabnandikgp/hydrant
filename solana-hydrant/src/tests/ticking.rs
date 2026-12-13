@@ -6,11 +6,11 @@ use {
         tests::support::{self, Framed, Update},
     },
     bytes::Bytes,
-    grpc_hydrant::frames::{Frames, Framing},
     hydrant::{
         journal::{Opened, SweepStats, Writer, open},
         shard::{Opener, Pulled, Reason, SessionHandle, Shard, Tick},
     },
+    hydrant_grpc::frames::{Frames, Framing},
     std::{
         future::Future,
         sync::{

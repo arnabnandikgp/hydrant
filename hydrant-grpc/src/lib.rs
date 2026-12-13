@@ -27,7 +27,7 @@
 //!
 //! ```no_run
 //! use {
-//!     grpc_hydrant::{Server, client::Client},
+//!     hydrant_grpc::{Server, client::Client},
 //!     hydrant::{
 //!         Event,
 //!         wincode::{SchemaRead, SchemaWrite},

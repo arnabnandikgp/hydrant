@@ -1,10 +1,10 @@
-# grpc-hydrant
+# hydrant-grpc
 
-![grpc-hydrant: the pump appends to one journal, each shard thread reads it once and queues an entry per stream, and each stream frames its own messages over HTTP/2](docs/overview.svg)
+![hydrant-grpc: the pump appends to one journal, each shard thread reads it once and queues an entry per stream, and each stream frames its own messages over HTTP/2](docs/overview.svg)
 
 The pump appends every event to one journal. Each shard thread reads it once through its own port and queues a 16-byte entry for each subscribed stream. Each stream frames its own messages over HTTP/2, and a stream whose queue fills reads the journal on its own, so no client holds back another.
 
-grpc-hydrant serves a hydrant event stream to gRPC clients. It works with any hydrant event as it is, and with your own wire format once you implement one trait.
+hydrant-grpc serves a hydrant event stream to gRPC clients. It works with any hydrant event as it is, and with your own wire format once you implement one trait.
 
 Diagrams, one mechanism each:
 
@@ -28,7 +28,7 @@ Diagrams, one mechanism each:
 Serve the events a `Publisher<Message>` writes to `/tmp/events`:
 
 ```rust
-use grpc_hydrant::Server;
+use hydrant_grpc::Server;
 
 Server::<Message>::serve(Path::new("/tmp/events"), "127.0.0.1:9000".parse()?)?;
 ```
@@ -36,7 +36,7 @@ Server::<Message>::serve(Path::new("/tmp/events"), "127.0.0.1:9000".parse()?)?;
 Receive them:
 
 ```rust
-use grpc_hydrant::client::Client;
+use hydrant_grpc::client::Client;
 
 let mut client = Client::<Message>::connect("http://127.0.0.1:9000").await?;
 let mut updates = client.subscribe(None).await?;

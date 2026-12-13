@@ -5,7 +5,7 @@ mod receive;
 use {
     clap::Parser,
     event::Message,
-    grpc_hydrant::Server,
+    hydrant_grpc::Server,
     std::{error::Error, net::SocketAddr, path::PathBuf},
 };
 

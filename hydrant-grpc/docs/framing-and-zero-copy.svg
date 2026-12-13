@@ -20,7 +20,7 @@
     </style>
   </defs>
   <rect width="1400" height="610" fill="#ffffff"/>
-  <text x="700" y="56" text-anchor="middle" class="t">grpc-hydrant: framing a message for each client</text>
+  <text x="700" y="56" text-anchor="middle" class="t">hydrant-grpc: framing a message for each client</text>
   <text x="30" y="112" text-anchor="start" class="h" fill="#b9501a">ONE UPDATE MESSAGE (Events format)</text>
   <rect x="30" y="130" width="70" height="56" class="orange"/>
   <text x="65.0" y="156" text-anchor="middle" class="p">0</text>

@@ -502,28 +502,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "grpc-hydrant"
-version = "0.1.0"
-dependencies = [
- "bytes",
- "flate2",
- "futures-core",
- "http",
- "http-body",
- "hydrant",
- "hyper",
- "hyper-util",
- "libc",
- "prost",
- "rustls",
- "tokio",
- "tokio-stream",
- "tonic",
- "tonic-prost",
- "zstd",
-]
-
-[[package]]
 name = "h2"
 version = "0.4.21"
 source = "git+https://github.com/loocapro/h2?rev=9007b2c58ac9014dc5f3a841fac862990ed21074#9007b2c58ac9014dc5f3a841fac862990ed21074"
@@ -628,8 +606,8 @@ dependencies = [
  "bs58",
  "bytes",
  "clap",
- "grpc-hydrant",
  "hydrant",
+ "hydrant-grpc",
  "libfuzzer-sys",
  "prost",
  "prost-types",
@@ -637,6 +615,28 @@ dependencies = [
  "solana-signature",
  "tonic",
  "yellowstone-grpc-proto",
+]
+
+[[package]]
+name = "hydrant-grpc"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "flate2",
+ "futures-core",
+ "http",
+ "http-body",
+ "hydrant",
+ "hyper",
+ "hyper-util",
+ "libc",
+ "prost",
+ "rustls",
+ "tokio",
+ "tokio-stream",
+ "tonic",
+ "tonic-prost",
+ "zstd",
 ]
 
 [[package]]

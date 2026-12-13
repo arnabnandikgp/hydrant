@@ -9,7 +9,6 @@ use {
         request::Rejected,
         serve::{ServeConfig, ServeReport, Server, start},
     },
-    grpc_hydrant::quota::{Enforcement, QuotaConfig},
     http::{Uri, uri::PathAndQuery},
     hydrant::{
         acceptor::Endpoint as Listen,
@@ -18,6 +17,7 @@ use {
         ring,
         shutdown::{ShutdownSignal, Signals},
     },
+    hydrant_grpc::quota::{Enforcement, QuotaConfig},
     hyper_util::rt::TokioIo,
     std::{
         io::{self, BufRead, BufReader},

@@ -20,7 +20,7 @@
     </style>
   </defs>
   <rect width="1400" height="670" fill="#ffffff"/>
-  <text x="700" y="56" text-anchor="middle" class="t">grpc-hydrant: admitting a connection</text>
+  <text x="700" y="56" text-anchor="middle" class="t">hydrant-grpc: admitting a connection</text>
   <rect x="30" y="100" width="220" height="90" rx="10" class="gray"/>
   <text x="140.0" y="141.0" text-anchor="middle" class="b">LISTENER</text>
   <text x="140.0" y="165.0" text-anchor="middle" class="s">TCP or Unix socket</text>

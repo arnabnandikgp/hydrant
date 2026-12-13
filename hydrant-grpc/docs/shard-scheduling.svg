@@ -20,7 +20,7 @@
     </style>
   </defs>
   <rect width="1400" height="660" fill="#ffffff"/>
-  <text x="700" y="56" text-anchor="middle" class="t">grpc-hydrant: when a shard thread runs</text>
+  <text x="700" y="56" text-anchor="middle" class="t">hydrant-grpc: when a shard thread runs</text>
   <rect x="30" y="95" width="400" height="470" rx="14" fill="#fff8f1" stroke="#d9772b" stroke-width="2" stroke-dasharray="7 5"/>
   <text x="48" y="125" text-anchor="start" class="h" fill="#b9501a">ONE SHARD THREAD</text>
   <text x="48" y="148" text-anchor="start" class="s">pinned to its shard_cpus entry, one runtime</text>

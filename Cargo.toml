@@ -1,5 +1,5 @@
 [workspace]
-members = ["hydrant", "grpc-hydrant", "rdma-hydrant", "solana-hydrant"]
+members = ["hydrant", "hydrant-grpc", "rdma-hydrant", "solana-hydrant"]
 resolver = "3"
 
 [workspace.package]

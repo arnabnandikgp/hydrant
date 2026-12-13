@@ -11,10 +11,6 @@ use {
     },
     agave_event_system::wincode::ReadResult,
     bytes::{BufMut, Bytes, BytesMut},
-    grpc_hydrant::{
-        frames::{Frames, Framing},
-        protocol::Protocol,
-    },
     hydrant::{
         acceptor::Endpoint,
         journal::{
@@ -25,6 +21,10 @@ use {
         ring::{Cell, Origin, encode_chunks},
         shard::Sink,
         shutdown::ShutdownSignal,
+    },
+    hydrant_grpc::{
+        frames::{Frames, Framing},
+        protocol::Protocol,
     },
     prost::Message,
     solana_pubkey::Pubkey,

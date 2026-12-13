@@ -18,7 +18,7 @@
     </style>
   </defs>
   <rect width="1400" height="665" fill="#ffffff"/>
-  <text x="700" y="58" text-anchor="middle" class="t">grpc-hydrant: from the journal to gRPC clients</text>
+  <text x="700" y="58" text-anchor="middle" class="t">hydrant-grpc: from the journal to gRPC clients</text>
 
   <!-- row 1: source, pump, journal -->
   <rect x="30" y="100" width="190" height="80" rx="10" class="green"/>
