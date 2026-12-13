@@ -1,13 +1,13 @@
 use {
     super::{
-        door::{Arrival, Begin, Newcomer, Ticket},
+        door::{Arrival, Begin, Gone, Newcomer, Ticket},
         push::{Lane, Push},
         reaper::Closing,
         seats::Pinned,
     },
     crate::{
         Counters, Pace, Snapshot, Stop,
-        landing::{Fanout, Key, Reader, Shape, Tally, Turned},
+        landing::{Fanout, Key, Parting, Reader, Shape, Tally, Turned},
     },
     hydrant::journal::{Follower, Plain},
     std::{
@@ -65,7 +65,7 @@ struct Waiting<M: Plain> {
 
 pub(super) struct Serving<M: Plain> {
     arrivals: Receiver<Arrival<M>>,
-    gone: Sender<Ticket>,
+    gone: Sender<Gone>,
     closing: Sender<Closing>,
     key: Key,
     stop: Stop,
@@ -81,7 +81,7 @@ pub(super) struct Serving<M: Plain> {
 impl<M: Plain> Serving<M> {
     pub(super) fn new(
         arrivals: Receiver<Arrival<M>>,
-        gone: Sender<Ticket>,
+        gone: Sender<Gone>,
         closing: Sender<Closing>,
         key: Key,
         stop: Stop,
@@ -270,7 +270,9 @@ impl<M: Plain> Serving<M> {
 
     fn turn_away(&self, ticket: Ticket, error: impl Display) {
         eprintln!("error: the exporter could not serve a reader: {error}");
-        let _ = self.gone.send(ticket);
+        // reported here, so the door forgets the reader without reporting it again
+        let parting = Parting::Parted;
+        let _ = self.gone.send(Gone { ticket, parting });
     }
 
     fn leave(&mut self, ticket: Ticket) {

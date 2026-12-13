@@ -6,7 +6,7 @@ use {
         reaper::{Closing, Reapable, Released},
         verbs::{Access, AckTimeout, Block, Mapped, Op, QueuePair, Region, Room, Transfer},
     },
-    crate::landing::{Completion, LINE, Posted, READER_BITS, Reader, Wire},
+    crate::landing::{Completion, LINE, Parting, Posted, READER_BITS, Reader, Wire},
     std::{
         io,
         ops::Range,
@@ -368,8 +368,8 @@ impl Wire for Push {
         lane.timeout.span()
     }
 
-    fn close(&mut self, reader: Reader, lane: Lane) {
-        let closing = Closing::new(lane, reader, self.release.clone());
+    fn close(&mut self, reader: Reader, lane: Lane, parting: Parting) {
+        let closing = Closing::new(lane, reader, parting, self.release.clone());
         if let Err(unsent) = self.closing.send(closing) {
             drop(unsent.0);
         }
@@ -485,7 +485,7 @@ mod tests {
             assert_eq!(posted, Posted::Sent);
         }
 
-        push.close(reader, lane);
+        push.close(reader, lane, Parting::Parted);
         drop(closings.recv().unwrap());
 
         let mut released = false;

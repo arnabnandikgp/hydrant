@@ -1,5 +1,5 @@
 use {
-    super::super::{Completion, Fanout, Key, LINE, Posted, Reader, Shape, Wire},
+    super::super::{Completion, Fanout, Key, LINE, Parting, Posted, Reader, Shape, Wire},
     hydrant::journal::{Copied, Incomplete, Next, Parked, Source},
     std::{
         cell::RefCell,
@@ -108,7 +108,7 @@ impl Wire for Quiet {
         Duration::MAX
     }
 
-    fn close(&mut self, _reader: Reader, _peer: Noted) {}
+    fn close(&mut self, _reader: Reader, _peer: Noted, _parting: Parting) {}
 }
 
 pub(super) struct Silent;
