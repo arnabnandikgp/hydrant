@@ -1,7 +1,8 @@
 use {
     super::{
-        Endpoint, SERVED_JOURNAL_BYTES, ServeConfig, ServeReport,
-        launch::{Origin, Pace, Serving},
+        Endpoint, SERVED_JOURNAL_BYTES, ServeConfig,
+        export::{Export, NOT_BUILT, RdmaPace},
+        launch::{Launch, Origin, Pace, Serving, Stopped},
     },
     crate::{
         account::SCHEMA,
@@ -64,6 +65,15 @@ pub struct Args {
     /// refuse requests naming these owners, and with --events-dir drop their updates
     #[arg(long, value_name = "key,..", value_delimiter = ',')]
     reject_owners: Option<Vec<Pubkey>>,
+    /// export the shared journal over RDMA to readers calling addr, with --share-dir (Linux, built with --features rdma)
+    #[arg(long, value_name = "addr")]
+    rdma_listen: Option<SocketAddr>,
+    /// spin for the lowest RDMA latency or park when idle to give the core up, default park
+    #[arg(long, value_enum, requires = "rdma_listen")]
+    rdma_pace: Option<RdmaPace>,
+    /// file of the secret every RDMA reader must prove: 64 hex characters or 32 bytes
+    #[arg(long, value_name = "file", requires = "rdma_listen")]
+    rdma_secret_file: Option<PathBuf>,
     #[command(flatten)]
     grpc: GrpcOptions,
 }
@@ -219,19 +229,8 @@ fn endpoint(text: &str) -> Result<Endpoint, &'static str> {
         .map_err(|()| "expected host:port or unix:///path")
 }
 
-pub struct Launch {
-    origin: Origin,
-    config: ServeConfig,
-}
-
-impl Launch {
-    pub fn run(self) -> io::Result<ServeReport> {
-        self.origin.run(self.config)
-    }
-}
-
 impl Args {
-    /// Parses `argv`, program name first. Fails with clap's error for arguments clap refuses, and for a gRPC flag given to a daemon that serves the shared journal only.
+    /// Parses `argv`, program name first. Fails with clap's error for arguments clap refuses, for a gRPC flag given to a daemon that serves the shared journal only, and for `--rdma-listen` without `--share-dir`, in a build without the `rdma` feature or off Linux.
     pub fn from_argv<I>(argv: I) -> Result<Self, clap::Error>
     where
         I: IntoIterator,
@@ -239,17 +238,19 @@ impl Args {
     {
         let args = Self::try_parse_from(argv)?;
         args.refuse_grpc_options_on_a_ring_only_daemon()?;
+        args.refuse_an_export_this_daemon_cannot_run()?;
         Ok(args)
     }
 
     /// Serves as the arguments say and blocks until the daemon stops, as `run` at the crate root does without printing the report.
-    pub fn run(self) -> io::Result<ServeReport> {
+    pub fn run(self) -> io::Result<Stopped> {
         self.launch().run()
     }
 
     fn launch(self) -> Launch {
         let serving = self.serving();
         let mut config = self.config();
+        let export = self.export();
         let origin = match (self.events_dir, self.capture) {
             (Some(dir), _) => Origin::Ring {
                 dirs: RingDirs::from(dir),
@@ -264,7 +265,21 @@ impl Args {
             }
             (None, None) => unreachable!("clap requires one origin"),
         };
-        Launch { origin, config }
+        Launch {
+            origin,
+            config,
+            export,
+        }
+    }
+
+    fn export(&self) -> Option<Export> {
+        let (addr, share) = self.rdma_listen.zip(self.share_dir.clone())?;
+        Some(Export {
+            addr,
+            pace: self.rdma_pace.unwrap_or(RdmaPace::Park),
+            secret_file: self.rdma_secret_file.clone(),
+            share,
+        })
     }
 
     fn config(&self) -> ServeConfig {
@@ -306,6 +321,27 @@ impl Args {
             ))),
             _ => Ok(()),
         }
+    }
+
+    fn refuse_an_export_this_daemon_cannot_run(&self) -> Result<(), clap::Error> {
+        if self.rdma_listen.is_none() {
+            return Ok(());
+        }
+        if self.share_dir.is_none() {
+            return Err(Args::command().error(
+                ErrorKind::MissingRequiredArgument,
+                "--rdma-listen exports the journal the daemon shares; add --share-dir <dir>",
+            ));
+        }
+        if !cfg!(feature = "rdma") {
+            return Err(refusal(format!("--rdma-listen cannot run: {NOT_BUILT}")));
+        }
+        if !cfg!(target_os = "linux") {
+            return Err(refusal(
+                "--rdma-listen needs Linux, where RDMA runs over libibverbs".to_owned(),
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -652,5 +688,102 @@ mod tests {
             "1073741824",
         ]);
         assert_eq!(ring_only.serving(), Some(Serving::RingOnly));
+    }
+
+    const EXPORTING: [&str; 6] = [
+        "--events-dir",
+        "e",
+        "--share-dir",
+        "/s",
+        "--rdma-listen",
+        "10.0.0.5:9100",
+    ];
+
+    fn exporting(more: &[&str]) -> Vec<String> {
+        EXPORTING
+            .iter()
+            .chain(more)
+            .map(|arg| arg.to_string())
+            .collect()
+    }
+
+    fn refused_export(more: &[&str]) -> String {
+        let args = exporting(more);
+        refusal_text(&args.iter().map(String::as_str).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn an_rdma_export_without_the_share_directory_it_exports_is_refused_and_none_is_asked_without_the_flag()
+     {
+        let refused = refusal_text(&["--events-dir", "e", "--rdma-listen", "10.0.0.5:9100"]);
+
+        assert!(
+            refused.contains("--rdma-listen") && refused.contains("add --share-dir"),
+            "{refused}"
+        );
+        assert_eq!(
+            parsed(&["--events-dir", "e", "--share-dir", "/s"]).export,
+            None
+        );
+    }
+
+    #[test]
+    fn the_rdma_pace_and_secret_need_an_rdma_address_and_each_flag_takes_only_its_values() {
+        let shared = ["--events-dir", "e", "--share-dir", "/s"];
+        let paced = refusal_text(&[&shared[..], &["--rdma-pace", "spin"]].concat());
+        let secret = refusal_text(&[&shared[..], &["--rdma-secret-file", "f"]].concat());
+        let named = refusal_text(&[&shared[..], &["--rdma-listen", "rdma-host"]].concat());
+
+        assert!(paced.contains("--rdma-listen"), "{paced}");
+        assert!(secret.contains("--rdma-listen"), "{secret}");
+        assert!(named.contains("--rdma-listen"), "{named}");
+        assert!(refused_export(&["--rdma-pace", "fast"]).contains("--rdma-pace"));
+    }
+
+    #[cfg(not(feature = "rdma"))]
+    #[test]
+    fn a_daemon_built_without_the_rdma_feature_refuses_an_export_and_says_how_to_build_one() {
+        let refused = refused_export(&[]);
+
+        assert!(
+            refused.contains("--rdma-listen") && refused.contains("--features rdma"),
+            "{refused}"
+        );
+    }
+
+    #[cfg(all(feature = "rdma", not(target_os = "linux")))]
+    #[test]
+    fn a_daemon_off_linux_refuses_an_export_though_it_was_built_for_one() {
+        let refused = refused_export(&[]);
+
+        assert!(
+            refused.contains("--rdma-listen") && refused.contains("needs Linux"),
+            "{refused}"
+        );
+    }
+
+    #[cfg(all(feature = "rdma", target_os = "linux"))]
+    #[test]
+    fn an_export_takes_the_shared_directory_its_pace_and_its_secret_and_parks_by_default() {
+        let args = |more: &[&str]| {
+            let args = exporting(more);
+            parsed(&args.iter().map(String::as_str).collect::<Vec<_>>())
+        };
+        let plain = args(&[]);
+        let tuned = args(&["--rdma-pace", "spin", "--rdma-secret-file", "/etc/rdma.key"]);
+
+        assert_eq!(
+            plain.export,
+            Some(Export {
+                addr: ([10, 0, 0, 5], 9100).into(),
+                pace: RdmaPace::Park,
+                secret_file: None,
+                share: "/s".into(),
+            })
+        );
+        assert_eq!(plain.serving(), Some(Serving::RingOnly));
+        let tuned_export = tuned.export.as_ref().unwrap();
+        assert_eq!(tuned_export.pace, RdmaPace::Spin);
+        assert_eq!(tuned_export.secret_file, Some("/etc/rdma.key".into()));
     }
 }

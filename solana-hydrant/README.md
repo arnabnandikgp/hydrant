@@ -86,7 +86,7 @@ Build from the repository root (Rust 1.98.1 or later):
 cargo build --release -p solana-hydrant --bins --examples
 ```
 
-On Linux the `solana-rdma` example links `libibverbs.so.1` (package `libibverbs1` on Debian and Ubuntu). The daemon and the other examples do not need it.
+On Linux the `solana-rdma` example links `libibverbs.so.1` (package `libibverbs1` on Debian and Ubuntu). The daemon links it only when built with `--features rdma`, and the other examples never do.
 
 Serve the bundled capture and read it. This works on any platform. Start a client once the daemon prints `listening on 127.0.0.1:10000`. The first `cargo run` of the daemon builds it again for some seconds, and a client started before that line is refused the connection.
 
@@ -163,13 +163,20 @@ loop {
 
 ## Reading from another machine
 
-With [`rdma-hydrant`](../rdma-hydrant), a program on another machine follows the same journal through a ring the exporter fills with RDMA writes. The reader differs from the same-machine one by its first line:
+With [`rdma-hydrant`](../rdma-hydrant), a program on another machine follows the same journal through a ring the daemon fills with RDMA writes. Build the daemon with the `rdma` feature (Linux, `libibverbs.so.1`) and give it the address of its RDMA interface beside `--share-dir`:
+
+```
+cargo build --release -p solana-hydrant --features rdma
+./target/release/solana-hydrant --events-dir <ledger>/events --listen 127.0.0.1:10000 --share-dir /run/hydrant --rdma-listen 192.168.1.5:9300
+```
+
+The reader differs from the same-machine one by its first line:
 
 ```rust
 let mut receiver = Receiver::over(Remote::connect("192.168.1.5:9300")?);
 ```
 
-[`examples/rdma.rs`](examples/rdma.rs) is the complete program: `export` runs next to the daemon and `receive` prints accounts on the other machine.
+`cargo run --release -p solana-hydrant --example solana-rdma -- receive 192.168.1.5:9300` prints the accounts. Secrets, pacing, metrics and restarts: [Exporting over RDMA](docs/running.md#exporting-over-rdma). [`examples/rdma.rs`](examples/rdma.rs) is the complete reader, and its `export` shows the exporter as library code for a program of your own.
 
 ## Documentation
 

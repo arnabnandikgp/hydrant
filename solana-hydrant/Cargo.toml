@@ -24,6 +24,7 @@ http = { version = "1", optional = true }
 libc = { version = "0.2", optional = true }
 prost = { version = "0.14", optional = true }
 prost-types = { version = "0.14", optional = true }
+rdma-hydrant = { path = "../rdma-hydrant", optional = true }
 solana-pubkey = "4"
 solana-signature = "3"
 tokio = { version = "1", features = ["net", "rt", "sync", "time"], optional = true }
@@ -63,6 +64,7 @@ server = [
     "dep:yellowstone-grpc-proto",
     "hydrant/tokio",
 ]
+rdma = ["server", "dep:rdma-hydrant"]
 
 [[bin]]
 name = "solana-hydrant"

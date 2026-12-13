@@ -67,10 +67,9 @@ cargo run --release --example rdma -- receive 192.168.1.5:9300
 
 Both examples take `--secret-file PATH` on the exporting and the receiving command.
 
-[`solana-hydrant/examples/rdma.rs`](../solana-hydrant/examples/rdma.rs) exports the journal of a running `solana-hydrant` daemon and prints its accounts on another machine:
+The `solana-hydrant` daemon runs this exporter itself: build it with `--features rdma` and start it with `--share-dir DIR --rdma-listen ADDR` ([running the daemon](../solana-hydrant/docs/running.md#exporting-over-rdma)). [`solana-hydrant/examples/rdma.rs`](../solana-hydrant/examples/rdma.rs) prints its accounts on another machine, and its `export` is the same exporter as a program of its own:
 
 ```
-cargo run --release -p solana-hydrant --example solana-rdma -- export /tmp/share 192.168.1.5:9300
 cargo run --release -p solana-hydrant --example solana-rdma -- receive 192.168.1.5:9300 [SLOT]
 ```
 

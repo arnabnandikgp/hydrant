@@ -6,7 +6,7 @@
 //! # Pieces
 //!
 //! - [`AccountPublisher`], in [`account_event`]: the validator's side. It publishes an [`AccountHeader`] and the account data into the ring.
-//! - `run`: the daemon, which the `solana-hydrant` binary calls with its arguments. It reads the ring, or a capture file, and serves gRPC and the shared journal.
+//! - `run`: the daemon, which the `solana-hydrant` binary calls with its arguments. It reads the ring, or a capture file, and serves gRPC, the shared journal and, with the `rdma` feature, the shared journal over RDMA.
 //! - [`Receiver`], in [`client`]: a reader on the daemon's machine. It attaches to the directory the daemon shares and yields each [`Account`]. Over a `Remote` of `rdma-hydrant` the same receiver reads on another machine.
 //! - [`AccountMeta`] and [`SCHEMA`]: the record type and the schema tag of the daemon's journal, which a reader built on `hydrant` or `rdma-hydrant` names.
 //!
@@ -14,6 +14,7 @@
 //!
 //! - `server`, on by default: the daemon, that is `run`, the binary and the gRPC server, with their dependencies on tokio, tonic and `grpc-hydrant`.
 //!   Without it the crate is the publisher and the reader alone, for a program that only publishes or only reads.
+//! - `rdma`, off by default: `--rdma-listen`, which exports the shared journal to readers on other machines through `rdma-hydrant`. It turns `server` on and links `libibverbs.so.1`. Without it the daemon refuses the flag.
 //!
 //! # Platforms
 //!
@@ -46,7 +47,7 @@
 //! - `solana-hydrant/README.md`: measurements against the geyser plugin, a quick start, and reading over gRPC, from the same machine and from another machine.
 //! - `solana-hydrant/docs/`: `running.md` for flags, TLS, journal sizing and metrics, `grpc.md` for what the gRPC server supports, `architecture.md` for how the daemon works.
 //! - `INVARIANTS.md` at the repository root: every operation that could panic outside tests, and why it cannot.
-//! - `solana-hydrant/examples/`: `publish.rs` stands in for a validator, `grpc.rs` and `ring.rs` are complete readers, and `rdma.rs` exports the journal to another machine and reads it there.
+//! - `solana-hydrant/examples/`: `publish.rs` stands in for a validator, `grpc.rs` and `ring.rs` are complete readers, and `rdma.rs` reads the journal from another machine, and shows as library code the exporter `--rdma-listen` runs.
 #![warn(missing_docs)]
 
 mod account;

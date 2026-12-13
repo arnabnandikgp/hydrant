@@ -1,4 +1,4 @@
-//! The `solana-hydrant` daemon: it serves a validator's account updates over gRPC and through a shared journal, and a panic on any thread ends it with status 101 so that a supervisor restarts it.
+//! The `solana-hydrant` daemon: it serves a validator's account updates over gRPC, through a shared journal and, built with the `rdma` feature, over RDMA, and a panic on any thread ends it with status 101 so that a supervisor restarts it.
 use std::{
     env, panic,
     process::{self, ExitCode},
