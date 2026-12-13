@@ -1,14 +1,17 @@
 use {
     super::*,
-    crate::journal::{
-        ConfigError, Ended, JournalConfig, KindRef, Opened, PayloadRef, Port, Read, Room, Share,
-        SweepStats, Writer,
-        area::{Octaves, machine_memory},
-        bell::tag,
-        large::LargePool,
-        layout::{Layout, Site},
-        open,
-        region::Backing,
+    crate::{
+        journal::{
+            ConfigError, Ended, JournalConfig, KindRef, Opened, PayloadRef, Port, Read, Room,
+            Share, SweepStats, Writer,
+            area::{Octaves, machine_memory},
+            bell::tag,
+            large::LargePool,
+            layout::{Layout, Site},
+            open,
+            region::Backing,
+        },
+        ring::toy::TempPath,
     },
     bytes::Bytes,
     std::{
@@ -32,14 +35,8 @@ struct Tick;
 
 static SCRATCH: AtomicU32 = AtomicU32::new(0);
 
-fn scratch() -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "hydrant-share-{}-{}",
-        process::id(),
-        SCRATCH.fetch_add(1, Relaxed)
-    ));
-    let _ = fs::remove_dir_all(&dir);
-    dir
+fn scratch() -> TempPath {
+    TempPath::new(&format!("share-{}", SCRATCH.fetch_add(1, Relaxed)))
 }
 
 fn shared_config(dir: &Path) -> JournalConfig {
@@ -87,7 +84,6 @@ fn a_second_descriptor_through_the_symlink_reads_the_control_region_the_writer_s
     assert_eq!(word(&control[HEADER_AT + 0x80..]), 1);
     assert_eq!(file.metadata().unwrap().len(), layout.region.len() as u64);
     drop(writer);
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -113,7 +109,6 @@ fn the_symlink_does_not_exist_until_the_header_table_and_heads_are_complete() {
     assert_eq!(word(&read(&file, SCHEMA_AT, 8)), SCHEMA);
     assert!(fs::symlink_metadata(dir.join(TEMPORARY_LINK)).is_err());
     drop(published);
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -129,7 +124,6 @@ fn the_symlink_is_gone_after_a_clean_end_and_after_a_shutdown() {
         }
 
         assert!(fs::symlink_metadata(dir.join(LINK)).is_err());
-        let _ = fs::remove_dir_all(&dir);
     }
 }
 
@@ -144,7 +138,6 @@ fn a_newer_journal_keeps_its_symlink_when_an_older_one_ends() {
     assert!(fs::symlink_metadata(dir.join(LINK)).is_ok());
     drop(newer);
     assert!(fs::symlink_metadata(dir.join(LINK)).is_err());
-    let _ = fs::remove_dir_all(&dir);
 }
 
 const PAYLOAD: usize = 100 << 10;
@@ -200,7 +193,6 @@ fn the_header_names_the_large_area_the_plan_reserved_for_this_machine() {
         area.plan.file_len,
         area.plan.large_at + area.octaves.count * area.octaves.bytes
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -218,7 +210,6 @@ fn a_large_update_is_readable_through_a_second_descriptor_at_its_recorded_offset
 
     assert_eq!(held.len(), PAYLOAD);
     assert_eq!(read(&file, at as usize, PAYLOAD), vec![MARK; PAYLOAD]);
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -242,7 +233,6 @@ fn a_buffer_held_after_eviction_keeps_its_bytes_in_the_file_while_other_slots_ar
     assert!(observer.tail() > 0, "the first segment was evicted");
     assert!(held.iter().all(|byte| *byte == MARK));
     assert_eq!(read(&file, at as usize, PAYLOAD), vec![MARK; PAYLOAD]);
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -274,7 +264,6 @@ fn releasing_a_spare_punches_its_slot_so_it_reads_zero_and_the_file_keeps_its_si
     assert_eq!(read(&file, at, PAYLOAD), vec![0; PAYLOAD]);
     assert_eq!(file.metadata().unwrap().len(), size);
     assert!(blocks - file.metadata().unwrap().blocks() >= (PAYLOAD / 512) as u64);
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -287,7 +276,6 @@ fn a_journal_that_cannot_publish_reports_it_and_leaves_nothing_behind() {
     let result = open::<Tick>(shared_config(&blocker));
 
     assert!(matches!(result, Err(ConfigError::Share(_))));
-    let _ = fs::remove_dir_all(&dir);
 }
 
 fn shared(dir: &Path) -> Opened<Tick> {
@@ -321,7 +309,6 @@ fn the_bell_is_published_beside_the_journal_and_both_are_removed_when_the_writer
 
     assert!(fs::symlink_metadata(dir.join(BELL_LINK)).is_err());
     assert!(fs::symlink_metadata(dir.join(JOURNAL_LINK)).is_err());
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -341,7 +328,6 @@ fn a_client_can_write_the_bell_word_and_the_next_publish_of_a_newer_head_clears_
 
     assert_eq!(client_word(&bell), 0);
     drop(writer);
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -360,7 +346,6 @@ fn a_client_can_resize_neither_the_bell_it_reopens_for_writing_nor_the_journal_i
         assert!(file.set_len(file.metadata().unwrap().len() + 1).is_err());
     }
     drop(writer);
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -384,5 +369,4 @@ fn the_writer_punches_a_slot_of_a_journal_no_one_else_can_open_for_writing() {
     assert_eq!(read(&file, at, SEGMENT), vec![0; SEGMENT]);
     assert!(file.metadata().unwrap().blocks() < resident);
     drop(writer);
-    let _ = fs::remove_dir_all(&dir);
 }

@@ -361,7 +361,7 @@ impl Future for Acceptor {
 mod tests {
     use {
         super::*,
-        crate::shutdown::Trigger,
+        crate::{ring::toy::TempPath, shutdown::Trigger},
         tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel},
     };
 
@@ -435,9 +435,9 @@ mod tests {
 
     #[tokio::test]
     async fn connections_on_every_listener_reach_the_shards() {
-        let path = std::env::temp_dir().join(format!("hydrant-acceptor-{}", std::process::id()));
+        let path = TempPath::new("acceptor");
         let (address, tcp) = loopback();
-        let unix = Endpoint::Unix(path.clone()).bind().unwrap().listener;
+        let unix = Endpoint::Unix(path.to_path_buf()).bind().unwrap().listener;
         let (connections, mut receiver) = unbounded_channel();
         let slot = ShardSlot {
             connections,

@@ -737,17 +737,16 @@ fn a_large_buffer_held_by_a_session_stays_valid_after_its_segment_is_evicted_and
 #[test]
 fn a_large_buffer_held_by_a_session_stays_valid_in_a_shared_journal_after_eviction_and_after_the_journal_is_gone()
  {
-    let dir = std::env::temp_dir().join(format!("hydrant-held-{}", std::process::id()));
+    let dir = toy::TempPath::new("held");
     a_held_large_buffer_outlives_its_segment_and_the_journal(
         JournalConfig::default()
             .with_budget(2 << 20)
             .with_largest_update(128 << 10)
             .with_open_drafts(1)
-            .shared_at(dir.clone(), 0)
+            .shared_at(dir.to_path_buf(), 0)
             .unwrap(),
     );
     assert!(!dir.join("journal").exists());
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

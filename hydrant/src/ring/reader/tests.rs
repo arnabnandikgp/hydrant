@@ -30,15 +30,15 @@ mod linux {
             attach::{crash_point, published},
             plan::ONLY_SUBSCRIBER_SLOT,
             toy::{
-                TOY_CONFIG, ToyHeader, ToyMeta, enabled_system, spawn, toy_stream, with_writer,
-                without_forks,
+                Spawned, TOY_CONFIG, ToyHeader, ToyMeta, enabled_system, spawn, toy_stream,
+                with_writer, without_forks,
             },
         },
         agave_event_system::{StreamConfig, event},
         std::{
             ffi::OsStr,
             path::{Path, PathBuf},
-            process::{Child, Command, Stdio},
+            process::{Command, Stdio},
             sync::mpsc,
             thread,
             time::Duration,
@@ -73,7 +73,7 @@ mod linux {
         })
     }
 
-    fn spawn_child(test: &str, envs: &[(&str, &OsStr)]) -> Child {
+    fn spawn_child(test: &str, envs: &[(&str, &OsStr)]) -> Spawned {
         spawn(
             Command::new(std::env::current_exe().unwrap())
                 .args([
@@ -1059,7 +1059,7 @@ mod linux {
         }
     }
 
-    fn publish_in_a_child(events: &Path, first: u32) -> Child {
+    fn publish_in_a_child(events: &Path, first: u32) -> Spawned {
         let first_text = first.to_string();
         let child = spawn_child(
             "the_publisher_that_the_restart_test_kills",
