@@ -40,7 +40,8 @@ pub struct Subscribe {
 pub enum Wanted {
     #[default]
     Nothing,
-    Everything,
+    /// Every event at or above `since`, the position the stream first asked to replay from, 0 when it named none: with several lanes an event below it can be journaled after one above it.
+    Everything { since: u64 },
 }
 
 pub struct Everyone<E>(Broadcast<E>);
@@ -87,7 +88,9 @@ impl<E: Event> Protocol for Events<E> {
 
     fn parse(request: Subscribe, _: &()) -> Result<Asked<Self>, Status> {
         Ok(Asked::Subscribe(protocol::Subscribe {
-            subscription: Wanted::Everything,
+            subscription: Wanted::Everything {
+                since: request.from.unwrap_or_default(),
+            },
             from: request.from,
         }))
     }
@@ -179,8 +182,11 @@ impl Selects for Wanted {
         matches!(self, Self::Nothing)
     }
 
-    fn since(self, _: u64) -> Self {
-        self
+    fn since(self, since: u64) -> Self {
+        match self {
+            Self::Nothing => Self::Nothing,
+            Self::Everything { .. } => Self::Everything { since },
+        }
     }
 }
 
@@ -195,13 +201,13 @@ impl<E: Event> Router for Everyone<E> {
     type Subscription = Wanted;
 
     fn insert(&mut self, key: SessionKey, wanted: &Wanted) {
-        if let Wanted::Everything = wanted {
+        if let Wanted::Everything { .. } = wanted {
             self.0.insert(key, &());
         }
     }
 
     fn remove(&mut self, key: SessionKey, wanted: &Wanted) {
-        if let Wanted::Everything = wanted {
+        if let Wanted::Everything { .. } = wanted {
             self.0.remove(key, &());
         }
     }
@@ -212,8 +218,17 @@ impl<E: Event> Router for Everyone<E> {
 
     fn select(wanted: &Wanted, event: EventRef<'_, E>) -> u64 {
         match wanted {
-            Wanted::Nothing => 0,
-            Wanted::Everything => Broadcast::<E>::select(&(), event),
+            Wanted::Everything { since } if event.position >= *since => {
+                Broadcast::<E>::select(&(), event)
+            }
+            _ => 0,
+        }
+    }
+
+    fn admits(wanted: &Wanted, event: EventRef<'_, E>) -> bool {
+        match wanted {
+            Wanted::Nothing => false,
+            Wanted::Everything { since } => event.position >= *since,
         }
     }
 }
@@ -239,6 +254,8 @@ mod tests {
     const LANE: u32 = 7;
     const LAST: u64 = 5;
     const REPLAYED_FROM: u64 = 3;
+    const FIRST: u64 = 1;
+    const BELOW: u64 = 2;
     const EMPTY_FRAME: [u8; 5] = [0; 5];
 
     #[derive(Clone, Copy, Debug, PartialEq, SchemaRead, SchemaWrite)]
@@ -282,6 +299,15 @@ mod tests {
                 .map(|(id, payload)| (toy(id), id, &payload[..])),
         );
         payloads
+    }
+
+    fn publish_at(fixture: &mut Fixture, ids: &[u64]) {
+        let payloads: Vec<Bytes> = ids.iter().map(|&id| event_payload(id, SMALL)).collect();
+        fixture.publish(
+            ids.iter()
+                .zip(&payloads)
+                .map(|(&id, payload)| (toy(id), id, &payload[..])),
+        );
     }
 
     fn messages(body: &mut Body, count: usize) -> Vec<Bytes> {
@@ -392,5 +418,33 @@ mod tests {
         let count = every.len();
         assert_eq!(ids(&messages(&mut fixture.body, count)), every);
         assert_eq!(ids(&messages(&mut second.body, count)), every);
+    }
+
+    #[test]
+    fn a_replay_from_a_position_skips_an_event_below_it_that_another_lane_journaled_later() {
+        let mut fixture = Fixture::open(subscribing(Some(REPLAYED_FROM)));
+        fixture.released.store(0, Relaxed);
+        let _ = poll_body(&mut fixture.body);
+        publish_at(&mut fixture, &[FIRST, REPLAYED_FROM, BELOW, LAST]);
+
+        fixture.released.store(1, Relaxed);
+        let messages = messages(&mut fixture.body, 2);
+
+        assert_eq!(ids(&messages), [REPLAYED_FROM, LAST]);
+    }
+
+    #[test]
+    fn a_stream_from_a_position_skips_a_live_event_below_it_that_another_lane_journaled_later() {
+        let mut fixture = Fixture::open(subscribing(Some(REPLAYED_FROM)));
+        fixture.released.store(0, Relaxed);
+        let _ = poll_body(&mut fixture.body);
+        publish_at(&mut fixture, &[FIRST, REPLAYED_FROM]);
+        fixture.released.store(1, Relaxed);
+        assert_eq!(ids(&messages(&mut fixture.body, 1)), [REPLAYED_FROM]);
+        let _ = poll_body(&mut fixture.body);
+
+        publish_at(&mut fixture, &[BELOW, LAST]);
+
+        assert_eq!(ids(&messages(&mut fixture.body, 1)), [LAST]);
     }
 }
