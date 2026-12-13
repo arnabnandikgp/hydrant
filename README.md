@@ -4,6 +4,15 @@ hydrant is a Rust library for streaming events from one process to many readers 
 
 ![hydrant architecture: publisher threads write into a shared-memory ring, the daemon pumps it into a journal, and readers follow the journal through shared memory, gRPC or RDMA](docs/architecture.svg)
 
+## Crates
+
+| Crate | What it does |
+|---|---|
+| [`hydrant`](hydrant) | The core: the shared-memory ring, the pump, the journal and its readers. |
+| [`hydrant-grpc`](hydrant-grpc) | Serves a journal to gRPC clients. |
+| [`hydrant-rdma`](hydrant-rdma) | Follows a journal on another machine through one-sided RDMA writes. |
+| [`hydrant-solana`](hydrant-solana) | A daemon that serves a validator's account updates over gRPC, a shared journal and RDMA. |
+
 ## Against the Solana geyser plugin
 
 [`hydrant-solana`](hydrant-solana) replaces the geyser plugin. A client reads the validator's account updates in one of three ways:
@@ -74,21 +83,6 @@ hydrant serves its clients outside the validator. The plugin serves them inside 
 - Readers on the same machine map the journal: no socket, no serialisation.
 - Readers on other machines use gRPC ([`hydrant-grpc`](hydrant-grpc)) or RDMA ([`hydrant-rdma`](hydrant-rdma)).
 - A reader can replay recent events, and one that missed events is told exactly where.
-
-## How the shared ring works
-
-![hydrant's shared ring: publisher threads write cells into a shaq ring, the daemon appends each update once to a sealed memfd journal, and readers on the same machine map it read-only](hydrant/docs/ring.svg)
-
-Publisher threads write cells into a shared-memory ring. The daemon reads them and appends each update once to a sealed memfd journal. Readers on the same machine find it through links in the share dir and map it read-only: no socket, no serialisation. An idle reader either spins on its own core or parks on a futex that the daemon wakes through the bell.
-
-Diagrams, one mechanism each:
-
-- [Lanes to journal](hydrant/docs/lanes-to-journal.svg): cells assembled per lane, ordered by publish time, every loss a gap.
-- [Journal layout](hydrant/docs/journal-layout.svg): the memfd's control region, segments and large area.
-- [Attach](hydrant/docs/attach.svg): the checks a reader makes before it trusts the share dir.
-- [Follower read](hydrant/docs/follower-read.svg): copy, re-check, then trust.
-- [Park and wake](hydrant/docs/park-and-wake.svg): why a parked reader never misses a wake-up.
-- [Ring reader restart](hydrant/docs/ring-reader-restart.svg): when a restarted daemon takes the ring's slot back.
 
 ## Usage
 
