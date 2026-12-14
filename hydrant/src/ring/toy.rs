@@ -340,15 +340,12 @@ macro_rules! toy_event {
 
 /// The largest payload of a [`Toy`], in bytes.
 pub const TOY_MAX_PAYLOAD: usize = 10 << 20;
-/// The largest payload of a [`SmallToy`], in bytes.
-pub const SMALL_TOY_MAX_PAYLOAD: usize = 128;
 /// The largest payload of a [`HugeToy`], in bytes.
 pub const HUGE_TOY_MAX_PAYLOAD: usize = 11 << 20;
 /// The largest payload of a [`WideToy`], in bytes.
 pub const WIDE_TOY_MAX_PAYLOAD: usize = 1 << 10;
 
 toy_event!(Toy, "toy.stream", TOY_MAX_PAYLOAD);
-toy_event!(SmallToy, "small-toy.stream", SMALL_TOY_MAX_PAYLOAD);
 toy_event!(HugeToy, "huge-toy.stream", HUGE_TOY_MAX_PAYLOAD);
 toy_event!(
     WideToy,

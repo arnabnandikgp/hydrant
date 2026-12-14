@@ -171,8 +171,8 @@ mod linux {
         system.set_stream_policy("off".parse().unwrap());
         publish(BEFORE..BEFORE + WHILE_OFF);
         system.set_stream_policy("on".parse().unwrap());
-        publish(BEFORE + WHILE_OFF..BEFORE + WHILE_OFF + AFTER);
         followed.until_reconnected(&mut reader);
+        publish(BEFORE + WHILE_OFF..BEFORE + WHILE_OFF + AFTER);
         followed.drain(&mut reader);
 
         let missed = Cause::MissedBeforeAttach {
@@ -636,30 +636,31 @@ mod linux {
     }
 
     #[test]
-    fn a_reader_attaching_after_the_publisher_has_published_receives_every_update_of_an_unwrapped_lane()
+    fn a_reader_attaching_after_the_publisher_has_published_reports_what_it_missed_on_the_lanes_next_update()
      {
         const UPDATES: u32 = 40;
-        let scratch = ScratchDir::new("retained");
-        let system = enabled_system(&scratch.path);
-        let stream = Stream::<Toy>::create(&system, retaining(UPDATES)).unwrap();
+        let scratch = ScratchDir::new("late");
+        let (_system, stream) = toy_stream(&scratch.path);
         let mut publisher = stream.try_lane().unwrap();
-        for version in 0..UPDATES {
+        let mut publish = |version| {
             let header = ToyHeader { key: 0, version };
             publisher.publish(&header, b"x").unwrap();
-        }
+        };
+        (0..UPDATES).for_each(&mut publish);
         let mut reader = Reader::<Toy>::connect(&scratch.path).unwrap();
-        let mut versions = Vec::new();
-        let mut gaps = Vec::new();
-        loop {
-            match poll(&mut reader) {
-                Step::Event(assembled) => versions.push(assembled.version),
-                Step::Gap(cause, _) => gaps.push(cause),
-                Step::Empty | Step::End => break,
-                Step::Partial => {}
-            }
-        }
-        assert_eq!(versions, (0..UPDATES).collect::<Vec<_>>());
-        assert!(gaps.is_empty(), "{gaps:?}");
+        let mut followed = Followed::default();
+        followed.drain(&mut reader);
+        assert!(followed.versions.is_empty() && followed.gaps.is_empty());
+
+        publish(UPDATES);
+        followed.drain(&mut reader);
+
+        let missed = Cause::MissedBeforeAttach {
+            lane: 0,
+            events: u64::from(UPDATES),
+        };
+        assert_eq!(followed.gaps, [missed]);
+        assert_eq!(followed.versions, [UPDATES]);
     }
 
     #[test]
@@ -897,53 +898,6 @@ mod linux {
     }
 
     #[test]
-    fn a_subscriber_that_is_not_hydrant_keeps_the_slot_it_took_after_a_hydrant_was_killed_between_its_intent_and_the_join()
-     {
-        let scratch = ScratchDir::new("foreign-after-intent");
-        let (_system, stream) = toy_stream(&scratch.path);
-        let marker = scratch.path.join("child-intends");
-        let mut child = spawn_child(
-            "the_reader_that_the_attach_test_kills",
-            &[
-                (CHILD_ATTACH_EVENTS, scratch.path.as_os_str()),
-                (crash_point::STOP_BEFORE_JOIN, marker.as_os_str()),
-            ],
-        );
-        assert!(await_file(&marker), "the child did not write its intent");
-        child.kill().unwrap();
-        child.wait().unwrap();
-        let mut foreign = published::<Toy>(&scratch.path)
-            .unwrap()
-            .try_connect_typed::<Toy>()
-            .unwrap();
-
-        let (refused, again) = without_forks(|| {
-            (
-                Reader::<Toy>::connect(&scratch.path).err(),
-                Reader::<Toy>::connect(&scratch.path).err(),
-            )
-        });
-
-        assert!(matches!(
-            refused,
-            Some(ConnectError::SlotHeldByAnotherSubscriber)
-        ));
-        assert!(matches!(
-            again,
-            Some(ConnectError::SlotHeldByAnotherSubscriber)
-        ));
-        assert_eq!(lock_stage(&scratch.path), ATTACHING_STAGE);
-        assert_eq!(foreign.slot_index(), ONLY_SUBSCRIBER_SLOT);
-        let mut lane = stream.try_lane().unwrap();
-        lane.publish(&ToyHeader { key: 0, version: 1 }, b"x")
-            .unwrap();
-        assert!(
-            foreign.try_recv().is_ok(),
-            "the foreign subscriber keeps reading"
-        );
-    }
-
-    #[test]
     fn a_full_ring_without_an_interrupted_attach_is_still_a_configuration_error() {
         let scratch = ScratchDir::new("foreign-subscriber");
         let _stream = toy_stream(&scratch.path);
@@ -1054,6 +1008,9 @@ mod linux {
             lane.publish(&ToyHeader { key: 0, version }, b"x").unwrap();
         }
         std::fs::write(events.join(format!("published-{first}")), b"").unwrap();
+        assert!(await_file(&events.join(format!("go-{first}"))));
+        let version = first + RESTART_UPDATES;
+        lane.publish(&ToyHeader { key: 0, version }, b"x").unwrap();
         loop {
             thread::park();
         }
@@ -1117,7 +1074,8 @@ mod linux {
         let mut first = publish_in_a_child(&scratch.path, 0);
         let mut reader = Reader::<Toy>::connect(&scratch.path).unwrap();
         let mut followed = Followed::default();
-        followed.drain(&mut reader);
+        std::fs::write(scratch.path.join("go-0"), b"").unwrap();
+        followed.until_delivered(&mut reader, 1);
 
         first.kill().unwrap();
         first.wait().unwrap();
@@ -1126,15 +1084,22 @@ mod linux {
         std::fs::remove_dir_all(&scratch.path).unwrap();
         let mut second = publish_in_a_child(&scratch.path, SECOND_PUBLISHER_FIRST);
         let reattached_in = followed.until_reconnected(&mut reader);
-        followed.drain(&mut reader);
+        std::fs::write(
+            scratch.path.join(format!("go-{SECOND_PUBLISHER_FIRST}")),
+            b"",
+        )
+        .unwrap();
+        followed.until_delivered(&mut reader, 2);
         second.kill().unwrap();
         second.wait().unwrap();
 
         assert!(reattached_in < REATTACH_BOUND, "{reattached_in:?}");
-        assert_eq!(followed.gaps, [Cause::Reconnected]);
-        let published: Vec<u32> = (0..RESTART_UPDATES)
-            .chain(SECOND_PUBLISHER_FIRST..SECOND_PUBLISHER_FIRST + RESTART_UPDATES)
-            .collect();
+        let missed = Cause::MissedBeforeAttach {
+            lane: 0,
+            events: u64::from(RESTART_UPDATES),
+        };
+        assert_eq!(followed.gaps, [missed, Cause::Reconnected, missed]);
+        let published = [RESTART_UPDATES, SECOND_PUBLISHER_FIRST + RESTART_UPDATES];
         assert_eq!(followed.versions, published);
     }
 

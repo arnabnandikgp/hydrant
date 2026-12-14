@@ -9,23 +9,18 @@ use {
     },
     crate::pump::SourceState,
     agave_event_system::subscriber::{
-        AvailableStream, StreamExplorer, Subscriber, SubscriberOwner, TryConnectError,
-        TryConnectTypedError, TryRecoverError, TryRecoverTypedError, Typed,
+        AvailableStream, StreamExplorer, Subscriber, TryConnectError, TryConnectTypedError,
+        TryRecoverError, Typed,
     },
     std::{
         ffi::{OsStr, OsString},
         fmt, io,
-        num::NonZeroU32,
         path::{Path, PathBuf},
         time::Instant,
     },
 };
 
 const ATTACH_ATTEMPTS: usize = 3;
-
-/// The owner tag every hydrant reader joins the slot with, and the only one it recovers a slot on: the first four bytes, big endian, of the SHA-256 of `hydrant`.
-/// It names the kind of subscriber, not a reader: the claim on the queue's file already proves that no live reader holds the slot, whatever directory it keeps its state in, so the tag has only to tell a slot a hydrant reader joined from one any other subscriber joined, with no tag or a tag of its own.
-const HYDRANT: SubscriberOwner = SubscriberOwner::new(NonZeroU32::new(0xc1df_c469).unwrap());
 
 /// Why a reader could not attach to a stream.
 ///
@@ -37,8 +32,6 @@ pub enum ConnectError {
     NotPublished,
     /// The stream's one subscriber slot is taken, and not by a hydrant reader that left it: another kind of subscriber is attached.
     SubscriberSlotsExhausted,
-    /// The reader lock says this reader's predecessor may hold the stream's one subscriber slot, and the slot is held by a subscriber that did not join with hydrant's owner tag: a subscriber that is not hydrant took it. The slot is left to it.
-    SlotHeldByAnotherSubscriber,
     /// The stream's schema is not the one of this reader's event.
     SchemaMismatch,
     /// Another reader of the stream, in this process or another, holds the reader lock of this state directory or the claim on the stream's queue, which a reader that keeps its state in another directory takes too.
@@ -54,11 +47,6 @@ impl fmt::Display for ConnectError {
             Self::SubscriberSlotsExhausted => out.write_str(
                 "all subscriber slots of the stream are taken while this reader holds the reader \
                  lock: another kind of subscriber is attached, which is a configuration error",
-            ),
-            Self::SlotHeldByAnotherSubscriber => out.write_str(
-                "the subscriber slot this reader's predecessor may have held is held by a \
-                 subscriber that is not hydrant, and is left to it: another kind of subscriber \
-                 is attached to the stream, which is a configuration error",
             ),
             Self::SchemaMismatch => {
                 out.write_str("the stream has a different schema than this reader")
@@ -82,14 +70,11 @@ impl From<LockError> for ConnectError {
     }
 }
 
-impl From<TryRecoverTypedError> for ConnectError {
-    fn from(error: TryRecoverTypedError) -> Self {
+impl From<TryRecoverError> for ConnectError {
+    fn from(error: TryRecoverError) -> Self {
         match error {
-            TryRecoverTypedError::Recovery(TryRecoverError::OwnerMismatch) => {
-                Self::SlotHeldByAnotherSubscriber
-            }
-            TryRecoverTypedError::Recovery(_) => Self::SubscriberSlotsExhausted,
-            TryRecoverTypedError::SchemaMismatch(_) => Self::SchemaMismatch,
+            TryRecoverError::InvalidSlotIndex => Self::SubscriberSlotsExhausted,
+            TryRecoverError::SchemaMismatch(_) => Self::SchemaMismatch,
         }
     }
 }
@@ -237,7 +222,7 @@ impl Published<'_> {
 type Connected<E> = Option<(Subscriber<Typed<E>>, Joined)>;
 
 /// A reader claims the slot of the queue before it writes its intent, and keeps the claim with the subscriber it makes.
-/// An intent says a slot may have been taken, and the next holder of the reader lock recovers the only slot on that word. A reader killed between its intent and its join leaves the word behind for a slot it never took, which a reader that keeps its state elsewhere may hold by then: the claim is refused for as long as that reader lives, so no slot is recovered from under it, and can be taken once it is dead, when the slot is recovered as its owner left it. A subscriber that is not hydrant may hold it too: the ring refuses to recover a slot that was not joined with hydrant's tag, so that slot is left to its subscriber and the reader is refused.
+/// An intent says a slot may have been taken, and the next holder of the reader lock recovers the only slot on that word. A reader killed between its intent and its join leaves the word behind for a slot it never took, which a reader that keeps its state elsewhere may hold by then: the claim is refused for as long as that reader lives, so no slot is recovered from under it, and can be taken once it is dead, when the slot is recovered as its owner left it. A subscriber that is not hydrant lays no claim, and the slot names no owner, so its slot cannot be told from one a killed reader joined: hydrant must be the stream's only kind of subscriber.
 ///
 /// An attach that makes no subscriber leaves the lock as it found it, and lays no claim: an intent kept after a join that was refused would hand the next holder the slot of the subscriber that refused this one.
 fn connect<E: Assembled>(
@@ -298,25 +283,13 @@ pub(super) fn published<E: Assembled>(events_dir: &Path) -> Result<AvailableStre
         .ok_or(ConnectError::NotPublished)
 }
 
-/// Recovers the only slot as a hydrant reader, so only a slot a hydrant reader joined is taken; any other is left to its subscriber and refused as `SlotHeldByAnotherSubscriber`.
 fn recover<E: Assembled>(stream: AvailableStream) -> Result<Subscriber<Typed<E>>, ConnectError> {
-    // SAFETY: the stream was opened as the queue the reader lock recorded, checked after the open, so the slot is the one the lock speaks for. The ring takes the slot only if its subscriber joined with hydrant's tag, in one compare-and-swap of the slot word that never writes a free slot, and a subscriber that is not hydrant joins with no tag or another, so its slot is refused and left whenever it joined, during the recovery too. A slot with hydrant's tag was joined by a hydrant reader: the held lock proves every earlier reader of this state directory has exited or forgotten its subscriber without releasing it, and the claim this reader holds on the queue's own file, which every reader lays before it joins and keeps while it may hold the slot, proves the same of the readers of every other one, so the slot belongs to no live handle
-    Ok(unsafe {
-        stream
-            .owned_by(HYDRANT)
-            .try_recover_typed::<E>(ONLY_SUBSCRIBER_SLOT)
-    }?)
+    // SAFETY: the stream was opened as the queue the reader lock recorded, checked after the open, so the slot is the one the lock speaks for. The held lock proves every earlier reader of this state directory has exited or forgotten its subscriber without releasing it, and the claim this reader holds on the queue's own file, which every reader lays before it joins and keeps while it may hold the slot, proves the same of the readers of every other one, so no other reader connects, drops or recovers meanwhile. Hydrant is the stream's only kind of subscriber, so the only slot, which a join found taken, belongs to no live handle
+    Ok(unsafe { stream.try_recover_typed::<E>(ONLY_SUBSCRIBER_SLOT) }?)
 }
 
-/// Joins as a hydrant reader: the slot records hydrant's tag in the step that takes it.
 fn join<E: Assembled>(stream: AvailableStream) -> Result<Subscriber<Typed<E>>, ConnectError> {
-    // SAFETY: every publisher of the stream is a `Lane`, whose `publish` sends one update as one batch of at most `MAX_CHUNKS` cells and rejects a larger update before sending
-    unsafe {
-        stream
-            .owned_by(HYDRANT)
-            .try_connect_typed_retained::<E>(E::MAX_PUBLISH_BATCH)
-    }
-    .map_err(ConnectError::from)
+    stream.try_connect_typed::<E>().map_err(ConnectError::from)
 }
 
 #[cfg(test)]
@@ -369,7 +342,7 @@ mod tests {
             super::*,
             crate::ring::{
                 Publishable,
-                toy::{ScratchDir, Toy, ToyHeader, toy_stream, without_forks},
+                toy::{ScratchDir, Toy, toy_stream, without_forks},
                 watcher::RESCAN_PERIOD,
             },
         };
@@ -425,7 +398,7 @@ mod tests {
             });
         }
 
-        /// A subscriber that is not hydrant: it joins through the plain API, with no owner tag.
+        /// A subscriber that is not hydrant: it joins with no claim and no reader lock.
         fn foreign(published: Published<'_>) -> Subscriber<Typed<Toy>> {
             let stream = published.open::<Toy>().unwrap().unwrap();
             stream.try_connect_typed::<Toy>().unwrap()
@@ -517,46 +490,6 @@ mod tests {
 
                 assert!(matches!(while_held, Err(ConnectError::ReaderRunning)));
                 assert!(matches!(once_gone, Ok(Some((_, Joined::Fresh)))));
-            });
-        }
-
-        #[test]
-        fn a_slot_another_subscriber_took_after_a_killed_reader_wrote_its_intent_is_refused_and_left_to_it()
-         {
-            let scratch = ScratchDir::new("attach-foreign-after-intent");
-            let (_system, stream) = toy_stream(&scratch.path);
-            let (watcher, queue) = watcher_of(&scratch);
-            let dirs = RingDirs::from(&scratch.path);
-            let published = Published {
-                events_dir: &scratch.path,
-                watcher: &watcher,
-                queue: &queue,
-            };
-            without_forks(|| {
-                let mut killed = hold(&dirs);
-                killed.lock.begin_attach(&queue).unwrap();
-                drop(killed);
-                let mut foreign = foreign(published);
-                let mut successor = hold(&dirs);
-
-                let refused = connect::<Toy>(published, &mut successor);
-                let again = connect::<Toy>(published, &mut successor);
-
-                assert!(matches!(
-                    refused,
-                    Err(ConnectError::SlotHeldByAnotherSubscriber)
-                ));
-                assert!(matches!(
-                    again,
-                    Err(ConnectError::SlotHeldByAnotherSubscriber)
-                ));
-                assert_eq!(foreign.slot_index(), ONLY_SUBSCRIBER_SLOT);
-                let header = ToyHeader { key: 0, version: 1 };
-                stream.try_lane().unwrap().publish(&header, b"x").unwrap();
-                assert!(
-                    foreign.try_recv().is_ok(),
-                    "the foreign subscriber keeps reading"
-                );
             });
         }
 

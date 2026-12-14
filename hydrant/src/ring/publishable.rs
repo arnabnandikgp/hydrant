@@ -7,7 +7,7 @@ use {
         wincode::{SchemaRead, SchemaWrite, config::DefaultConfig},
         wincode_dynamic::{SchemaDynamic, SerializedSize},
     },
-    std::{mem::size_of, num::NonZeroUsize},
+    std::mem::size_of,
 };
 
 /// An event as the ring carries it: a header that every cell of an update repeats, and data cut over the cells.
@@ -39,11 +39,6 @@ pub trait Publishable: CellEvent {
     const MAX_CHUNKS: u32 = Self::MAX_PAYLOAD.div_ceil(Self::CHUNK_CAPACITY) as u32;
     /// The longest data an update is published with, in bytes: `MAX_PAYLOAD` rounded up to whole cells.
     const LARGEST_UPDATE: usize = Self::MAX_CHUNKS as usize * Self::CHUNK_CAPACITY;
-    /// The most cells sent as one batch, which is one update. Naming it for an event whose `MAX_PAYLOAD` is 0 does not compile.
-    const MAX_PUBLISH_BATCH: NonZeroUsize = match NonZeroUsize::new(Self::MAX_CHUNKS as usize) {
-        Some(batch) => batch,
-        None => panic!("the largest update occupies at least one cell"),
-    };
 
     /// Called for every cell of an update, both when sizing it and when writing it, so it must return the same wire each time.
     fn wire(header: &Self::Header) -> Self::Wire;
@@ -100,23 +95,7 @@ pub(super) const DATA_LENGTH_PREFIX_SIZE: usize = size_of::<u64>();
 
 #[cfg(test)]
 mod tests {
-    use {
-        super::*,
-        crate::ring::toy::{SMALL_TOY_MAX_PAYLOAD, SmallToy, Toy},
-    };
-
-    const RING_CELLS: usize = 1_024;
-
-    #[test]
-    fn an_event_with_small_payloads_publishes_each_update_in_a_batch_that_fits_a_small_ring() {
-        let batch = SmallToy::MAX_PUBLISH_BATCH.get();
-        assert_eq!(
-            batch,
-            SMALL_TOY_MAX_PAYLOAD.div_ceil(SmallToy::CHUNK_CAPACITY)
-        );
-        assert!(batch <= RING_CELLS);
-        assert!(Toy::MAX_PUBLISH_BATCH.get() > RING_CELLS);
-    }
+    use {super::*, crate::ring::toy::Toy};
 
     #[test]
     fn an_event_that_declares_no_bounds_reserves_exactly_its_data() {
