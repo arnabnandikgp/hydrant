@@ -6,15 +6,14 @@
 //! # Pieces
 //!
 //! - [`AccountPublisher`], in [`account_event`]: the validator's side. It publishes an [`AccountHeader`] and the account data into the ring.
-//! - `run`: the daemon, which the `hydrant-solana` binary calls with its arguments. It reads the ring, or a capture file, and serves gRPC, the shared journal and, with the `rdma` feature, the shared journal over RDMA.
+//! - `run`: the daemon, which the `hydrant-solana` binary calls with its arguments. It reads the ring, or a capture file, and serves gRPC, the shared journal and, on Linux, the shared journal over RDMA.
 //! - [`Receiver`], in [`client`]: a reader on the daemon's machine. It attaches to the directory the daemon shares and yields each [`Account`]. Over a `Remote` of `hydrant-rdma` the same receiver reads on another machine.
 //! - [`AccountMeta`] and [`SCHEMA`]: the record type and the schema tag of the daemon's journal, which a reader built on `hydrant` or `hydrant-rdma` names.
 //!
 //! # Features
 //!
-//! - `server`, on by default: the daemon, that is `run`, the binary and the gRPC server, with their dependencies on tokio, tonic and `hydrant-grpc`.
+//! - `server`, on by default: the daemon, that is `run`, the binary, the gRPC server and the RDMA exporter, with their dependencies on tokio, tonic, `hydrant-grpc` and `hydrant-rdma`.
 //!   Without it the crate is the publisher and the reader alone, for a program that only publishes or only reads.
-//! - `rdma`, off by default: `--rdma-listen`, which exports the shared journal to readers on other machines through `hydrant-rdma`. It turns `server` on and links `libibverbs.so.1`. Without it the daemon refuses the flag.
 //!
 //! # Platforms
 //!

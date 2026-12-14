@@ -20,10 +20,8 @@ pub struct Export {
     pub share: PathBuf,
 }
 
-#[cfg(feature = "rdma")]
 pub use exporting::Exported;
 
-#[cfg(feature = "rdma")]
 mod exporting {
     use {
         super::{Export, RdmaPace, ServeConfig, ServeReport, ShutdownSignal, io},
@@ -249,27 +247,3 @@ mod exporting {
         }
     }
 }
-
-/// What the exporter counted. Without the `rdma` feature nothing is ever exported, so there is no such value.
-#[cfg(not(feature = "rdma"))]
-#[derive(Debug)]
-pub enum Exported {}
-
-#[cfg(not(feature = "rdma"))]
-impl Export {
-    /// Fails: the daemon was built without the `rdma` feature. `Args::from_argv` refuses `--rdma-listen` in such a build, so this is not reached.
-    pub fn alongside(
-        self,
-        _process: &ShutdownSignal,
-        _config: ServeConfig,
-        _serve: impl FnOnce(ShutdownSignal, ServeConfig) -> io::Result<ServeReport>,
-    ) -> io::Result<(ServeReport, Exported)> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            format!("cannot export on {}: {NOT_BUILT}", self.addr),
-        ))
-    }
-}
-
-/// Why a daemon built without the `rdma` feature cannot export.
-pub const NOT_BUILT: &str = "this daemon was built without RDMA support; build it with `--features rdma` (cargo build --release -p hydrant-solana --features rdma)";

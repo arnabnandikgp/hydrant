@@ -88,7 +88,7 @@ Build from the repository root (Rust 1.98.1 or later):
 cargo build --release -p hydrant-solana --bins --examples
 ```
 
-On Linux the `rdma` example links `libibverbs.so.1` (package `libibverbs1` on Debian and Ubuntu). The daemon links it only when built with `--features rdma`, and the other examples never do.
+On Linux the `rdma` example and the daemon's RDMA export use `libibverbs.so.1` (package `libibverbs1` on Debian and Ubuntu). The other examples never do.
 
 Serve the bundled capture and read it. This works on any platform. Start a client once the daemon prints `listening on 127.0.0.1:10000`. The first `cargo run` of the daemon builds it again for some seconds, and a client started before that line is refused the connection.
 
@@ -165,10 +165,10 @@ loop {
 
 ## Reading from another machine
 
-With [`hydrant-rdma`](../hydrant-rdma), a program on another machine follows the same journal through a ring the daemon fills with RDMA writes. Build the daemon with the `rdma` feature (Linux, `libibverbs.so.1`) and give it the address of its RDMA interface beside `--share-dir`:
+With [`hydrant-rdma`](../hydrant-rdma), a program on another machine follows the same journal through a ring the daemon fills with RDMA writes. On Linux, with `libibverbs.so.1`, give the daemon the address of its RDMA interface beside `--share-dir`:
 
 ```
-cargo build --release -p hydrant-solana --features rdma
+cargo build --release -p hydrant-solana
 ./target/release/hydrant-solana --events-dir <ledger>/events --listen 127.0.0.1:10000 --share-dir /run/hydrant --rdma-listen 192.168.1.5:9300
 ```
 

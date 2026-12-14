@@ -55,7 +55,7 @@ The two bench programs run in `hydrant-solana/`, so a relative capture path star
 | `--metrics <addr>` | off | Serve `GET /metrics`. See [Metrics](#metrics). |
 | `--pin-pump <cpu>`, `--pin-shards <cpu,...>` | none | CPU affinity on Linux, one CPU per shard in order. A warning elsewhere. |
 | `--share-dir DIR` | off | Share the journal locally. See [Sharing the journal](#sharing-the-journal). |
-| `--rdma-listen <addr>` | off | Export the shared journal over RDMA. Needs `--share-dir`, Linux and a build with `--features rdma`. See [Exporting over RDMA](#exporting-over-rdma). |
+| `--rdma-listen <addr>` | off | Export the shared journal over RDMA. Needs `--share-dir` and Linux. See [Exporting over RDMA](#exporting-over-rdma). |
 | `--rdma-pace spin\|park` | `park` | `spin` keeps the exporter's core busy for the lowest latency. `park` spins 12 µs after the last update, then sleeps until the journal moves. It spins on while a reader's ring is full, until the reader makes room. |
 | `--rdma-secret-file <file>` | none | Admit only RDMA readers that prove this secret: 64 hex characters or 32 raw bytes. |
 | `--journal-bytes N` | 10737418240 (10 GiB) | Journal budget. Sets the replay depth. See [Sizing the journal](#sizing-the-journal). |
@@ -108,11 +108,11 @@ The two bench programs run in `hydrant-solana/`, so a relative capture path star
 `--rdma-listen ADDR` serves the shared journal to readers on other machines from inside the daemon. A reader is an `hydrant_rdma::Remote`, or `hydrant_solana::Receiver::over(Remote::connect(addr)?)` for accounts.
 
 ```
-cargo build --release -p hydrant-solana --features rdma
+cargo build --release -p hydrant-solana
 hydrant-solana --events-dir $EV --share-dir /run/hydrant --listen 127.0.0.1:10000 --rdma-listen 192.168.1.5:9300 --rdma-secret-file /etc/hydrant/rdma.key
 ```
 
-- The `rdma` feature links `libibverbs.so.1` (`libibverbs1` on Debian and Ubuntu). A daemon built without it does not, and refuses `--rdma-listen` with status 2 and the build command. Off Linux the daemon refuses it the same way.
+- The exporter uses `libibverbs.so.1` (`libibverbs1` on Debian and Ubuntu). Off Linux the daemon refuses `--rdma-listen` with status 2 before it starts.
 - `--share-dir` is required: the exporter attaches each reader to the journal shared there. Without `--listen` the daemon serves the shared journal and RDMA, no gRPC.
 - With `--capture` the exporter serves the journal the capture is replayed into. Nothing waits for an RDMA reader: one reads from the newest update when it connects, so give `--pace realtime`, or read from a slot the journal still holds. At the end of the capture the exporter stops as in step 4 of [Stopping and restarting](#stopping-and-restarting).
 - `ADDR` is an address of the RDMA interface, or `0.0.0.0` or `::`: the device is found from each connection's local address. The daemon prints `rdma: listening on <addr>`.

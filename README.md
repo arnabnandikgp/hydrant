@@ -99,14 +99,14 @@ Three parts. The validator and the daemon run on the same machine; clients run a
 2. **The daemon**, `hydrant-solana`, reads the stream, keeps a journal and serves clients. Run it as the validator's user:
 
    ```
-   cargo build --release -p hydrant-solana --features rdma
+   cargo build --release -p hydrant-solana
    ./target/release/hydrant-solana --events-dir <ledger>/events \
        --listen 0.0.0.0:10000 --share-dir /run/hydrant --rdma-listen 10.0.0.5:9300
    ```
 
    - `--listen` serves gRPC.
    - `--share-dir` shares the journal with readers on the same machine.
-   - `--rdma-listen` serves readers on other machines. It needs `--share-dir` and the `rdma` feature, which links `libibverbs.so.1` (`libibverbs1` on Debian and Ubuntu). Without the feature the daemon needs no RDMA library.
+   - `--rdma-listen` serves readers on other machines. It needs `--share-dir`, Linux and `libibverbs.so.1` (`libibverbs1` on Debian and Ubuntu).
 
    Leave out a flag to leave out that way. The daemon restarts without restarting the validator. Flags, TLS, journal sizing, metrics and restarts without losing updates: [running.md](hydrant-solana/docs/running.md).
 

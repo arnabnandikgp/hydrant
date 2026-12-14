@@ -1,7 +1,7 @@
 use {
     super::{
         Endpoint, SERVED_JOURNAL_BYTES, ServeConfig,
-        export::{Export, NOT_BUILT, RdmaPace},
+        export::{Export, RdmaPace},
         launch::{Launch, Origin, Pace, Serving, Stopped},
     },
     crate::{
@@ -65,7 +65,7 @@ pub struct Args {
     /// refuse requests naming these owners, and with --events-dir drop their updates
     #[arg(long, value_name = "key,..", value_delimiter = ',')]
     reject_owners: Option<Vec<Pubkey>>,
-    /// export the shared journal over RDMA to readers calling addr, with --share-dir (Linux, built with --features rdma)
+    /// export the shared journal over RDMA to readers calling addr, with --share-dir (Linux)
     #[arg(long, value_name = "addr")]
     rdma_listen: Option<SocketAddr>,
     /// spin for the lowest RDMA latency or park when idle to give the core up, default park
@@ -230,7 +230,7 @@ fn endpoint(text: &str) -> Result<Endpoint, &'static str> {
 }
 
 impl Args {
-    /// Parses `argv`, program name first. Fails with clap's error for arguments clap refuses, for a gRPC flag given to a daemon that serves the shared journal only, and for `--rdma-listen` without `--share-dir`, in a build without the `rdma` feature or off Linux.
+    /// Parses `argv`, program name first. Fails with clap's error for arguments clap refuses, for a gRPC flag given to a daemon that serves the shared journal only, and for `--rdma-listen` without `--share-dir` or off Linux.
     pub fn from_argv<I>(argv: I) -> Result<Self, clap::Error>
     where
         I: IntoIterator,
@@ -347,9 +347,6 @@ impl Args {
                 ErrorKind::MissingRequiredArgument,
                 "--rdma-listen exports the journal the daemon shares; add --share-dir <dir>",
             ));
-        }
-        if !cfg!(feature = "rdma") {
-            return Err(refusal(format!("--rdma-listen cannot run: {NOT_BUILT}")));
         }
         if !cfg!(target_os = "linux") {
             return Err(refusal(
@@ -827,20 +824,9 @@ mod tests {
         assert!(refused_export(&["--rdma-pace", "fast"]).contains("--rdma-pace"));
     }
 
-    #[cfg(not(feature = "rdma"))]
+    #[cfg(not(target_os = "linux"))]
     #[test]
-    fn a_daemon_built_without_the_rdma_feature_refuses_an_export_and_says_how_to_build_one() {
-        let refused = refused_export(&[]);
-
-        assert!(
-            refused.contains("--rdma-listen") && refused.contains("--features rdma"),
-            "{refused}"
-        );
-    }
-
-    #[cfg(all(feature = "rdma", not(target_os = "linux")))]
-    #[test]
-    fn a_daemon_off_linux_refuses_an_export_though_it_was_built_for_one() {
+    fn a_daemon_off_linux_refuses_an_export() {
         let refused = refused_export(&[]);
 
         assert!(
@@ -849,7 +835,7 @@ mod tests {
         );
     }
 
-    #[cfg(all(feature = "rdma", target_os = "linux"))]
+    #[cfg(target_os = "linux")]
     #[test]
     fn an_export_takes_the_shared_directory_its_pace_and_its_secret_and_parks_by_default() {
         let args = |more: &[&str]| {

@@ -22,26 +22,9 @@ fn the_daemon_refuses_an_export_without_a_share_directory_before_it_starts() {
     assert!(stderr.contains("add --share-dir"), "{stderr}");
 }
 
-#[cfg(not(feature = "rdma"))]
+#[cfg(not(target_os = "linux"))]
 #[test]
-fn the_daemon_built_without_the_rdma_feature_refuses_an_export_and_says_how_to_build_one() {
-    let args = [
-        "--events-dir",
-        "e",
-        "--share-dir",
-        "s",
-        "--rdma-listen",
-        "127.0.0.1:0",
-    ];
-    let (code, stderr) = refusal(&args);
-
-    assert_eq!(code, Some(CLAP_REFUSAL));
-    assert!(stderr.contains("--features rdma"), "{stderr}");
-}
-
-#[cfg(all(feature = "rdma", not(target_os = "linux")))]
-#[test]
-fn the_daemon_off_linux_refuses_an_export_though_it_was_built_for_one() {
+fn the_daemon_off_linux_refuses_an_export() {
     let args = [
         "--events-dir",
         "e",
@@ -56,7 +39,7 @@ fn the_daemon_off_linux_refuses_an_export_though_it_was_built_for_one() {
     assert!(stderr.contains("needs Linux"), "{stderr}");
 }
 
-#[cfg(all(feature = "rdma", target_os = "linux"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn the_daemon_exits_with_status_1_naming_an_rdma_address_another_process_holds() {
     let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -84,7 +67,7 @@ fn the_daemon_exits_with_status_1_naming_an_rdma_address_another_process_holds()
     );
 }
 
-#[cfg(all(feature = "rdma", target_os = "linux"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn a_capture_exported_without_listen_is_replayed_without_grpc_and_the_daemon_exits_at_its_end() {
     use std::{
@@ -131,7 +114,7 @@ fn a_capture_exported_without_listen_is_replayed_without_grpc_and_the_daemon_exi
     assert!(stdout.contains("rdma: Snapshot {"), "{stdout}");
 }
 
-#[cfg(all(feature = "rdma", target_os = "linux"))]
+#[cfg(target_os = "linux")]
 mod temp_path {
     use std::{
         env, fs,
@@ -172,7 +155,7 @@ mod temp_path {
     }
 }
 
-#[cfg(all(feature = "rdma", target_os = "linux"))]
+#[cfg(target_os = "linux")]
 mod device {
     use {
         super::{DAEMON, temp_path::TempPath},
