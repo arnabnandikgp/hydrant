@@ -25,20 +25,9 @@ hydrant is a Rust library for streaming events from one process to many readers 
 
 ### Latency
 
-Time from publish until the client has the update, as p50 / p99.
+![Median latency, publish to client, on a replayed cluster load at 812 updates a second: the shared ring stays at 1.6 to 1.7 µs from 2 to 1,000 clients, while the geyser plugin rises from 11 µs to 7.3 ms](docs/latency.svg)
 
-- Median of 3 runs (5 for the light load at 2 clients).
-- Every client receives every update.
-- The shared ring reader spins on its own core.
-- gRPC figures are for the first client that connected.
-
-Mainnet-sized load: synthetic, 8,300 updates a second, evenly spaced. Sizes come from a mainnet capture: 7.6 KB on average, with about 41 updates a second of 1 MiB.
-
-![p50 and p99 latency on the mainnet-sized load for 2 and 16 clients: the shared ring has the lowest median (2.2 and 2.4 µs), against 8.2 and 18 µs for the geyser plugin](docs/latency-mainnet.svg)
-
-Light load: a 60 s recording of a local 3-node cluster driven by `bench-tps`, replayed at its recorded times: 812 updates a second, 1.1 KB on average, in bursts of about 41.
-
-![p50 and p99 latency on the light load for 2 to 1,000 clients: the shared ring stays at 1.6 to 1.7 µs median while the geyser plugin rises from 11 µs to 7.3 ms](docs/latency-light.svg)
+A 60 s cluster recording replayed at 812 updates a second; every client receives every update. Full results, p99 and a mainnet-sized load: [benchmarks](docs/benchmarks.md).
 
 ### Against the plugin
 
