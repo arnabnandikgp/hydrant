@@ -1,8 +1,11 @@
 use std::{
-    ffi::{c_char, c_int, c_void},
-    mem::{align_of, offset_of, size_of},
+    ffi::{CStr, c_char, c_int, c_void},
+    fmt::Display,
+    io,
+    mem::{self, align_of, offset_of, size_of},
     ops::RangeInclusive,
     ptr,
+    sync::OnceLock,
 };
 
 pub(super) const ACCESS_NONE: c_int = 0;
@@ -339,36 +342,148 @@ const _: () = {
     assert!(offset_of!(IbvQpAttr, rate_limit) == 136);
 };
 
-#[link(name = "libibverbs.so.1", kind = "dylib", modifiers = "+verbatim")]
-unsafe extern "C" {
-    pub(super) fn ibv_get_device_list(num_devices: *mut c_int) -> *mut *mut IbvDevice;
-    pub(super) fn ibv_free_device_list(list: *mut *mut IbvDevice);
-    pub(super) fn ibv_get_device_name(device: *mut IbvDevice) -> *const c_char;
-    pub(super) fn ibv_open_device(device: *mut IbvDevice) -> *mut IbvContext;
-    pub(super) fn ibv_close_device(context: *mut IbvContext) -> c_int;
-    pub(super) fn ibv_query_port(
-        context: *mut IbvContext,
-        port_num: u8,
-        port_attr: *mut IbvPortAttr,
-    ) -> c_int;
-    pub(super) fn ibv_alloc_pd(context: *mut IbvContext) -> *mut IbvPd;
-    pub(super) fn ibv_dealloc_pd(pd: *mut IbvPd) -> c_int;
-    pub(super) fn ibv_reg_mr(
-        pd: *mut IbvPd,
-        addr: *mut c_void,
-        length: usize,
-        access: c_int,
-    ) -> *mut IbvMr;
-    pub(super) fn ibv_dereg_mr(mr: *mut IbvMr) -> c_int;
-    pub(super) fn ibv_create_cq(
+/// The library the verbs below come from. It is opened at run time, when an exporter binds or a device list is first taken, so a binary that holds the crate starts without it.
+const LIBRARY: &CStr = c"libibverbs.so.1";
+
+static VERBS: OnceLock<Result<Verbs, String>> = OnceLock::new();
+
+/// Opens libibverbs and resolves every verb below, once a process, and says on every call whether that worked. `Binding::bind` and `Devices::list` call it; every verb but the device list takes a handle that comes from a device list, so none runs before it succeeded.
+pub(super) fn load() -> io::Result<()> {
+    match VERBS.get_or_init(|| Verbs::open(LIBRARY)) {
+        Ok(_) => Ok(()),
+        Err(missing) => Err(io::Error::new(io::ErrorKind::NotFound, missing.clone())),
+    }
+}
+
+fn verbs() -> &'static Verbs {
+    match VERBS.get() {
+        Some(Ok(verbs)) => verbs,
+        _ => unreachable!("a verb runs only on a handle from a device list, taken after `load`"),
+    }
+}
+
+/// The text of the last `dlopen` or `dlsym` failure on this thread, which it also clears.
+fn dl_error() -> Option<String> {
+    // SAFETY: `dlerror` takes no arguments and only reads the loader's state for this thread
+    let error = unsafe { libc::dlerror() };
+    if error.is_null() {
+        return None;
+    }
+    // SAFETY: a non-null result is a NUL-terminated string the loader keeps until its next call on this thread, and it is copied at once
+    let error = unsafe { CStr::from_ptr(error) };
+    Some(error.to_string_lossy().into_owned())
+}
+
+fn needed(detail: impl Display) -> String {
+    format!(
+        "RDMA needs {} (package libibverbs1 / rdma-core): {detail}",
+        LIBRARY.to_string_lossy()
+    )
+}
+
+/// Declares the verbs taken from the library: a table of their pointers, resolved together when it opens, and a function of each name that calls through its pointer.
+macro_rules! verbs {
+    ($(fn $name:ident($($arg:ident: $ty:ty),* $(,)?) $(-> $ret:ty)?;)*) => {
+        struct Verbs {
+            $($name: unsafe extern "C" fn($($ty),*) $(-> $ret)?,)*
+        }
+
+        impl Verbs {
+            /// Opens the library and resolves every verb, or says what is missing.
+            fn open(library: &CStr) -> Result<Self, String> {
+                // SAFETY: the name is NUL-terminated; the handle is never closed, so the verbs stay loaded for the life of the process
+                let handle =
+                    unsafe { libc::dlopen(library.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
+                if handle.is_null() {
+                    return Err(needed(dl_error().unwrap_or_else(|| {
+                        format!("cannot open {}", library.to_string_lossy())
+                    })));
+                }
+                Ok(Self {
+                    $($name: {
+                        let name = concat!(stringify!($name), "\0");
+                        dl_error();
+                        // SAFETY: the handle is open and the name is NUL-terminated
+                        let symbol = unsafe { libc::dlsym(handle, name.as_ptr().cast()) };
+                        if symbol.is_null() {
+                            return Err(needed(dl_error().unwrap_or_else(|| {
+                                format!("no symbol {}", stringify!($name))
+                            })));
+                        }
+                        // SAFETY: the symbol is the libibverbs function of this name, whose C signature the field states
+                        unsafe {
+                            mem::transmute::<*mut c_void, unsafe extern "C" fn($($ty),*) $(-> $ret)?>(
+                                symbol,
+                            )
+                        }
+                    },)*
+                })
+            }
+        }
+
+        $(
+            pub(super) unsafe fn $name($($arg: $ty),*) $(-> $ret)? {
+                // SAFETY: the caller keeps the contract of the libibverbs function the pointer was resolved to
+                unsafe { (verbs().$name)($($arg),*) }
+            }
+        )*
+    };
+}
+
+verbs! {
+    fn ibv_get_device_list(num_devices: *mut c_int) -> *mut *mut IbvDevice;
+    fn ibv_free_device_list(list: *mut *mut IbvDevice);
+    fn ibv_get_device_name(device: *mut IbvDevice) -> *const c_char;
+    fn ibv_open_device(device: *mut IbvDevice) -> *mut IbvContext;
+    fn ibv_close_device(context: *mut IbvContext) -> c_int;
+    fn ibv_query_port(context: *mut IbvContext, port_num: u8, port_attr: *mut IbvPortAttr) -> c_int;
+    fn ibv_alloc_pd(context: *mut IbvContext) -> *mut IbvPd;
+    fn ibv_dealloc_pd(pd: *mut IbvPd) -> c_int;
+    fn ibv_reg_mr(pd: *mut IbvPd, addr: *mut c_void, length: usize, access: c_int) -> *mut IbvMr;
+    fn ibv_dereg_mr(mr: *mut IbvMr) -> c_int;
+    fn ibv_create_cq(
         context: *mut IbvContext,
         cqe: c_int,
         cq_context: *mut c_void,
         channel: *mut c_void,
         comp_vector: c_int,
     ) -> *mut IbvCq;
-    pub(super) fn ibv_destroy_cq(cq: *mut IbvCq) -> c_int;
-    pub(super) fn ibv_create_qp(pd: *mut IbvPd, attr: *mut IbvQpInitAttr) -> *mut IbvQp;
-    pub(super) fn ibv_modify_qp(qp: *mut IbvQp, attr: *mut IbvQpAttr, mask: c_int) -> c_int;
-    pub(super) fn ibv_destroy_qp(qp: *mut IbvQp) -> c_int;
+    fn ibv_destroy_cq(cq: *mut IbvCq) -> c_int;
+    fn ibv_create_qp(pd: *mut IbvPd, attr: *mut IbvQpInitAttr) -> *mut IbvQp;
+    fn ibv_modify_qp(qp: *mut IbvQp, attr: *mut IbvQpAttr, mask: c_int) -> c_int;
+    fn ibv_destroy_qp(qp: *mut IbvQp) -> c_int;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[cfg_attr(miri, ignore = "miri cannot load a shared library")]
+    fn a_library_that_is_not_there_is_named_with_its_package_and_the_loader_error() {
+        let Err(missing) = Verbs::open(c"libhydrant-no-such-verbs.so.1") else {
+            panic!("a library that is not there was opened");
+        };
+        assert!(
+            missing.starts_with("RDMA needs libibverbs.so.1 (package libibverbs1 / rdma-core): "),
+            "{missing}"
+        );
+        assert!(
+            missing.contains("libhydrant-no-such-verbs.so.1"),
+            "{missing}"
+        );
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "miri cannot load a shared library")]
+    fn a_library_without_the_verbs_is_refused_with_the_first_symbol_it_lacks() {
+        let Err(missing) = Verbs::open(c"libc.so.6") else {
+            panic!("libc was taken for libibverbs");
+        };
+        assert!(
+            missing.starts_with("RDMA needs libibverbs.so.1"),
+            "{missing}"
+        );
+        assert!(missing.contains("ibv_get_device_list"), "{missing}");
+    }
 }

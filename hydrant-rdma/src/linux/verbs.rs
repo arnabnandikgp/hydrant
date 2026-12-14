@@ -214,6 +214,7 @@ struct Devices {
 
 impl Devices {
     fn list() -> io::Result<Self> {
+        ffi::load()?;
         let mut len: c_int = 0;
         // SAFETY: `len` is a valid out-pointer
         let list = unsafe { ffi::ibv_get_device_list(&mut len) };

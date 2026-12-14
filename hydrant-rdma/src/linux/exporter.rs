@@ -1,6 +1,7 @@
 use {
     super::{
         door::{Door, Inside, Limits, MOST_GREETINGS, MOST_SLOT_READERS},
+        ffi,
         reaper::{Linger, Reaper},
         seats::SWITCH_WITHIN,
         serving::{Parted, Serving},
@@ -77,12 +78,13 @@ impl<M: Plain> Binding<M> {
 
     /// Binds the TCP listener that readers call. `addr` is a concrete address of the RDMA interface, or `0.0.0.0` or `::`: the exporter finds the device from the local address of each connection.
     ///
-    /// No RDMA device is opened and the journal is not attached before a reader calls, so the journal need not be served yet. A reader that calls before it is gets [`ConnectError::NotServing`](crate::ConnectError::NotServing).
+    /// No RDMA device is opened and the journal is not attached before a reader calls, so the journal need not be served yet. A reader that calls before it is gets [`ConnectError::NotServing`](crate::ConnectError::NotServing). `libibverbs.so.1` is opened here, so an exporter on a machine without it fails at once and not at its first reader.
     ///
     /// # Errors
     ///
-    /// The error of binding the listener. On platforms other than Linux, always an error of kind `Unsupported`.
+    /// An error of kind `NotFound` that names the library when `libibverbs.so.1` or one of its verbs is missing, or the error of binding the listener. On platforms other than Linux, always an error of kind `Unsupported`.
     pub fn bind(self, addr: impl ToSocketAddrs) -> io::Result<Exporter<M>> {
+        ffi::load()?;
         let addrs: Vec<SocketAddr> = addr.to_socket_addrs()?.collect();
         let listener = TcpListener::bind(&addrs[..]).map_err(|error| {
             io::Error::new(error.kind(), format!("cannot listen on {addrs:?}: {error}"))

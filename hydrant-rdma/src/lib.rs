@@ -12,7 +12,7 @@
 //!
 //! # Platform support
 //!
-//! Linux only. It needs `libibverbs.so.1` at run time and an RDMA NIC that speaks RoCE v2 on both machines.
+//! Linux only. It needs an RDMA NIC that speaks RoCE v2 on both machines, and `libibverbs.so.1`, which it opens at run time, when [`Binding::bind`] binds or [`Dialing::connect`] first looks for a device. A binary that holds the crate builds and starts without the library; those calls then return an error of kind [`NotFound`](std::io::ErrorKind::NotFound) that names it.
 //!
 //! On every other platform the same items exist, so a caller compiles unchanged, and nothing can be exported or read: the builders accept their settings and ignore them, [`Binding::bind`] returns an error of kind [`Unsupported`](std::io::ErrorKind::Unsupported), and [`Dialing::connect`] returns the same error inside [`ConnectError::Io`]. No [`Exporter`] and no [`Remote`] is ever made there.
 //!
