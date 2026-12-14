@@ -11,11 +11,14 @@ use {
         rejecting::{self, Rejection},
     },
     hydrant::{
-        pump::Source,
+        pump::{Source, SourceState},
         ring::RingDirs,
         shutdown::{ShutdownSignal, Signals},
     },
-    std::{fmt, io, path::PathBuf},
+    std::{
+        fmt, io,
+        path::{Path, PathBuf},
+    },
 };
 
 /// The daemon's origin, its settings and the RDMA export it runs beside them, if any.
@@ -141,18 +144,30 @@ fn serve_ring(
     if !cfg!(target_os = "linux") {
         eprintln!("warning: the event system is a no-op off Linux; nothing reaches a reader");
     }
+    let events = dirs.events().to_owned();
     match config.limits.rejected_owners.listed() {
         None => {
             let source = hydrant::ring::live::<AccountUpdate>(dirs).map_err(io::Error::other)?;
-            serving.serve(source, shutdown, config)
+            serving.serve(announced(source, &events), shutdown, config)
         }
         Some(owners) => {
             let rejected = config.discarded.clone();
             let rejection = Rejection { owners, rejected };
             let source = rejecting::live_rejecting(dirs, rejection).map_err(io::Error::other)?;
-            serving.serve(source, shutdown, config)
+            serving.serve(announced(source, &events), shutdown, config)
         }
     }
+}
+
+/// `source`, after saying on standard error that the daemon waits for the stream when the validator has not published it yet, so that a daemon started first is not silent.
+fn announced<S: Source>(source: S, events: &Path) -> S {
+    if source.state() == SourceState::Absent {
+        eprintln!(
+            "waiting for the validator to create the account stream in {}",
+            events.display()
+        );
+    }
+    source
 }
 
 fn served(server: Server) -> io::Result<ServeReport> {

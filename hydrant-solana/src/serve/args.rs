@@ -18,27 +18,29 @@ use {
         mem::take,
         net::SocketAddr,
         num::{NonZeroU32, NonZeroUsize},
-        path::PathBuf,
+        path::{Path, PathBuf},
     },
     tonic::metadata::AsciiMetadataValue,
 };
 
 const USAGE: &str = "\
-hydrant-solana --ledger <dir> [flags]
+hydrant-solana [--ledger <dir>] [flags]
        hydrant-solana --events-dir <dir> [flags]
        hydrant-solana --capture <file> [--pace realtime|max] [--wait-for <n>] [flags]";
 const KIB_BITS: u32 = 10;
 const CAPTURE_WAIT_FOR: usize = 1;
 /// The directory under the ledger where Agave writes its event ring.
 const LEDGER_EVENTS: &str = "events";
+/// The ledger read when no origin is given, the one `agave-validator --ledger` defaults to.
+const DEFAULT_LEDGER: &str = "ledger";
 
 #[derive(Debug, Parser)]
 #[command(name = "hydrant-solana", override_usage = USAGE)]
-#[command(group = ArgGroup::new("origin").required(true).args(["ledger", "events_dir", "capture"]))]
+#[command(group = ArgGroup::new("origin").args(["ledger", "events_dir", "capture"]))]
 // clap takes a doc comment on the struct as the text `--help` opens with, and reads only literal doc strings: this one is built by a macro, so the help stays as it was
 #[doc = concat!("The daemon's command line, parsed. Public only for the workspace's benches.")]
 pub struct Args {
-    /// the validator's ledger directory: read the event ring in its events subdirectory
+    /// the validator's ledger directory: read the event ring in its events subdirectory, default ledger, as agave-validator
     #[arg(long, value_name = "dir")]
     ledger: Option<PathBuf>,
     /// directory of the validator's event ring, for a ring outside the ledger
@@ -253,19 +255,48 @@ impl Args {
         self.launch().run()
     }
 
+    /// Refuses a ledger that is not there, or an events directory whose parent is not, before anything is bound or opened: the daemon would otherwise wait for a stream that can never appear. An events directory that is missing is waited for, since the validator wipes and creates it again at start.
+    ///
+    /// # Errors
+    ///
+    /// The refusal, naming the path, with clap's status for a refused command line.
+    pub fn refuse_a_ledger_that_is_not_there(&self) -> Result<(), clap::Error> {
+        if self.capture.is_some() {
+            return Ok(());
+        }
+        if let Some(events) = &self.events_dir {
+            let parent = match events.parent() {
+                Some(parent) if parent.as_os_str().is_empty() => Path::new("."),
+                Some(parent) => parent,
+                None => return Ok(()),
+            };
+            return match parent.is_dir() {
+                true => Ok(()),
+                false => Err(missing(format!(
+                    "no directory at {}, in which --events-dir {} would be: give --events-dir the validator's events directory",
+                    parent.display(),
+                    events.display()
+                ))),
+            };
+        }
+        match &self.ledger {
+            Some(ledger) if !ledger.is_dir() => Err(missing(format!(
+                "no ledger at {}: give --ledger the directory agave-validator was given as --ledger",
+                ledger.display()
+            ))),
+            None if !Path::new(DEFAULT_LEDGER).is_dir() => Err(missing(format!(
+                "no ledger at {DEFAULT_LEDGER}, the default: pass --ledger the directory agave-validator was given as --ledger"
+            ))),
+            _ => Ok(()),
+        }
+    }
+
     fn launch(self) -> Launch {
         let serving = self.serving();
         let mut config = self.config();
         let export = self.export();
-        let events_dir = (self.ledger)
-            .map(|ledger| ledger.join(LEDGER_EVENTS))
-            .or(self.events_dir);
-        let origin = match (events_dir, self.capture) {
-            (Some(dir), _) => Origin::Ring {
-                dirs: RingDirs::from(dir),
-                serving,
-            },
-            (None, Some(path)) => {
+        let origin = match (self.capture, self.events_dir) {
+            (Some(path), _) => {
                 config.wait_for = self.wait_for.unwrap_or(CAPTURE_WAIT_FOR);
                 Origin::Capture {
                     path,
@@ -273,7 +304,14 @@ impl Args {
                     serving,
                 }
             }
-            (None, None) => unreachable!("clap requires one origin"),
+            (None, events_dir) => {
+                let ledger = || self.ledger.unwrap_or_else(|| DEFAULT_LEDGER.into());
+                let events_dir = events_dir.unwrap_or_else(|| ledger().join(LEDGER_EVENTS));
+                Origin::Ring {
+                    dirs: RingDirs::from(events_dir),
+                    serving,
+                }
+            }
         };
         Launch {
             origin,
@@ -370,9 +408,13 @@ fn refusal(message: String) -> clap::Error {
     Args::command().error(ErrorKind::ArgumentConflict, message)
 }
 
+fn missing(message: String) -> clap::Error {
+    Args::command().error(ErrorKind::ValueValidation, message)
+}
+
 #[cfg(test)]
 mod tests {
-    use {super::*, hydrant::journal::Share, std::path::Path};
+    use {super::*, hydrant::journal::Share};
 
     const BIN: &str = "hydrant-solana";
 
@@ -500,7 +542,6 @@ mod tests {
         assert!(Args::try_parse_from(argv(&["--capture", "c", "--pace", "fast"])).is_err());
         assert!(Args::try_parse_from(argv(&["--events-dir", "e", "--pace", "max"])).is_err());
         assert!(Args::try_parse_from(argv(&["--events-dir", "e", "--wait-for", "1"])).is_err());
-        assert!(Args::try_parse_from(argv(&[])).is_err());
     }
 
     #[test]
@@ -510,7 +551,6 @@ mod tests {
         assert!(refusal_text(&["--events-dir"]).contains("--events-dir"));
         assert!(refusal_text(&["--events-dir", "e", "--pace", "max"]).contains("--pace"));
         assert!(refusal_text(&["--capture", "c", "--events-dir", "e"]).contains("--capture"));
-        assert!(refusal_text(&[]).contains("--events-dir"));
     }
 
     #[test]
@@ -564,7 +604,28 @@ mod tests {
 
             assert!(refused.contains(flag), "{refused}");
         }
-        assert!(refusal_text(&[]).contains("--ledger"));
+    }
+
+    #[test]
+    fn without_an_origin_the_daemon_reads_the_ledger_directory_as_agave_validator_does() {
+        let default = parsed(&[]);
+        let help = Args::command().render_help().to_string();
+
+        match default.origin {
+            Origin::Ring { dirs, serving } => {
+                assert_eq!(dirs.events(), Path::new("ledger/events"));
+                assert_eq!(serving, Serving::Grpc);
+            }
+            Origin::Capture { .. } => panic!("the default ledger serves the live ring"),
+        }
+        assert!(
+            help.contains("default ledger, as agave-validator"),
+            "{help}"
+        );
+        assert!(
+            help.contains("hydrant-solana [--ledger <dir>] [flags]"),
+            "{help}"
+        );
     }
 
     #[test]

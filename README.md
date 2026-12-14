@@ -104,7 +104,7 @@ Three parts. The validator and the daemon run on the same machine; clients run a
        --grpc 0.0.0.0:10000 --shared-ring /run/hydrant --rdma 10.0.0.5:9300
    ```
 
-   - `--ledger` is the validator's ledger: the daemon reads the stream in `<ledger>/events`. `--events-dir <dir>` names the stream's directory instead.
+   - `--ledger` is the validator's ledger, `ledger` by default as for `agave-validator`: the daemon reads the stream in `<ledger>/events` and exits with status 2 at start when the ledger is not there. `--events-dir <dir>` names the stream's directory instead.
    - `--grpc` serves gRPC.
    - `--shared-ring` shares the journal with readers on the same machine.
    - `--rdma` serves readers on other machines. It needs `--shared-ring`, Linux and `libibverbs.so.1` (`libibverbs1` on Debian and Ubuntu).

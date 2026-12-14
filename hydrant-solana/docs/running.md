@@ -37,7 +37,7 @@ It also prints latency percentiles, per client and over all clients. The latency
 
 | command | does |
 |---|---|
-| `hydrant-solana --ledger <dir> [flags]` | Serve the live ring of the validator whose ledger is `<dir>`. |
+| `hydrant-solana [--ledger <dir>] [flags]` | Serve the live ring of the validator whose ledger is `<dir>`, by default `ledger`, as `agave-validator`. |
 | `hydrant-solana --events-dir <dir> [flags]` | Serve the live ring in `<dir>`, for a ring outside a ledger. |
 | `hydrant-solana --capture <file> [--pace max\|realtime] [--wait-for N] [flags]` | Serve a capture, for development. Takes every flag except `--ledger` and `--events-dir`. `--wait-for` counts gRPC subscribers only. |
 | `cargo bench -p hydrant-solana --bench capture_inspect -- <capture>` | Print ordering, burst and lag measurements. |
@@ -49,8 +49,8 @@ The two bench programs run in `hydrant-solana/`, so a relative capture path star
 
 | flag | default | meaning |
 |---|---|---|
-| `--ledger <dir>` | one of `--ledger`, `--events-dir`, `--capture` | Read the live ring Agave writes under its ledger, as `--events-dir <dir>/events`. |
-| `--events-dir <dir>` | one of `--ledger`, `--events-dir`, `--capture` | Read the live ring in `<dir>/event-streams`. |
+| `--ledger <dir>` | `ledger`, as `agave-validator`, when neither `--events-dir` nor `--capture` is given | Read the live ring Agave writes under its ledger, as `--events-dir <dir>/events`. A `<dir>` that is not a directory refuses the start. |
+| `--events-dir <dir>` | none, excludes `--ledger` and `--capture` | Read the live ring in `<dir>/event-streams`. A parent of `<dir>` that is not a directory refuses the start. |
 | `--grpc <addr\|unix://path>` | `127.0.0.1:10000` | Listening address. Repeat for several. All feed the same shards. |
 | `--tls-cert <pem>`, `--tls-key <pem>` | plain TCP | Serve TLS. See [TLS](#tls). |
 | `--x-token <token>` | none | Require this `x-token` header. |
@@ -74,6 +74,8 @@ The two bench programs run in `hydrant-solana/`, so a relative capture path star
 | `--trust-subscription-id` | off | Key subscribers by the client's `x-subscription-id` header instead of the peer IP. Only behind a proxy that sets the header, since a client can send any value. |
 | `--max-streams N` | 128 | Open HTTP/2 streams per connection, advertised as `SETTINGS_MAX_CONCURRENT_STREAMS`. A stream above it is reset with `REFUSED_STREAM` and the connection stays open. |
 
+- A ledger that is not there, or with `--events-dir` a parent directory that is not, refuses the start with status 2, naming the path, before anything is bound: `no ledger at <dir>: give --ledger the directory agave-validator was given as --ledger`.
+- Waiting for the stream: a missing events directory or stream is waited for, with no timeout, since the validator wipes and creates `<ledger>/events` again at start and may start after the daemon. The daemon prints once to standard error `waiting for the validator to create the account stream in <dir>`, and nothing when the stream is already there.
 - The reader lock is `<dir>.hydrant`, `<ledger>/events.hydrant` with `--ledger`, outside the events directory, which the validator wipes at start. A reader also locks the ring's own file, so two servers that reach one events directory by different paths or mounts, and so keep different lock directories, exclude each other in the same way.
 - A `unix://` socket replaces a stale file, gets mode 0660, and is removed when the server stops listening (at once on a stop). It stays plain under TLS.
 - `--x-token` covers `Subscribe`, `SubscribeReplayInfo`, `Ping` and `GetVersion`. A missing or wrong value gets `UNAUTHENTICATED`, "No valid auth token". Without the flag the header is ignored.
@@ -148,6 +150,7 @@ A second signal exits at once with status 1.
 
 | other end | result |
 |---|---|
+| Ledger missing at start | Exits with status 2 naming the path, before anything is bound. |
 | Capture ends | Every stream closes `OK`. Exits with status 0. |
 | Ring unreadable (validator re-created it with another schema, or no free subscriber slot) | Prints the error. Streams get queued messages and `UNAVAILABLE` with the resume slot, so clients reconnect. Exits with status 1 for the supervisor. |
 
