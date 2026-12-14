@@ -37,8 +37,9 @@ It also prints latency percentiles, per client and over all clients. The latency
 
 | command | does |
 |---|---|
-| `hydrant-solana --events-dir <dir> [flags]` | Serve the live ring. |
-| `hydrant-solana --capture <file> [--pace max\|realtime] [--wait-for N] [flags]` | Serve a capture, for development. Takes every flag except `--events-dir`. `--wait-for` counts gRPC subscribers only. |
+| `hydrant-solana --ledger <dir> [flags]` | Serve the live ring of the validator whose ledger is `<dir>`. |
+| `hydrant-solana --events-dir <dir> [flags]` | Serve the live ring in `<dir>`, for a ring outside a ledger. |
+| `hydrant-solana --capture <file> [--pace max\|realtime] [--wait-for N] [flags]` | Serve a capture, for development. Takes every flag except `--ledger` and `--events-dir`. `--wait-for` counts gRPC subscribers only. |
 | `cargo bench -p hydrant-solana --bench capture_inspect -- <capture>` | Print ordering, burst and lag measurements. |
 | `cargo bench -p hydrant-solana --bench capture_replay -- <capture> [--shards N]` | Run the in-process pipeline at full speed and print its report. |
 
@@ -48,7 +49,8 @@ The two bench programs run in `hydrant-solana/`, so a relative capture path star
 
 | flag | default | meaning |
 |---|---|---|
-| `--events-dir <dir>` | required without `--capture` | Read the live ring in `<dir>/event-streams`. |
+| `--ledger <dir>` | one of `--ledger`, `--events-dir`, `--capture` | Read the live ring Agave writes under its ledger, as `--events-dir <dir>/events`. |
+| `--events-dir <dir>` | one of `--ledger`, `--events-dir`, `--capture` | Read the live ring in `<dir>/event-streams`. |
 | `--grpc <addr\|unix://path>` | `127.0.0.1:10000` | Listening address. Repeat for several. All feed the same shards. |
 | `--tls-cert <pem>`, `--tls-key <pem>` | plain TCP | Serve TLS. See [TLS](#tls). |
 | `--x-token <token>` | none | Require this `x-token` header. |
@@ -72,12 +74,12 @@ The two bench programs run in `hydrant-solana/`, so a relative capture path star
 | `--trust-subscription-id` | off | Key subscribers by the client's `x-subscription-id` header instead of the peer IP. Only behind a proxy that sets the header, since a client can send any value. |
 | `--max-streams N` | 128 | Open HTTP/2 streams per connection, advertised as `SETTINGS_MAX_CONCURRENT_STREAMS`. A stream above it is reset with `REFUSED_STREAM` and the connection stays open. |
 
-- The reader lock is `<dir>.hydrant`, outside the events directory, which the validator wipes at start. A reader also locks the ring's own file, so two servers that reach one events directory by different paths or mounts, and so keep different lock directories, exclude each other in the same way.
+- The reader lock is `<dir>.hydrant`, `<ledger>/events.hydrant` with `--ledger`, outside the events directory, which the validator wipes at start. A reader also locks the ring's own file, so two servers that reach one events directory by different paths or mounts, and so keep different lock directories, exclude each other in the same way.
 - A `unix://` socket replaces a stale file, gets mode 0660, and is removed when the server stops listening (at once on a stop). It stays plain under TLS.
 - `--x-token` covers `Subscribe`, `SubscribeReplayInfo`, `Ping` and `GetVersion`. A missing or wrong value gets `UNAUTHENTICATED`, "No valid auth token". Without the flag the header is ignored.
 - `--metrics` runs on its own thread. Other paths get 404. Other methods on `/metrics` get 405.
 - Below the minimum `--journal-bytes`, the server refuses to start and prints the minimum.
-- `--reject-owners` with `--events-dir` also drops updates of those owners before the journal, for every subscriber, counted in `rejected_owner_updates`. `--capture` checks only requests. An empty list adds nothing to the update path.
+- `--reject-owners` on a live ring (`--ledger` or `--events-dir`) also drops updates of those owners before the journal, for every subscriber, counted in `rejected_owner_updates`. `--capture` checks only requests. An empty list adds nothing to the update path.
 - `--max-streams` counts every open stream: `Subscribe`, `Health/Watch` and unary calls in flight. tonic and Go clients queue calls above the advertised limit, so a client that puts more than 128 subscriptions on one connection needs a higher value or more connections.
 - A subscriber is keyed by the peer IP, and the `x-subscription-id` header is ignored. With `--trust-subscription-id` the header is the key when present. A unix socket without a key is not counted.
 
@@ -109,7 +111,7 @@ The two bench programs run in `hydrant-solana/`, so a relative capture path star
 
 ```
 cargo build --release -p hydrant-solana
-hydrant-solana --events-dir $EV --shared-ring /run/hydrant --grpc 127.0.0.1:10000 --rdma 192.168.1.5:9300 --rdma-secret-file /etc/hydrant/rdma.key
+hydrant-solana --ledger $LEDGER --shared-ring /run/hydrant --grpc 127.0.0.1:10000 --rdma 192.168.1.5:9300 --rdma-secret-file /etc/hydrant/rdma.key
 ```
 
 - The exporter uses `libibverbs.so.1` (`libibverbs1` on Debian and Ubuntu). Off Linux the daemon refuses `--rdma` with status 2 before it starts.
@@ -132,7 +134,7 @@ SIGINT or SIGTERM starts a stop. In order, the server:
 3. Releases the reader lock.
 4. With `--rdma`, stops the exporter once every reader took every journaled update and the end of the journal. A reader that has not after a second is sent the end at once, and the exporter stops within about another second.
 
-Until step 3, a new server on the same `--events-dir` exits with status 1: `another reader of this stream holds the reader lock or the claim on the queue`. After it, every old address is free.
+Until step 3, a new server on the same ring exits with status 1: `another reader of this stream holds the reader lock or the claim on the queue`. After it, every old address is free.
 
 While it drains, the old server:
 
@@ -154,7 +156,7 @@ A second signal exits at once with status 1.
 Start the successor when you send the signal, and retry while it is refused:
 
 ```
-kill -TERM "$old"; until hydrant-solana --events-dir …; do sleep 0.01; done
+kill -TERM "$old"; until hydrant-solana --ledger …; do sleep 0.01; done
 ```
 
 - The ring covers only as long as its busiest lane takes to fill (8,192 cells).

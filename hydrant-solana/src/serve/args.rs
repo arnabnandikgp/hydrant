@@ -24,28 +24,34 @@ use {
 };
 
 const USAGE: &str = "\
-hydrant-solana --events-dir <dir> [flags]
+hydrant-solana --ledger <dir> [flags]
+       hydrant-solana --events-dir <dir> [flags]
        hydrant-solana --capture <file> [--pace realtime|max] [--wait-for <n>] [flags]";
 const KIB_BITS: u32 = 10;
 const CAPTURE_WAIT_FOR: usize = 1;
+/// The directory under the ledger where Agave writes its event ring.
+const LEDGER_EVENTS: &str = "events";
 
 #[derive(Debug, Parser)]
 #[command(name = "hydrant-solana", override_usage = USAGE)]
-#[command(group = ArgGroup::new("origin").required(true).args(["events_dir", "capture"]))]
+#[command(group = ArgGroup::new("origin").required(true).args(["ledger", "events_dir", "capture"]))]
 // clap takes a doc comment on the struct as the text `--help` opens with, and reads only literal doc strings: this one is built by a macro, so the help stays as it was
 #[doc = concat!("The daemon's command line, parsed. Public only for the workspace's benches.")]
 pub struct Args {
-    /// directory of the validator's event ring
+    /// the validator's ledger directory: read the event ring in its events subdirectory
+    #[arg(long, value_name = "dir")]
+    ledger: Option<PathBuf>,
+    /// directory of the validator's event ring, for a ring outside the ledger
     #[arg(long, value_name = "dir")]
     events_dir: Option<PathBuf>,
     /// serve a recorded capture instead of the ring
     #[arg(long, value_name = "file")]
     capture: Option<PathBuf>,
     /// replay the capture as recorded or as fast as possible, default max
-    #[arg(long, value_enum, conflicts_with = "events_dir")]
+    #[arg(long, value_enum, conflicts_with_all = ["ledger", "events_dir"])]
     pace: Option<Pace>,
     /// subscribers to wait for before replaying the capture, default 1
-    #[arg(long, value_name = "n", conflicts_with = "events_dir")]
+    #[arg(long, value_name = "n", conflicts_with_all = ["ledger", "events_dir"])]
     wait_for: Option<usize>,
     /// serve gRPC on addr, repeatable
     #[arg(long, value_name = "addr", value_parser = endpoint)]
@@ -62,7 +68,7 @@ pub struct Args {
     /// pin the pump thread to a cpu
     #[arg(long, value_name = "cpu")]
     pin_pump: Option<usize>,
-    /// refuse requests naming these owners, and with --events-dir drop their updates
+    /// refuse requests naming these owners, and from a live ring drop their updates
     #[arg(long, value_name = "key,..", value_delimiter = ',')]
     reject_owners: Option<Vec<Pubkey>>,
     /// export the shared journal over RDMA to readers calling addr, with --shared-ring (Linux)
@@ -251,7 +257,10 @@ impl Args {
         let serving = self.serving();
         let mut config = self.config();
         let export = self.export();
-        let origin = match (self.events_dir, self.capture) {
+        let events_dir = (self.ledger)
+            .map(|ledger| ledger.join(LEDGER_EVENTS))
+            .or(self.events_dir);
+        let origin = match (events_dir, self.capture) {
             (Some(dir), _) => Origin::Ring {
                 dirs: RingDirs::from(dir),
                 serving,
@@ -363,7 +372,7 @@ fn refusal(message: String) -> clap::Error {
 
 #[cfg(test)]
 mod tests {
-    use {super::*, hydrant::journal::Share};
+    use {super::*, hydrant::journal::Share, std::path::Path};
 
     const BIN: &str = "hydrant-solana";
 
@@ -525,6 +534,37 @@ mod tests {
             ]
         );
         assert!(Args::try_parse_from(argv(&["--events-dir", "e", "--grpc", "unix://"])).is_err());
+    }
+
+    #[test]
+    fn the_ledger_names_the_event_ring_agave_writes_in_its_events_directory() {
+        let ledger = parsed(&["--ledger", "/mnt/ledger"]);
+
+        match ledger.origin {
+            Origin::Ring { dirs, serving } => {
+                assert_eq!(dirs.events(), Path::new("/mnt/ledger/events"));
+                assert_eq!(serving, Serving::Grpc);
+            }
+            Origin::Capture { .. } => panic!("--ledger serves the live ring"),
+        }
+    }
+
+    #[test]
+    fn the_ledger_the_events_directory_and_a_capture_exclude_each_other() {
+        for other in [["--events-dir", "e"], ["--capture", "c"]] {
+            let refused = refusal_text(&[&["--ledger", "l"][..], &other].concat());
+
+            assert!(
+                refused.contains("--ledger") && refused.contains(other[0]),
+                "{refused}"
+            );
+        }
+        for (flag, value) in [("--pace", "max"), ("--wait-for", "1")] {
+            let refused = refusal_text(&["--ledger", "l", flag, value]);
+
+            assert!(refused.contains(flag), "{refused}");
+        }
+        assert!(refusal_text(&[]).contains("--ledger"));
     }
 
     #[test]

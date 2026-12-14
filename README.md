@@ -100,23 +100,24 @@ Three parts. The validator and the daemon run on the same machine; clients run a
 
    ```
    cargo build --release -p hydrant-solana
-   ./target/release/hydrant-solana --events-dir <ledger>/events \
+   ./target/release/hydrant-solana --ledger <ledger> \
        --grpc 0.0.0.0:10000 --shared-ring /run/hydrant --rdma 10.0.0.5:9300
    ```
 
+   - `--ledger` is the validator's ledger: the daemon reads the stream in `<ledger>/events`. `--events-dir <dir>` names the stream's directory instead.
    - `--grpc` serves gRPC.
    - `--shared-ring` shares the journal with readers on the same machine.
    - `--rdma` serves readers on other machines. It needs `--shared-ring`, Linux and `libibverbs.so.1` (`libibverbs1` on Debian and Ubuntu).
 
-   Leave out a flag to leave out that way. The daemon restarts without restarting the validator. Flags, TLS, journal sizing, metrics and restarts without losing updates: [running.md](hydrant-solana/docs/running.md).
+   Leave out `--grpc`, `--shared-ring` or `--rdma` to leave out that way. The daemon restarts without restarting the validator. Flags, TLS, journal sizing, metrics and restarts without losing updates: [running.md](hydrant-solana/docs/running.md).
 
 3. **Clients** pick a way to read:
 
    | Way | Client runs | p50, 2 clients | Connect with |
    |---|---|---|---|
-   | gRPC | anywhere | 8.6 µs | any Yellowstone client, at `http://<host>:10000` |
-   | shared ring | on the validator's machine | 2.2 µs | `Receiver::attach_when_serving("/run/hydrant".as_ref())` |
-   | RDMA | another machine with an RDMA NIC | 4.3 µs | `Receiver::over(Remote::connect("10.0.0.5:9300")?)` |
+   | gRPC, `--grpc` | anywhere | 8.6 µs | any Yellowstone client, at `http://<host>:10000` |
+   | shared ring, `--shared-ring` | on the validator's machine | 2.2 µs | `Receiver::attach_when_serving("/run/hydrant".as_ref())` |
+   | RDMA, `--rdma` | another machine with an RDMA NIC | 4.3 µs | `Receiver::over(Remote::connect("10.0.0.5:9300")?)` |
 
    Complete clients: [grpc](hydrant-solana/examples/grpc.rs), [ring](hydrant-solana/examples/ring.rs), [rdma](hydrant-solana/examples/rdma.rs). Every update carries the time it was published, so a client can measure its own latency.
 

@@ -112,7 +112,7 @@ Build `agave-validator` from the branch [`loocapro/hydrant-account-publisher`](h
 
 ```
 AGAVE_EVENTS=accounts.update agave-validator --ledger <ledger> --account-update-stream …
-./hydrant-solana --events-dir <ledger>/events --grpc 127.0.0.1:10000
+./hydrant-solana --ledger <ledger> --grpc 127.0.0.1:10000
 ```
 
 ## Reading over gRPC
@@ -169,7 +169,7 @@ With [`hydrant-rdma`](../hydrant-rdma), a program on another machine follows the
 
 ```
 cargo build --release -p hydrant-solana
-./target/release/hydrant-solana --events-dir <ledger>/events --grpc 127.0.0.1:10000 --shared-ring /run/hydrant --rdma 192.168.1.5:9300
+./target/release/hydrant-solana --ledger <ledger> --grpc 127.0.0.1:10000 --shared-ring /run/hydrant --rdma 192.168.1.5:9300
 ```
 
 The reader differs from the same-machine one by its first line:
