@@ -1,6 +1,6 @@
 //! Reading the daemon's account updates without gRPC: from the journal it shares on the same machine, or from any other [`Source`] of that journal.
 //!
-//! [`Receiver::attach`] opens the directory the daemon was given as `--share-dir`. [`Receiver::over`] takes a source built elsewhere, such as the `Remote` of `hydrant-rdma` on another machine.
+//! [`Receiver::attach`] opens the directory the daemon was given as `--shared-ring`. [`Receiver::over`] takes a source built elsewhere, such as the `Remote` of `hydrant-rdma` on another machine.
 //! The daemon never waits for a receiver: one that falls a whole journal behind is told so with [`Received::Lapped`] and reads on from the oldest update kept.
 pub use hydrant::journal::{AttachError, Cause, Incomplete, NO_COMPLETE_REPLAY};
 use {
@@ -77,7 +77,7 @@ pub struct Receiver<S: Source<AccountMeta> = Follower<AccountMeta>> {
 }
 
 impl Receiver {
-    /// Attaches to the journal a daemon shares in `share_dir`, the directory it was given as `--share-dir`.
+    /// Attaches to the journal a daemon shares in `share_dir`, the directory it was given as `--shared-ring`.
     ///
     /// # Errors
     ///

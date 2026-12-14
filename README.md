@@ -101,12 +101,12 @@ Three parts. The validator and the daemon run on the same machine; clients run a
    ```
    cargo build --release -p hydrant-solana
    ./target/release/hydrant-solana --events-dir <ledger>/events \
-       --listen 0.0.0.0:10000 --share-dir /run/hydrant --rdma-listen 10.0.0.5:9300
+       --grpc 0.0.0.0:10000 --shared-ring /run/hydrant --rdma 10.0.0.5:9300
    ```
 
-   - `--listen` serves gRPC.
-   - `--share-dir` shares the journal with readers on the same machine.
-   - `--rdma-listen` serves readers on other machines. It needs `--share-dir`, Linux and `libibverbs.so.1` (`libibverbs1` on Debian and Ubuntu).
+   - `--grpc` serves gRPC.
+   - `--shared-ring` shares the journal with readers on the same machine.
+   - `--rdma` serves readers on other machines. It needs `--shared-ring`, Linux and `libibverbs.so.1` (`libibverbs1` on Debian and Ubuntu).
 
    Leave out a flag to leave out that way. The daemon restarts without restarting the validator. Flags, TLS, journal sizing, metrics and restarts without losing updates: [running.md](hydrant-solana/docs/running.md).
 
@@ -126,7 +126,7 @@ On Linux, `publish` stands in for the validator:
 
 ```
 cargo run --release -p hydrant-solana --example publish -- /tmp/events
-cargo run --release -p hydrant-solana -- --events-dir /tmp/events --share-dir /tmp/share
+cargo run --release -p hydrant-solana -- --events-dir /tmp/events --shared-ring /tmp/share
 cargo run --release -p hydrant-solana --example ring -- /tmp/share
 ```
 

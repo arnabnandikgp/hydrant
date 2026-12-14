@@ -102,4 +102,4 @@ jobs:
           ulimit -l
           cargo test -p hydrant-rdma --locked -- --include-ignored --test-threads=1
           cargo test -p hydrant-solana --locked --lib a_receiver_over_rdma -- --include-ignored --test-threads=1
-          cargo test -p hydrant-solana --locked --test rdma_listen -- --include-ignored --test-threads=1
+          cargo test -p hydrant-solana --locked --test rdma -- --include-ignored --test-threads=1

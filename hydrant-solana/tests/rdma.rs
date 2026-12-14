@@ -1,4 +1,4 @@
-//! The daemon binary with `--rdma-listen`: refused where it cannot export, and on a machine with an RDMA device serving a `Remote` reader the updates a publisher writes until SIGTERM ends the stream and the daemon.
+//! The daemon binary with `--rdma`: refused where it cannot export, and on a machine with an RDMA device serving a `Remote` reader the updates a publisher writes until SIGTERM ends the stream and the daemon.
 #![cfg(feature = "server")]
 
 use std::process::Command;
@@ -15,11 +15,11 @@ fn refusal(args: &[&str]) -> (Option<i32>, String) {
 }
 
 #[test]
-fn the_daemon_refuses_an_export_without_a_share_directory_before_it_starts() {
-    let (code, stderr) = refusal(&["--events-dir", "e", "--rdma-listen", "127.0.0.1:0"]);
+fn the_daemon_refuses_an_export_without_a_shared_ring_before_it_starts() {
+    let (code, stderr) = refusal(&["--events-dir", "e", "--rdma", "127.0.0.1:0"]);
 
     assert_eq!(code, Some(CLAP_REFUSAL));
-    assert!(stderr.contains("add --share-dir"), "{stderr}");
+    assert!(stderr.contains("add --shared-ring"), "{stderr}");
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -28,9 +28,9 @@ fn the_daemon_off_linux_refuses_an_export() {
     let args = [
         "--events-dir",
         "e",
-        "--share-dir",
+        "--shared-ring",
         "s",
-        "--rdma-listen",
+        "--rdma",
         "127.0.0.1:0",
     ];
     let (code, stderr) = refusal(&args);
@@ -48,13 +48,13 @@ fn the_daemon_exits_with_status_1_naming_an_rdma_address_another_process_holds()
         env!("CARGO_MANIFEST_DIR"),
         "/tests/fixtures/capture-small.bin"
     );
-    let share = temp_path::TempPath::new("rdma-listen-held");
+    let share = temp_path::TempPath::new("rdma-held");
     let args = [
         "--capture",
         capture,
-        "--share-dir",
+        "--shared-ring",
         share.to_str().unwrap(),
-        "--rdma-listen",
+        "--rdma",
         &addr,
     ];
 
@@ -69,7 +69,7 @@ fn the_daemon_exits_with_status_1_naming_an_rdma_address_another_process_holds()
 
 #[cfg(target_os = "linux")]
 #[test]
-fn a_capture_exported_without_listen_is_replayed_without_grpc_and_the_daemon_exits_at_its_end() {
+fn a_capture_exported_without_grpc_is_replayed_and_the_daemon_exits_at_its_end() {
     use std::{
         process::Stdio,
         thread,
@@ -79,16 +79,16 @@ fn a_capture_exported_without_listen_is_replayed_without_grpc_and_the_daemon_exi
         env!("CARGO_MANIFEST_DIR"),
         "/tests/fixtures/capture-small.bin"
     );
-    let share = temp_path::TempPath::new("rdma-listen-capture");
+    let share = temp_path::TempPath::new("rdma-capture");
     let mut daemon = Command::new(DAEMON)
         .args([
             "--capture",
             capture,
-            "--share-dir",
+            "--shared-ring",
             share.to_str().unwrap(),
             "--journal-bytes",
             "1073741824",
-            "--rdma-listen",
+            "--rdma",
             "127.0.0.1:0",
         ])
         .stdout(Stdio::piped())
@@ -204,7 +204,7 @@ mod device {
 
     /// An empty directory of its own under the system's temporary directory, removed when the value drops.
     fn scratch(name: &str) -> TempPath {
-        let dir = TempPath::new(&format!("rdma-listen-{name}"));
+        let dir = TempPath::new(&format!("rdma-{name}"));
         fs::create_dir_all(&*dir).unwrap();
         dir
     }
@@ -479,15 +479,15 @@ mod device {
         let mut daemon = Daemon::start(&[
             "--events-dir",
             events.to_str().unwrap(),
-            "--share-dir",
+            "--shared-ring",
             share.to_str().unwrap(),
-            "--listen",
+            "--grpc",
             "127.0.0.1:0",
             "--metrics",
             "127.0.0.1:0",
             "--journal-bytes",
             JOURNAL_BYTES,
-            "--rdma-listen",
+            "--rdma",
             "0.0.0.0:0",
             "--rdma-secret-file",
             secret_file.to_str().unwrap(),
@@ -542,11 +542,11 @@ mod device {
         let mut daemon = Daemon::start(&[
             "--events-dir",
             events.to_str().unwrap(),
-            "--share-dir",
+            "--shared-ring",
             share.to_str().unwrap(),
             "--journal-bytes",
             JOURNAL_BYTES,
-            "--rdma-listen",
+            "--rdma",
             "0.0.0.0:0",
             "--rdma-secret-file",
             secret_file.to_str().unwrap(),

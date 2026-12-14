@@ -57,7 +57,7 @@
 
   <rect x="900" y="140" width="450" height="90" rx="10" class="green"/>
   <text x="1125" y="178" text-anchor="middle" class="b">JOURNAL</text>
-  <text x="1125" y="202" text-anchor="middle" class="s">a shared memfd with --share-dir</text>
+  <text x="1125" y="202" text-anchor="middle" class="s">a shared memfd with --shared-ring</text>
 
   <path class="w" d="M930 230 V272 H740 V318" marker-end="url(#a)"/>
   <text x="835" y="263" text-anchor="middle" class="p">read</text>
@@ -66,13 +66,13 @@
 
   <rect x="640" y="320" width="200" height="90" rx="10" class="orange"/>
   <text x="740" y="358" text-anchor="middle" class="b">gRPC SHARDS</text>
-  <text x="740" y="382" text-anchor="middle" class="s">--listen</text>
+  <text x="740" y="382" text-anchor="middle" class="s">--grpc</text>
   <rect x="900" y="320" width="170" height="90" rx="10" class="green"/>
-  <text x="985" y="358" text-anchor="middle" class="b">SHARE DIR</text>
-  <text x="985" y="382" text-anchor="middle" class="s">--share-dir</text>
+  <text x="985" y="358" text-anchor="middle" class="b">SHARED RING</text>
+  <text x="985" y="382" text-anchor="middle" class="s">--shared-ring</text>
   <rect x="1160" y="320" width="190" height="90" rx="10" class="orange"/>
   <text x="1255" y="358" text-anchor="middle" class="b">RDMA EXPORTER</text>
-  <text x="1255" y="382" text-anchor="middle" class="s">--rdma-listen</text>
+  <text x="1255" y="382" text-anchor="middle" class="s">--rdma</text>
   <path class="w" d="M1070 365 H1158" marker-end="url(#a)"/>
   <text x="1114" y="353" text-anchor="middle" class="p">follows</text>
 

@@ -21,7 +21,7 @@
 //!
 //! # Example
 //!
-//! A program on the daemon's machine prints every account update. The daemon was started with `--share-dir /tmp/share`.
+//! A program on the daemon's machine prints every account update. The daemon was started with `--shared-ring /tmp/share`.
 //!
 //! ```no_run
 //! use hydrant_solana::{Received, Receiver};
@@ -46,7 +46,7 @@
 //! - `hydrant-solana/README.md`: measurements against the geyser plugin, a quick start, and reading over gRPC, from the same machine and from another machine.
 //! - `hydrant-solana/docs/`: `running.md` for flags, TLS, journal sizing and metrics, `grpc.md` for what the gRPC server supports, `architecture.md` for how the daemon works.
 //! - `INVARIANTS.md` at the repository root: every operation that could panic outside tests, and why it cannot.
-//! - `hydrant-solana/examples/`: `publish.rs` stands in for a validator, `grpc.rs` and `ring.rs` are complete readers, and `rdma.rs` reads the journal from another machine, and shows as library code the exporter `--rdma-listen` runs.
+//! - `hydrant-solana/examples/`: `publish.rs` stands in for a validator, `grpc.rs` and `ring.rs` are complete readers, and `rdma.rs` reads the journal from another machine, and shows as library code the exporter `--rdma` runs.
 #![warn(missing_docs)]
 
 mod account;
