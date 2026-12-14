@@ -114,7 +114,7 @@ cargo build --release -p hydrant-solana
 hydrant-solana --ledger $LEDGER --shared-ring /run/hydrant --grpc 127.0.0.1:10000 --rdma 192.168.1.5:9300 --rdma-secret-file /etc/hydrant/rdma.key
 ```
 
-- The exporter uses `libibverbs.so.1` (`libibverbs1` on Debian and Ubuntu). Off Linux the daemon refuses `--rdma` with status 2 before it starts.
+- The exporter uses `libibverbs.so.1` (`libibverbs1` on Debian and Ubuntu), opened only when `--rdma` is given: a daemon without it starts, and one given `--rdma` on a machine without it stops at start with an error that names the package. Off Linux the daemon refuses `--rdma` with status 2 before it starts.
 - `--shared-ring` is required: the exporter attaches each reader to the journal shared there. Without `--grpc` the daemon serves the shared journal and RDMA, no gRPC.
 - With `--capture` the exporter serves the journal the capture is replayed into. Nothing waits for an RDMA reader: one reads from the newest update when it connects, so give `--pace realtime`, or read from a slot the journal still holds. At the end of the capture the exporter stops as in step 4 of [Stopping and restarting](#stopping-and-restarting).
 - `ADDR` is an address of the RDMA interface, or `0.0.0.0` or `::`: the device is found from each connection's local address. The daemon prints `rdma: listening on <addr>`.
