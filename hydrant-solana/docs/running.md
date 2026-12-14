@@ -9,7 +9,7 @@ Live ring (Linux). Start the publisher first. It creates the stream. Start a cli
 ```
 EV=/tmp/hydrant-events    # must not hold a stream yet
 cargo run --release -p hydrant-solana --example publish -- $EV
-cargo run --release -p hydrant-solana --bin hydrant-solana -- --events-dir $EV --listen 127.0.0.1:10000 --metrics 127.0.0.1:10001
+cargo run --release -p hydrant-solana --bin hydrant-solana -- --events-dir $EV --grpc 127.0.0.1:10000 --metrics 127.0.0.1:10001
 cargo run --release -p hydrant-solana --example grpc
 ```
 
@@ -37,8 +37,9 @@ It also prints latency percentiles, per client and over all clients. The latency
 
 | command | does |
 |---|---|
-| `hydrant-solana --events-dir <dir> [flags]` | Serve the live ring. |
-| `hydrant-solana --capture <file> [--pace max\|realtime] [--wait-for N] [flags]` | Serve a capture, for development. Takes every flag except `--events-dir`. `--wait-for` counts gRPC subscribers only. |
+| `hydrant-solana --ledger <dir> [flags]` | Serve the live ring of the validator whose ledger is `<dir>`. |
+| `hydrant-solana --events-dir <dir> [flags]` | Serve the live ring in `<dir>`, for a ring outside a ledger. |
+| `hydrant-solana --capture <file> [--pace max\|realtime] [--wait-for N] [flags]` | Serve a capture, for development. Takes every flag except `--ledger` and `--events-dir`. `--wait-for` counts gRPC subscribers only. |
 | `cargo bench -p hydrant-solana --bench capture_inspect -- <capture>` | Print ordering, burst and lag measurements. |
 | `cargo bench -p hydrant-solana --bench capture_replay -- <capture> [--shards N]` | Run the in-process pipeline at full speed and print its report. |
 
@@ -48,14 +49,15 @@ The two bench programs run in `hydrant-solana/`, so a relative capture path star
 
 | flag | default | meaning |
 |---|---|---|
-| `--events-dir <dir>` | required without `--capture` | Read the live ring in `<dir>/event-streams`. |
-| `--listen <addr\|unix://path>` | `127.0.0.1:10000` | Listening address. Repeat for several. All feed the same shards. |
+| `--ledger <dir>` | one of `--ledger`, `--events-dir`, `--capture` | Read the live ring Agave writes under its ledger, as `--events-dir <dir>/events`. |
+| `--events-dir <dir>` | one of `--ledger`, `--events-dir`, `--capture` | Read the live ring in `<dir>/event-streams`. |
+| `--grpc <addr\|unix://path>` | `127.0.0.1:10000` | Listening address. Repeat for several. All feed the same shards. |
 | `--tls-cert <pem>`, `--tls-key <pem>` | plain TCP | Serve TLS. See [TLS](#tls). |
 | `--x-token <token>` | none | Require this `x-token` header. |
 | `--metrics <addr>` | off | Serve `GET /metrics`. See [Metrics](#metrics). |
 | `--pin-pump <cpu>`, `--pin-shards <cpu,...>` | none | CPU affinity on Linux, one CPU per shard in order. A warning elsewhere. |
-| `--share-dir DIR` | off | Share the journal locally. See [Sharing the journal](#sharing-the-journal). |
-| `--rdma-listen <addr>` | off | Export the shared journal over RDMA. Needs `--share-dir`, Linux and a build with `--features rdma`. See [Exporting over RDMA](#exporting-over-rdma). |
+| `--shared-ring DIR` | off | Share the journal locally. See [Sharing the journal](#sharing-the-journal). |
+| `--rdma <addr>` | off | Export the shared journal over RDMA. Needs `--shared-ring` and Linux. See [Exporting over RDMA](#exporting-over-rdma). |
 | `--rdma-pace spin\|park` | `park` | `spin` keeps the exporter's core busy for the lowest latency. `park` spins 12 µs after the last update, then sleeps until the journal moves. It spins on while a reader's ring is full, until the reader makes room. |
 | `--rdma-secret-file <file>` | none | Admit only RDMA readers that prove this secret: 64 hex characters or 32 raw bytes. |
 | `--journal-bytes N` | 10737418240 (10 GiB) | Journal budget. Sets the replay depth. See [Sizing the journal](#sizing-the-journal). |
@@ -72,26 +74,26 @@ The two bench programs run in `hydrant-solana/`, so a relative capture path star
 | `--trust-subscription-id` | off | Key subscribers by the client's `x-subscription-id` header instead of the peer IP. Only behind a proxy that sets the header, since a client can send any value. |
 | `--max-streams N` | 128 | Open HTTP/2 streams per connection, advertised as `SETTINGS_MAX_CONCURRENT_STREAMS`. A stream above it is reset with `REFUSED_STREAM` and the connection stays open. |
 
-- The reader lock is `<dir>.hydrant`, outside the events directory, which the validator wipes at start. A reader also locks the ring's own file, so two servers that reach one events directory by different paths or mounts, and so keep different lock directories, exclude each other in the same way.
+- The reader lock is `<dir>.hydrant`, `<ledger>/events.hydrant` with `--ledger`, outside the events directory, which the validator wipes at start. A reader also locks the ring's own file, so two servers that reach one events directory by different paths or mounts, and so keep different lock directories, exclude each other in the same way.
 - A `unix://` socket replaces a stale file, gets mode 0660, and is removed when the server stops listening (at once on a stop). It stays plain under TLS.
 - `--x-token` covers `Subscribe`, `SubscribeReplayInfo`, `Ping` and `GetVersion`. A missing or wrong value gets `UNAUTHENTICATED`, "No valid auth token". Without the flag the header is ignored.
 - `--metrics` runs on its own thread. Other paths get 404. Other methods on `/metrics` get 405.
 - Below the minimum `--journal-bytes`, the server refuses to start and prints the minimum.
-- `--reject-owners` with `--events-dir` also drops updates of those owners before the journal, for every subscriber, counted in `rejected_owner_updates`. `--capture` checks only requests. An empty list adds nothing to the update path.
+- `--reject-owners` on a live ring (`--ledger` or `--events-dir`) also drops updates of those owners before the journal, for every subscriber, counted in `rejected_owner_updates`. `--capture` checks only requests. An empty list adds nothing to the update path.
 - `--max-streams` counts every open stream: `Subscribe`, `Health/Watch` and unary calls in flight. tonic and Go clients queue calls above the advertised limit, so a client that puts more than 128 subscriptions on one connection needs a higher value or more connections.
 - A subscriber is keyed by the peer IP, and the `x-subscription-id` header is ignored. With `--trust-subscription-id` the header is the key when present. A unix socket without a key is not counted.
 
 ### Sharing the journal
 
-`--share-dir DIR` (Linux only) backs the journal with a sealed memfd, published as the symlink `DIR/journal` to `/proc/<pid>/fd/<n>`. A clean end removes it.
+`--shared-ring DIR` (Linux only) backs the journal with a sealed memfd, published as the symlink `DIR/journal` to `/proc/<pid>/fd/<n>`. A clean end removes it.
 
 | flags | runs |
 |---|---|
-| neither `--listen` nor `--share-dir` | gRPC on `127.0.0.1:10000` |
-| `--share-dir` | Pump, journal and metrics only. gRPC-only options are refused: `--pin-shards`, limits, quotas, `--x-token`, TLS. With `--capture`, also `--wait-for` and `--reject-owners`, which act on gRPC subscribers only: the capture is replayed at once and the daemon exits with status 0 at its end. |
+| neither `--grpc` nor `--shared-ring` | gRPC on `127.0.0.1:10000` |
+| `--shared-ring` | Pump, journal and metrics only. gRPC-only options are refused: `--pin-shards`, limits, quotas, `--x-token`, TLS. With `--capture`, also `--wait-for` and `--reject-owners`, which act on gRPC subscribers only: the capture is replayed at once and the daemon exits with status 0 at its end. |
 | both | Both. |
 
-`--rdma-listen` adds the RDMA exporter to either mode.
+`--rdma` adds the RDMA exporter to either mode.
 
 - Readers must share the daemon's user, machine and pid namespace. `DIR/journal` and `DIR/bell` link into `/proc/<pid>/fd`.
 - The journal file has mode `0400` and the bell `0600`, so a reader opens the journal read-only and cannot map it for writing. Both are sealed against resizing and against further seals.
@@ -101,19 +103,19 @@ The two bench programs run in `hydrant-solana/`, so a relative capture path star
 - A reader never slows the daemon. The daemon never waits for it.
 - A reader a whole journal behind gets `Lapped` and resumes at the oldest retained update.
 - A killed daemon leaves dangling links until the next start replaces them. The `ring` example waits for that start.
-- Without `--listen`, `--metrics` is bound before the journal is published, so an address in use refuses the start with status 1 and leaves the links of a daemon still serving `DIR` as they were.
+- Without `--grpc`, `--metrics` is bound before the journal is published, so an address in use refuses the start with status 1 and leaves the links of a daemon still serving `DIR` as they were.
 
 ### Exporting over RDMA
 
-`--rdma-listen ADDR` serves the shared journal to readers on other machines from inside the daemon. A reader is an `hydrant_rdma::Remote`, or `hydrant_solana::Receiver::over(Remote::connect(addr)?)` for accounts.
+`--rdma ADDR` serves the shared journal to readers on other machines from inside the daemon. A reader is an `hydrant_rdma::Remote`, or `hydrant_solana::Receiver::over(Remote::connect(addr)?)` for accounts.
 
 ```
-cargo build --release -p hydrant-solana --features rdma
-hydrant-solana --events-dir $EV --share-dir /run/hydrant --listen 127.0.0.1:10000 --rdma-listen 192.168.1.5:9300 --rdma-secret-file /etc/hydrant/rdma.key
+cargo build --release -p hydrant-solana
+hydrant-solana --ledger $LEDGER --shared-ring /run/hydrant --grpc 127.0.0.1:10000 --rdma 192.168.1.5:9300 --rdma-secret-file /etc/hydrant/rdma.key
 ```
 
-- The `rdma` feature links `libibverbs.so.1` (`libibverbs1` on Debian and Ubuntu). A daemon built without it does not, and refuses `--rdma-listen` with status 2 and the build command. Off Linux the daemon refuses it the same way.
-- `--share-dir` is required: the exporter attaches each reader to the journal shared there. Without `--listen` the daemon serves the shared journal and RDMA, no gRPC.
+- The exporter uses `libibverbs.so.1` (`libibverbs1` on Debian and Ubuntu). Off Linux the daemon refuses `--rdma` with status 2 before it starts.
+- `--shared-ring` is required: the exporter attaches each reader to the journal shared there. Without `--grpc` the daemon serves the shared journal and RDMA, no gRPC.
 - With `--capture` the exporter serves the journal the capture is replayed into. Nothing waits for an RDMA reader: one reads from the newest update when it connects, so give `--pace realtime`, or read from a slot the journal still holds. At the end of the capture the exporter stops as in step 4 of [Stopping and restarting](#stopping-and-restarting).
 - `ADDR` is an address of the RDMA interface, or `0.0.0.0` or `::`: the device is found from each connection's local address. The daemon prints `rdma: listening on <addr>`.
 - The address is bound before the reader lock is taken. One still in use after 1 s refuses the start with status 1: `cannot listen on [<addr>]: ...`. The second covers a predecessor that is closing it.
@@ -127,12 +129,12 @@ hydrant-solana --events-dir $EV --share-dir /run/hydrant --listen 127.0.0.1:1000
 
 SIGINT or SIGTERM starts a stop. In order, the server:
 
-1. Closes every listener (`--listen`, `--metrics`, `--rdma-listen`) and removes `unix://` socket files. The RDMA listener closes within 20 ms.
+1. Closes every listener (`--grpc`, `--metrics`, `--rdma`) and removes `unix://` socket files. The RDMA listener closes within 20 ms.
 2. Stops reading the ring, journals every update it already read, and closes the journal.
 3. Releases the reader lock.
-4. With `--rdma-listen`, stops the exporter once every reader took every journaled update and the end of the journal. A reader that has not after a second is sent the end at once, and the exporter stops within about another second.
+4. With `--rdma`, stops the exporter once every reader took every journaled update and the end of the journal. A reader that has not after a second is sent the end at once, and the exporter stops within about another second.
 
-Until step 3, a new server on the same `--events-dir` exits with status 1: `another reader of this stream holds the reader lock or the claim on the queue`. After it, every old address is free.
+Until step 3, a new server on the same ring exits with status 1: `another reader of this stream holds the reader lock or the claim on the queue`. After it, every old address is free.
 
 While it drains, the old server:
 
@@ -154,13 +156,13 @@ A second signal exits at once with status 1.
 Start the successor when you send the signal, and retry while it is refused:
 
 ```
-kill -TERM "$old"; until hydrant-solana --events-dir …; do sleep 0.01; done
+kill -TERM "$old"; until hydrant-solana --ledger …; do sleep 0.01; done
 ```
 
 - The ring covers only as long as its busiest lane takes to fill (8,192 cells).
 - A non-reading client keeps the old process alive the full 5 s. The retry keeps the ring read meanwhile.
 - A successor started after the exit loses what was published meanwhile, reported as `dropped`.
-- With `--rdma-listen`, the successor binds the same address as soon as the old server closed it in step 1, so it never waits on the old exporter. RDMA readers get every update the old server journaled, then `Ended`. They connect again (refused until the successor is bound) and read from the successor's newest update. The successor's journal holds only what it read itself, so a reader that seeks to a slot it missed gets `Incomplete` when that slot started before the successor did.
+- With `--rdma`, the successor binds the same address as soon as the old server closed it in step 1, so it never waits on the old exporter. RDMA readers get every update the old server journaled, then `Ended`. They connect again (refused until the successor is bound) and read from the successor's newest update. The successor's journal holds only what it read itself, so a reader that seeks to a slot it missed gets `Incomplete` when that slot started before the successor did.
 - Replacing a daemon built before the ring's owner tag ([UPSTREAM.md](../../UPSTREAM.md#validator)) needs one validator restart: the successor refuses the slot the older daemon joined without a tag, with `SlotHeldByAnotherSubscriber`, until the validator creates the stream again.
 
 systemd: run two instances of a template unit with `Restart=on-failure` and `RestartSec=10ms` in `[Service]` and `StartLimitIntervalSec=0` in `[Unit]`. Restart with `systemctl kill --signal=TERM hydrant@a; systemctl start hydrant@b`. Plain `systemctl restart` waits for the exit.
@@ -295,7 +297,7 @@ Close reasons: `gap`, `lagged`, `overrun`, `incomplete`, `shutdown`, `source_exh
 
 ### RDMA
 
-With `--rdma-listen`, read from the exporter at each scrape. They follow `hydrant_rdma::Snapshot`.
+With `--rdma`, read from the exporter at each scrape. They follow `hydrant_rdma::Snapshot`.
 
 | series | type | meaning |
 |---|---|---|
@@ -318,4 +320,4 @@ On exit: `ServeReport { pump: PumpReport { .. }, shards: [ShardReport { .. }, ..
 - **PumpReport:** `events`, `bytes` appended. `by_cause` gap records, in `hydrant_gaps_total` order (`torn`, `reconnected`, `dropped`, `missed_before_attach`, `publisher_gone`, `abandoned`). `lost` accounts. `rejected_cells`.
 - **ShardReport:** `routed` events (read by the shard and matched against its sessions' filters, whether or not any matched). `overruns` (journal overran the cursor). `gaps` seen. `lagged` closes. `evicted` stalled-stream resets. `replaced` subscriptions (a stream's first subscribing request counts, since it opens with an empty one; a request refused for its `from_slot` does not).
 - A dormant shard reads no record, so its `routed`, `overruns` and `gaps` stay zero.
-- **rdma:** with `--rdma-listen`, a second line `rdma: Snapshot { .. }` holds the exporter's counts, named as the [`hydrant_rdma_*` series](#rdma). `readers` is 0 once the exporter stopped.
+- **rdma:** with `--rdma`, a second line `rdma: Snapshot { .. }` holds the exporter's counts, named as the [`hydrant_rdma_*` series](#rdma). `readers` is 0 once the exporter stopped.

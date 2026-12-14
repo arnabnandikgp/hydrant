@@ -1,7 +1,7 @@
 use {
     super::{
         Endpoint, SERVED_JOURNAL_BYTES, ServeConfig,
-        export::{Export, NOT_BUILT, RdmaPace},
+        export::{Export, RdmaPace},
         launch::{Launch, Origin, Pace, Serving, Stopped},
     },
     crate::{
@@ -24,35 +24,41 @@ use {
 };
 
 const USAGE: &str = "\
-hydrant-solana --events-dir <dir> [flags]
+hydrant-solana --ledger <dir> [flags]
+       hydrant-solana --events-dir <dir> [flags]
        hydrant-solana --capture <file> [--pace realtime|max] [--wait-for <n>] [flags]";
 const KIB_BITS: u32 = 10;
 const CAPTURE_WAIT_FOR: usize = 1;
+/// The directory under the ledger where Agave writes its event ring.
+const LEDGER_EVENTS: &str = "events";
 
 #[derive(Debug, Parser)]
 #[command(name = "hydrant-solana", override_usage = USAGE)]
-#[command(group = ArgGroup::new("origin").required(true).args(["events_dir", "capture"]))]
+#[command(group = ArgGroup::new("origin").required(true).args(["ledger", "events_dir", "capture"]))]
 // clap takes a doc comment on the struct as the text `--help` opens with, and reads only literal doc strings: this one is built by a macro, so the help stays as it was
 #[doc = concat!("The daemon's command line, parsed. Public only for the workspace's benches.")]
 pub struct Args {
-    /// directory of the validator's event ring
+    /// the validator's ledger directory: read the event ring in its events subdirectory
+    #[arg(long, value_name = "dir")]
+    ledger: Option<PathBuf>,
+    /// directory of the validator's event ring, for a ring outside the ledger
     #[arg(long, value_name = "dir")]
     events_dir: Option<PathBuf>,
     /// serve a recorded capture instead of the ring
     #[arg(long, value_name = "file")]
     capture: Option<PathBuf>,
     /// replay the capture as recorded or as fast as possible, default max
-    #[arg(long, value_enum, conflicts_with = "events_dir")]
+    #[arg(long, value_enum, conflicts_with_all = ["ledger", "events_dir"])]
     pace: Option<Pace>,
     /// subscribers to wait for before replaying the capture, default 1
-    #[arg(long, value_name = "n", conflicts_with = "events_dir")]
+    #[arg(long, value_name = "n", conflicts_with_all = ["ledger", "events_dir"])]
     wait_for: Option<usize>,
     /// serve gRPC on addr, repeatable
     #[arg(long, value_name = "addr", value_parser = endpoint)]
-    listen: Vec<Endpoint>,
+    grpc: Vec<Endpoint>,
     /// share the journal with same-box followers (Linux only)
     #[arg(long, value_name = "dir")]
-    share_dir: Option<PathBuf>,
+    shared_ring: Option<PathBuf>,
     /// journal memory budget in bytes
     #[arg(long, value_name = "n", default_value_t = SERVED_JOURNAL_BYTES)]
     journal_bytes: usize,
@@ -62,20 +68,20 @@ pub struct Args {
     /// pin the pump thread to a cpu
     #[arg(long, value_name = "cpu")]
     pin_pump: Option<usize>,
-    /// refuse requests naming these owners, and with --events-dir drop their updates
+    /// refuse requests naming these owners, and from a live ring drop their updates
     #[arg(long, value_name = "key,..", value_delimiter = ',')]
     reject_owners: Option<Vec<Pubkey>>,
-    /// export the shared journal over RDMA to readers calling addr, with --share-dir (Linux, built with --features rdma)
+    /// export the shared journal over RDMA to readers calling addr, with --shared-ring (Linux)
     #[arg(long, value_name = "addr")]
-    rdma_listen: Option<SocketAddr>,
+    rdma: Option<SocketAddr>,
     /// spin for the lowest RDMA latency or park when idle to give the core up, default park
-    #[arg(long, value_enum, requires = "rdma_listen")]
+    #[arg(long, value_enum, requires = "rdma")]
     rdma_pace: Option<RdmaPace>,
     /// file of the secret every RDMA reader must prove: 64 hex characters or 32 bytes
-    #[arg(long, value_name = "file", requires = "rdma_listen")]
+    #[arg(long, value_name = "file", requires = "rdma")]
     rdma_secret_file: Option<PathBuf>,
     #[command(flatten)]
-    grpc: GrpcOptions,
+    grpc_options: GrpcOptions,
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -230,7 +236,7 @@ fn endpoint(text: &str) -> Result<Endpoint, &'static str> {
 }
 
 impl Args {
-    /// Parses `argv`, program name first. Fails with clap's error for arguments clap refuses, for a gRPC flag given to a daemon that serves the shared journal only, and for `--rdma-listen` without `--share-dir`, in a build without the `rdma` feature or off Linux.
+    /// Parses `argv`, program name first. Fails with clap's error for arguments clap refuses, for a gRPC flag given to a daemon that serves the shared journal only, and for `--rdma` without `--shared-ring` or off Linux.
     pub fn from_argv<I>(argv: I) -> Result<Self, clap::Error>
     where
         I: IntoIterator,
@@ -251,7 +257,10 @@ impl Args {
         let serving = self.serving();
         let mut config = self.config();
         let export = self.export();
-        let origin = match (self.events_dir, self.capture) {
+        let events_dir = (self.ledger)
+            .map(|ledger| ledger.join(LEDGER_EVENTS))
+            .or(self.events_dir);
+        let origin = match (events_dir, self.capture) {
             (Some(dir), _) => Origin::Ring {
                 dirs: RingDirs::from(dir),
                 serving,
@@ -274,7 +283,7 @@ impl Args {
     }
 
     fn export(&self) -> Option<Export> {
-        let (addr, share) = self.rdma_listen.zip(self.share_dir.clone())?;
+        let (addr, share) = self.rdma.zip(self.shared_ring.clone())?;
         Some(Export {
             addr,
             pace: self.rdma_pace.unwrap_or(RdmaPace::Park),
@@ -286,26 +295,26 @@ impl Args {
     fn config(&self) -> ServeConfig {
         let mut config = crate::serve::defaults();
         config.journal.budget = self.journal_bytes;
-        if let Some(dir) = &self.share_dir {
+        if let Some(dir) = &self.shared_ring {
             config.journal = take(&mut config.journal)
                 .shared_at(dir, SCHEMA)
                 .expect("the account ring is shareable");
         }
         config.metrics = self.metrics;
         config.pump_cpu = self.pin_pump;
-        if !self.listen.is_empty() {
-            config.listen = self.listen.clone();
+        if !self.grpc.is_empty() {
+            config.listen = self.grpc.clone();
         }
         if let Some(owners) = &self.reject_owners {
             config.limits.rejected_owners = Rejected::listing(owners.clone());
         }
-        self.grpc.apply(&mut config);
+        self.grpc_options.apply(&mut config);
         config.fit_shards_to_cpus();
         config
     }
 
     fn serving(&self) -> Serving {
-        match (self.listen.is_empty(), self.share_dir.is_some()) {
+        match (self.grpc.is_empty(), self.shared_ring.is_some()) {
             (true, true) => Serving::RingOnly,
             _ => Serving::Grpc,
         }
@@ -316,12 +325,12 @@ impl Args {
             return Ok(());
         }
         match self
-            .grpc
+            .grpc_options
             .first_given()
             .or_else(|| self.capture_grpc_option())
         {
             Some(flag) => Err(refusal(format!(
-                "{flag} is a gRPC option but only the shared ring is enabled; add --listen <addr> to serve gRPC as well"
+                "{flag} is a gRPC option but only the shared ring is enabled; add --grpc <addr> to serve gRPC as well"
             ))),
             None => Ok(()),
         }
@@ -339,21 +348,18 @@ impl Args {
     }
 
     fn refuse_an_export_this_daemon_cannot_run(&self) -> Result<(), clap::Error> {
-        if self.rdma_listen.is_none() {
+        if self.rdma.is_none() {
             return Ok(());
         }
-        if self.share_dir.is_none() {
+        if self.shared_ring.is_none() {
             return Err(Args::command().error(
                 ErrorKind::MissingRequiredArgument,
-                "--rdma-listen exports the journal the daemon shares; add --share-dir <dir>",
+                "--rdma exports the journal the daemon shares; add --shared-ring <dir>",
             ));
-        }
-        if !cfg!(feature = "rdma") {
-            return Err(refusal(format!("--rdma-listen cannot run: {NOT_BUILT}")));
         }
         if !cfg!(target_os = "linux") {
             return Err(refusal(
-                "--rdma-listen needs Linux, where RDMA runs over libibverbs".to_owned(),
+                "--rdma needs Linux, where RDMA runs over libibverbs".to_owned(),
             ));
         }
         Ok(())
@@ -366,7 +372,7 @@ fn refusal(message: String) -> clap::Error {
 
 #[cfg(test)]
 mod tests {
-    use {super::*, hydrant::journal::Share};
+    use {super::*, hydrant::journal::Share, std::path::Path};
 
     const BIN: &str = "hydrant-solana";
 
@@ -403,9 +409,9 @@ mod tests {
     }
 
     #[test]
-    fn the_share_directory_is_an_argument_and_the_journal_is_private_without_it() {
+    fn the_shared_ring_directory_is_an_argument_and_the_journal_is_private_without_it() {
         let private = parsed(&["--events-dir", "e"]);
-        let shared = parsed(&["--events-dir", "e", "--share-dir", "/run/hydrant"]);
+        let shared = parsed(&["--events-dir", "e", "--shared-ring", "/run/hydrant"]);
 
         assert_eq!(private.config.journal.share, None);
         assert_eq!(
@@ -508,14 +514,14 @@ mod tests {
     }
 
     #[test]
-    fn listen_may_repeat_and_names_unix_sockets() {
+    fn grpc_may_repeat_and_names_unix_sockets() {
         let default = parsed(&["--events-dir", "e"]);
         let several = parsed(&[
             "--events-dir",
             "e",
-            "--listen",
+            "--grpc",
             "127.0.0.1:1",
-            "--listen",
+            "--grpc",
             "unix:///tmp/h.sock",
         ]);
 
@@ -527,7 +533,50 @@ mod tests {
                 Endpoint::Unix("/tmp/h.sock".into())
             ]
         );
-        assert!(Args::try_parse_from(argv(&["--events-dir", "e", "--listen", "unix://"])).is_err());
+        assert!(Args::try_parse_from(argv(&["--events-dir", "e", "--grpc", "unix://"])).is_err());
+    }
+
+    #[test]
+    fn the_ledger_names_the_event_ring_agave_writes_in_its_events_directory() {
+        let ledger = parsed(&["--ledger", "/mnt/ledger"]);
+
+        match ledger.origin {
+            Origin::Ring { dirs, serving } => {
+                assert_eq!(dirs.events(), Path::new("/mnt/ledger/events"));
+                assert_eq!(serving, Serving::Grpc);
+            }
+            Origin::Capture { .. } => panic!("--ledger serves the live ring"),
+        }
+    }
+
+    #[test]
+    fn the_ledger_the_events_directory_and_a_capture_exclude_each_other() {
+        for other in [["--events-dir", "e"], ["--capture", "c"]] {
+            let refused = refusal_text(&[&["--ledger", "l"][..], &other].concat());
+
+            assert!(
+                refused.contains("--ledger") && refused.contains(other[0]),
+                "{refused}"
+            );
+        }
+        for (flag, value) in [("--pace", "max"), ("--wait-for", "1")] {
+            let refused = refusal_text(&["--ledger", "l", flag, value]);
+
+            assert!(refused.contains(flag), "{refused}");
+        }
+        assert!(refusal_text(&[]).contains("--ledger"));
+    }
+
+    #[test]
+    fn the_flags_renamed_before_release_are_unknown() {
+        for old in ["--listen", "--share-dir", "--rdma-listen"] {
+            let refused = refusal_text(&["--events-dir", "e", old, "127.0.0.1:1"]);
+
+            assert!(
+                refused.contains(&format!("unexpected argument '{old}'")),
+                "{refused}"
+            );
+        }
     }
 
     #[test]
@@ -637,13 +686,13 @@ mod tests {
     #[test]
     fn neither_option_serves_grpc_on_the_default_address_and_each_option_adds_its_output() {
         let neither = parsed(&["--events-dir", "e"]);
-        let ring = parsed(&["--events-dir", "e", "--share-dir", "/s"]);
+        let ring = parsed(&["--events-dir", "e", "--shared-ring", "/s"]);
         let both = parsed(&[
             "--events-dir",
             "e",
-            "--listen",
+            "--grpc",
             "127.0.0.1:1",
-            "--share-dir",
+            "--shared-ring",
             "/s",
         ]);
 
@@ -654,7 +703,7 @@ mod tests {
         );
         assert_eq!(ring.serving(), Serving::RingOnly);
         assert_eq!(
-            parsed(&["--capture", "c", "--share-dir", "/s"]).serving(),
+            parsed(&["--capture", "c", "--shared-ring", "/s"]).serving(),
             Serving::RingOnly
         );
         assert_eq!(parsed(&["--capture", "c"]).serving(), Serving::Grpc);
@@ -684,7 +733,7 @@ mod tests {
         let untested = ["--tls-cert", "--tls-key"];
         let switches = ["--trust-subscription-id"];
         for flag in switches {
-            let refused = refusal_text(&["--events-dir", "e", "--share-dir", "/s", flag]);
+            let refused = refusal_text(&["--events-dir", "e", "--shared-ring", "/s", flag]);
 
             assert!(refused.contains(flag) && refused.contains("gRPC"), "{flag}");
         }
@@ -694,14 +743,14 @@ mod tests {
             grpc_only.get_arguments().count()
         );
         for (flag, value) in options {
-            let refused = refusal_text(&["--events-dir", "e", "--share-dir", "/s", flag, value]);
+            let refused = refusal_text(&["--events-dir", "e", "--shared-ring", "/s", flag, value]);
 
             assert!(refused.contains(flag) && refused.contains("gRPC"), "{flag}");
         }
         let ring_only = parsed(&[
             "--events-dir",
             "e",
-            "--share-dir",
+            "--shared-ring",
             "/s",
             "--journal-bytes",
             "1073741824",
@@ -710,8 +759,8 @@ mod tests {
     }
 
     #[test]
-    fn a_capture_shared_without_listen_is_ring_only_and_refuses_what_only_grpc_subscribers_use() {
-        let shared = ["--capture", "c", "--share-dir", "/s"];
+    fn a_capture_shared_without_grpc_is_ring_only_and_refuses_what_only_grpc_subscribers_use() {
+        let shared = ["--capture", "c", "--shared-ring", "/s"];
         for (flag, value) in [
             ("--max-filters", "3"),
             ("--x-token", "secret"),
@@ -729,9 +778,9 @@ mod tests {
             Args::from_argv(argv(&[
                 "--capture",
                 "c",
-                "--share-dir",
+                "--shared-ring",
                 "/s",
-                "--listen",
+                "--grpc",
                 "127.0.0.1:1",
                 "--wait-for",
                 "2",
@@ -744,7 +793,7 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn a_capture_shared_without_listen_is_journaled_without_a_grpc_subscriber_and_ends_cleanly() {
+    fn a_capture_shared_without_grpc_is_journaled_without_a_grpc_subscriber_and_ends_cleanly() {
         use {
             crate::{testing::TempPath, tests::support::capture},
             hydrant::shutdown::ShutdownSignal,
@@ -755,7 +804,7 @@ mod tests {
         let launch = parsed(&[
             "--capture",
             capture.to_str().unwrap(),
-            "--share-dir",
+            "--shared-ring",
             share.to_str().unwrap(),
             "--journal-bytes",
             "1073741824",
@@ -780,9 +829,9 @@ mod tests {
     const EXPORTING: [&str; 6] = [
         "--events-dir",
         "e",
-        "--share-dir",
+        "--shared-ring",
         "/s",
-        "--rdma-listen",
+        "--rdma",
         "10.0.0.5:9100",
     ];
 
@@ -800,56 +849,45 @@ mod tests {
     }
 
     #[test]
-    fn an_rdma_export_without_the_share_directory_it_exports_is_refused_and_none_is_asked_without_the_flag()
+    fn an_rdma_export_without_the_shared_ring_it_exports_is_refused_and_none_is_asked_without_the_flag()
      {
-        let refused = refusal_text(&["--events-dir", "e", "--rdma-listen", "10.0.0.5:9100"]);
+        let refused = refusal_text(&["--events-dir", "e", "--rdma", "10.0.0.5:9100"]);
 
         assert!(
-            refused.contains("--rdma-listen") && refused.contains("add --share-dir"),
+            refused.contains("--rdma") && refused.contains("add --shared-ring"),
             "{refused}"
         );
         assert_eq!(
-            parsed(&["--events-dir", "e", "--share-dir", "/s"]).export,
+            parsed(&["--events-dir", "e", "--shared-ring", "/s"]).export,
             None
         );
     }
 
     #[test]
     fn the_rdma_pace_and_secret_need_an_rdma_address_and_each_flag_takes_only_its_values() {
-        let shared = ["--events-dir", "e", "--share-dir", "/s"];
+        let shared = ["--events-dir", "e", "--shared-ring", "/s"];
         let paced = refusal_text(&[&shared[..], &["--rdma-pace", "spin"]].concat());
         let secret = refusal_text(&[&shared[..], &["--rdma-secret-file", "f"]].concat());
-        let named = refusal_text(&[&shared[..], &["--rdma-listen", "rdma-host"]].concat());
+        let named = refusal_text(&[&shared[..], &["--rdma", "rdma-host"]].concat());
 
-        assert!(paced.contains("--rdma-listen"), "{paced}");
-        assert!(secret.contains("--rdma-listen"), "{secret}");
-        assert!(named.contains("--rdma-listen"), "{named}");
+        assert!(paced.contains("--rdma"), "{paced}");
+        assert!(secret.contains("--rdma"), "{secret}");
+        assert!(named.contains("--rdma"), "{named}");
         assert!(refused_export(&["--rdma-pace", "fast"]).contains("--rdma-pace"));
     }
 
-    #[cfg(not(feature = "rdma"))]
+    #[cfg(not(target_os = "linux"))]
     #[test]
-    fn a_daemon_built_without_the_rdma_feature_refuses_an_export_and_says_how_to_build_one() {
+    fn a_daemon_off_linux_refuses_an_export() {
         let refused = refused_export(&[]);
 
         assert!(
-            refused.contains("--rdma-listen") && refused.contains("--features rdma"),
+            refused.contains("--rdma") && refused.contains("needs Linux"),
             "{refused}"
         );
     }
 
-    #[cfg(all(feature = "rdma", not(target_os = "linux")))]
-    #[test]
-    fn a_daemon_off_linux_refuses_an_export_though_it_was_built_for_one() {
-        let refused = refused_export(&[]);
-
-        assert!(
-            refused.contains("--rdma-listen") && refused.contains("needs Linux"),
-            "{refused}"
-        );
-    }
-
-    #[cfg(all(feature = "rdma", target_os = "linux"))]
+    #[cfg(target_os = "linux")]
     #[test]
     fn an_export_takes_the_shared_directory_its_pace_and_its_secret_and_parks_by_default() {
         let args = |more: &[&str]| {

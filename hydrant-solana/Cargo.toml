@@ -54,6 +54,7 @@ server = [
     "dep:clap",
     "dep:http",
     "dep:hydrant-grpc",
+    "dep:hydrant-rdma",
     "dep:libc",
     "dep:prost",
     "dep:prost-types",
@@ -64,7 +65,6 @@ server = [
     "dep:yellowstone-grpc-proto",
     "hydrant/tokio",
 ]
-rdma = ["server", "dep:hydrant-rdma"]
 
 [[bin]]
 name = "hydrant-solana"

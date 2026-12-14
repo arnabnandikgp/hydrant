@@ -1,10 +1,10 @@
 # hydrant-solana
 
-![hydrant-solana: the validator publishes account updates into a shaq ring; the daemon reassembles them, appends each once to a journal, and serves gRPC, the share dir and RDMA](docs/overview.svg)
+![hydrant-solana: the validator publishes account updates into a shaq ring; the daemon reassembles them, appends each once to a journal, and serves gRPC, the shared ring and RDMA](docs/overview.svg)
 
 A daemon built on [hydrant](../README.md) that serves a Solana validator's account updates from outside the validator, in place of the Yellowstone geyser plugin.
 
-The validator publishes each account update once into a shared-memory ring; a large account spans several cells. The daemon reassembles each update and appends it once to a journal, which serves gRPC clients anywhere (`--listen`), programs on the same machine through the share dir (`--share-dir`), and readers on other machines through its [`hydrant-rdma`](../hydrant-rdma) exporter (`--rdma-listen`).
+The validator publishes each account update once into a shared-memory ring; a large account spans several cells. The daemon reassembles each update and appends it once to a journal, which serves gRPC clients anywhere (`--grpc`), programs on the same machine through the shared ring (`--shared-ring`), and readers on other machines through its [`hydrant-rdma`](../hydrant-rdma) exporter (`--rdma`).
 
 ## Against the geyser plugin
 
@@ -88,7 +88,7 @@ Build from the repository root (Rust 1.98.1 or later):
 cargo build --release -p hydrant-solana --bins --examples
 ```
 
-On Linux the `rdma` example links `libibverbs.so.1` (package `libibverbs1` on Debian and Ubuntu). The daemon links it only when built with `--features rdma`, and the other examples never do.
+On Linux the `rdma` example and the daemon's RDMA export use `libibverbs.so.1` (package `libibverbs1` on Debian and Ubuntu). The other examples never do.
 
 Serve the bundled capture and read it. This works on any platform. Start a client once the daemon prints `listening on 127.0.0.1:10000`. The first `cargo run` of the daemon builds it again for some seconds, and a client started before that line is refused the connection.
 
@@ -101,7 +101,7 @@ Serve live updates on Linux. `publish` stands in for a validator. It creates the
 
 ```
 cargo run --release -p hydrant-solana --example publish -- /tmp/events
-cargo run --release -p hydrant-solana -- --events-dir /tmp/events --listen 127.0.0.1:10000 --share-dir /tmp/share
+cargo run --release -p hydrant-solana -- --events-dir /tmp/events --grpc 127.0.0.1:10000 --shared-ring /tmp/share
 cargo run --release -p hydrant-solana --example grpc               # gRPC client
 cargo run --release -p hydrant-solana --example ring -- /tmp/share # same-machine reader
 ```
@@ -112,7 +112,7 @@ Build `agave-validator` from the branch [`loocapro/hydrant-account-publisher`](h
 
 ```
 AGAVE_EVENTS=accounts.update agave-validator --ledger <ledger> --account-update-stream …
-./hydrant-solana --events-dir <ledger>/events --listen 127.0.0.1:10000
+./hydrant-solana --ledger <ledger> --grpc 127.0.0.1:10000
 ```
 
 ## Reading over gRPC
@@ -143,7 +143,7 @@ Filters, statuses and differences from the plugin: [docs/grpc.md](docs/grpc.md).
 
 ## Reading from the same machine
 
-Start the daemon with `--share-dir` and attach to that directory:
+Start the daemon with `--shared-ring` and attach to that directory:
 
 ```rust
 use hydrant_solana::{Received, Receiver};
@@ -165,11 +165,11 @@ loop {
 
 ## Reading from another machine
 
-With [`hydrant-rdma`](../hydrant-rdma), a program on another machine follows the same journal through a ring the daemon fills with RDMA writes. Build the daemon with the `rdma` feature (Linux, `libibverbs.so.1`) and give it the address of its RDMA interface beside `--share-dir`:
+With [`hydrant-rdma`](../hydrant-rdma), a program on another machine follows the same journal through a ring the daemon fills with RDMA writes. On Linux, with `libibverbs.so.1`, give the daemon the address of its RDMA interface beside `--shared-ring`:
 
 ```
-cargo build --release -p hydrant-solana --features rdma
-./target/release/hydrant-solana --events-dir <ledger>/events --listen 127.0.0.1:10000 --share-dir /run/hydrant --rdma-listen 192.168.1.5:9300
+cargo build --release -p hydrant-solana
+./target/release/hydrant-solana --ledger <ledger> --grpc 127.0.0.1:10000 --shared-ring /run/hydrant --rdma 192.168.1.5:9300
 ```
 
 The reader differs from the same-machine one by its first line:
