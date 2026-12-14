@@ -145,7 +145,7 @@ Notes:
 
 - Run `publish` once per directory: it refuses a directory that already holds a stream. Delete `/tmp/events` to start over.
 - Off Linux, hydrant builds and the examples run, but there is no ring (`hydrant::ring::SUPPORTED` is false). Publishing discards every event, so readers get nothing. The examples warn about this.
-- On Linux, the `rdma` examples need `libibverbs.so.1`. `cargo build --examples` and `cargo test` build them too.
+- On Linux, the `rdma` examples need `libibverbs.so.1` to export or read, and open it only then: building them, `cargo test` and the rest of a binary that holds `hydrant-rdma` need no RDMA library.
 - hydrant uses patched crates, pinned under `[patch.crates-io]` in `Cargo.toml` and listed in [UPSTREAM.md](UPSTREAM.md). Cargo only reads that section from the root `Cargo.toml` of the workspace being built, so if you depend on hydrant by git, copy it into yours until the patches land upstream.
 
 ## License

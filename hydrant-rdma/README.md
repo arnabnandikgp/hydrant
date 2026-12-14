@@ -18,7 +18,7 @@ hydrant-rdma lets a reader on another machine follow a shared hydrant journal. A
 
 - Linux only. On other platforms the crate builds, and `bind` and `connect` return `Unsupported`.
 - An RDMA NIC that speaks RoCE v2 on both machines.
-- `libibverbs.so.1`, to build and to run: a binary that uses the crate links against it. It is the package `libibverbs1` on Debian and Ubuntu.
+- `libibverbs.so.1` on the machines that export or read, the package `libibverbs1` on Debian and Ubuntu (`rdma-core` elsewhere). The crate opens it at run time, when an exporter binds or a reader connects, and needs it not to build: a binary that holds the crate starts without it, and only those calls fail, with an error that names the library.
 
 ## Usage
 
