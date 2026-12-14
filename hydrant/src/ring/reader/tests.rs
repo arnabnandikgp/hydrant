@@ -33,10 +33,12 @@ mod linux {
                 Spawned, TOY_CONFIG, ToyHeader, ToyMeta, enabled_system, spawn, toy_stream,
                 with_writer, without_forks,
             },
+            watcher::QUEUE_FILE_NAME_PREFIX,
         },
         agave_event_system::{StreamConfig, event},
         std::{
             ffi::OsStr,
+            os::unix::fs::FileExt,
             path::{Path, PathBuf},
             process::{Command, Stdio},
             sync::mpsc,
@@ -537,6 +539,79 @@ mod linux {
         assert!(stop_and_resume("stop-overflow", OVERFLOW) > 0);
     }
 
+    /// The slot word a reader built on the earlier ring pins left: hydrant's owner tag above the active phase.
+    const TAGGED_ACTIVE: u64 = (0xc1df_c469 << 32) | 1;
+    /// The stage such a reader recorded in its lock for the join.
+    const EARLIER_ATTACHED_STAGE: u64 = 0;
+
+    fn queue_path(events: &Path) -> PathBuf {
+        let stream = events.join(STREAMS_DIRECTORY).join(Toy::STREAM.as_str());
+        std::fs::read_dir(stream)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| {
+                let name = path.file_name().unwrap().to_string_lossy();
+                name.starts_with(QUEUE_FILE_NAME_PREFIX)
+            })
+            .unwrap()
+    }
+
+    /// The offset of the one word the join turned from free to active: the slot word.
+    fn slot_word(unjoined: &[u8], joined: &[u8]) -> u64 {
+        const WORD: usize = size_of::<u64>();
+        let word =
+            |bytes: &[u8], at: usize| u64::from_le_bytes(bytes[at..at + WORD].try_into().unwrap());
+        let turned: Vec<usize> = (0..joined.len())
+            .step_by(WORD)
+            .filter(|at| word(unjoined, *at) == 0 && word(joined, *at) == 1)
+            .collect();
+        assert_eq!(turned.len(), 1, "{turned:?}");
+        turned[0] as u64
+    }
+
+    fn overwrite(path: &Path, offset: u64, word: u64) {
+        let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+        file.write_all_at(&word.to_le_bytes(), offset).unwrap();
+    }
+
+    #[test]
+    fn the_successor_of_a_reader_built_on_the_owner_tag_pins_reports_what_it_may_have_skipped() {
+        const CONSUMED: u32 = 3;
+        const WHILE_STOPPED: u32 = 4;
+        let scratch = ScratchDir::new("owner-tag-successor");
+        let (_system, stream) = toy_stream(&scratch.path);
+        let mut lane = stream.try_lane().unwrap();
+        let mut publish = |version| lane.publish(&ToyHeader { key: 0, version }, b"x").unwrap();
+        let queue = queue_path(&scratch.path);
+        let unjoined = std::fs::read(&queue).unwrap();
+        let mut followed = Followed::default();
+
+        without_forks(|| {
+            let mut reader = Reader::<Toy>::connect(&scratch.path).unwrap();
+            let slot = slot_word(&unjoined, &std::fs::read(&queue).unwrap());
+            (0..CONSUMED).for_each(&mut publish);
+            followed.until_delivered(&mut reader, CONSUMED);
+            drop(reader);
+            overwrite(&queue, slot, TAGGED_ACTIVE);
+            overwrite(
+                &lock_path(&scratch.path),
+                LOCK_STAGE.start as u64,
+                EARLIER_ATTACHED_STAGE,
+            );
+            (CONSUMED..CONSUMED + WHILE_STOPPED).for_each(&mut publish);
+            let mut successor = Reader::<Toy>::connect(&scratch.path).unwrap();
+            publish(CONSUMED + WHILE_STOPPED);
+            followed.drain(&mut successor);
+        });
+
+        let missed = Cause::MissedBeforeAttach {
+            lane: 0,
+            events: u64::from(CONSUMED + WHILE_STOPPED),
+        };
+        assert_eq!(followed.gaps, [missed]);
+        assert_eq!(followed.versions, [0, 1, 2, CONSUMED + WHILE_STOPPED]);
+    }
+
     fn finished(reader: &mut Reader<Toy>) -> Vec<u32> {
         with_writer(|writer| {
             let mut versions = Vec::new();
@@ -777,7 +852,7 @@ mod linux {
         std::fs::remove_dir_all(&scratch.path).unwrap();
         let _successor = toy_stream(&scratch.path);
 
-        assert_eq!(stage, ONLY_SUBSCRIBER_SLOT as u64);
+        assert_eq!(stage, ATTACHED_STAGE);
         assert_eq!(lock_record(&scratch.path), recorded);
     }
 
@@ -806,6 +881,7 @@ mod linux {
 
     const LOCK_STAGE: std::ops::Range<usize> = 8..16;
     const ATTACHING_STAGE: u64 = u64::MAX;
+    const ATTACHED_STAGE: u64 = 1;
 
     fn lock_path(events: &Path) -> PathBuf {
         let name = format!("reader-{}.lock", Toy::STREAM.as_str());
@@ -844,7 +920,7 @@ mod linux {
         assert!(lock_stage(&scratch.path) == ATTACHING_STAGE);
         let successor = Reader::<Toy>::connect(&scratch.path).unwrap();
         assert_eq!(successor.subscriber.slot_index(), ONLY_SUBSCRIBER_SLOT);
-        assert!(lock_stage(&scratch.path) == ONLY_SUBSCRIBER_SLOT as u64);
+        assert!(lock_stage(&scratch.path) == ATTACHED_STAGE);
     }
 
     /// A second events directory that holds the same streams and names another state directory, as a mount of the first at another path does.
@@ -894,7 +970,7 @@ mod linux {
         assert_eq!((left, kept), (ATTACHING_STAGE, ATTACHING_STAGE));
         assert!(matches!(on_the_intent, Some(ConnectError::ReaderRunning)));
         assert_eq!(recovered, ONLY_SUBSCRIBER_SLOT);
-        assert_eq!(lock_stage(&events), ONLY_SUBSCRIBER_SLOT as u64);
+        assert_eq!(lock_stage(&events), ATTACHED_STAGE);
     }
 
     #[test]

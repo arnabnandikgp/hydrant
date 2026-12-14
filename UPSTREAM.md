@@ -69,11 +69,14 @@ That validator serves today's daemon. The queue keeps its header version and
 layout, the park flag works the same on both sides, and publishers never read
 the subscriber slot.
 
-One upgrade needs a validator restart: replacing a daemon built on the earlier
-pins while the validator keeps running. The older daemon left an owner tag in
-the slot that today's daemon cannot read, so it joins every lane again at its
-newest message, and what the older daemon left unread is skipped with no gap.
-Restarting the validator once creates the stream anew.
+One upgrade costs a gap: replacing a daemon built on the earlier pins while the
+validator keeps running. The older daemon left an owner tag in the slot that
+today's daemon cannot read, so it joins every lane again at its newest message
+and skips what the older daemon left unread. Its reader lock records the join
+with a stage the older daemon never wrote, so today's daemon reads the older
+record as an interrupted attach and reports the skip as `missed_before_attach`
+on each lane's first update. Restarting the validator once creates the stream
+anew instead.
 
 The hook is optional in the validator: nothing is published without the flag,
 and it runs beside a geyser plugin or in its place. It is the last change to

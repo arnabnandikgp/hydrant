@@ -1,5 +1,5 @@
 use {
-    super::{plan::ONLY_SUBSCRIBER_SLOT, watcher::QUEUE_FILE_NAME_PREFIX},
+    super::watcher::QUEUE_FILE_NAME_PREFIX,
     std::{
         ffi::OsStr,
         fs::{File, OpenOptions, TryLockError},
@@ -14,7 +14,9 @@ const FILE_SUFFIX: &str = ".lock";
 const WORD: usize = size_of::<u64>();
 const RECORD_LEN: usize = 2 * WORD;
 const ATTACHING: u64 = u64::MAX;
-const ATTACHED: u64 = ONLY_SUBSCRIBER_SLOT as u64;
+const ATTACHED: u64 = 1;
+/// A join recorded by a reader built on the earlier ring pins, whose slot word may carry the owner tag: the ring's recovery takes that word for an interrupted join and rejoins every lane at its newest message, so the record is read as an intent and the skip is reported.
+const ATTACHED_ON_EARLIER_PINS: u64 = 0;
 
 #[derive(Debug)]
 pub(super) enum LockError {
@@ -40,7 +42,7 @@ impl Record {
         let (queue, stage) = record.split_at(WORD);
         padding.iter().all(|byte| *byte == 0).then_some(())?;
         let stage = match u64::from_le_bytes(stage.try_into().ok()?) {
-            ATTACHING => Stage::Attaching,
+            ATTACHING | ATTACHED_ON_EARLIER_PINS => Stage::Attaching,
             ATTACHED => Stage::Attached,
             _ => return None,
         };

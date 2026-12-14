@@ -11,7 +11,7 @@ use {
 
 const WORD: usize = 8;
 const RECORD_LEN: usize = 2 * WORD;
-const ATTACHED: u64 = 0;
+const ATTACHED: u64 = 1;
 
 static REMOVED_ON_PANIC: Once = Once::new();
 
