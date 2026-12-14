@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1400 690" width="1400" height="690" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1400 640" width="1400" height="640" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
   <defs>
     <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
       <path d="M0 0 L10 5 L0 10 z" fill="#1c2540"/>
@@ -27,9 +27,9 @@
       .full { fill: #b9e0aa; stroke: #4a9a3a; stroke-width: 1.5; }
     </style>
   </defs>
-  <rect width="1400" height="690" fill="#ffffff"/>
+  <rect width="1400" height="640" fill="#ffffff"/>
 
-  <text x="700" y="50" text-anchor="middle" class="t">Ring reader restart: take back only our own slot</text>
+  <text x="700" y="50" text-anchor="middle" class="t">Ring reader restart: take the slot back</text>
   <text x="700" y="78" text-anchor="middle" class="s">The daemon attaching to the shaq ring. The ring has one subscriber slot.</text>
   <rect x="250" y="120" width="280" height="66" rx="10" class="orange"/>
   <text x="390" y="149" text-anchor="middle" class="m">lock reader-&lt;stream&gt;.lock</text>
@@ -52,38 +52,28 @@
   <text x="125" y="278" text-anchor="middle" class="p">ReaderRunning</text>
   <path class="w" d="M530 393 H613.0" marker-end="url(#a)"/>
   <polygon points="615,393 720,334 825,393 720,452" class="blue"/>
-  <text x="720" y="389" text-anchor="middle" class="v">join, owner tag</text>
-  <text x="720" y="408" text-anchor="middle" class="v">hydrant: slot free?</text>
+  <text x="720" y="389" text-anchor="middle" class="v">join:</text>
+  <text x="720" y="408" text-anchor="middle" class="v">slot free?</text>
   <rect x="1130" y="360" width="230" height="66" rx="10" class="green"/>
   <text x="1245" y="389" text-anchor="middle" class="m">record: attached</text>
   <text x="1245" y="411" text-anchor="middle" class="s">reading the ring</text>
   <path class="w" d="M825.0 393 H1128" marker-end="url(#a)"/>
-  <text x="977.5" y="383" text-anchor="middle" class="v">yes: fresh</text>
+  <text x="977.5" y="383" text-anchor="middle" class="v">yes: at the newest message</text>
   <path class="w" d="M720 452.0 V484.0" marker-end="url(#a)"/>
   <text x="730" y="474" class="v">no</text>
   <polygon points="585,545 690,486 795,545 690,604" class="blue"/>
   <text x="690" y="541" text-anchor="middle" class="v">record names</text>
   <text x="690" y="560" text-anchor="middle" class="v">this queue?</text>
-  <path class="w" d="M795.0 545 H843.0" marker-end="url(#a)"/>
+  <path class="w" d="M795.0 545 H1128" marker-end="url(#a)"/>
   <text x="820" y="535" text-anchor="middle" class="v">yes</text>
-  <polygon points="845,545 950,486 1055,545 950,604" class="blue"/>
-  <text x="950" y="541" text-anchor="middle" class="v">slot joined with</text>
-  <text x="950" y="560" text-anchor="middle" class="v">hydrant tag?</text>
-  <path class="w" d="M1055.0 545 H1128" marker-end="url(#a)"/>
   <rect x="1130" y="512" width="230" height="66" rx="10" class="orange"/>
   <text x="1245" y="541" text-anchor="middle" class="m">recover the slot</text>
   <text x="1245" y="563" text-anchor="middle" class="s">take over its cursors</text>
-  <text x="1092.5" y="535" text-anchor="middle" class="v">yes</text>
   <path class="w" d="M1245 512 V428" marker-end="url(#a)"/>
   <path class="thin" d="M585.0 545 H530" marker-end="url(#a)"/>
   <text x="575" y="535" text-anchor="end" class="v">no</text>
   <rect x="260" y="529" width="268" height="32" rx="16" class="gray"/>
   <text x="394" y="550" text-anchor="middle" class="p">SubscriberSlotsExhausted</text>
-  <path class="thin" d="M950 604.0 V632" marker-end="url(#a)"/>
-  <text x="960" y="622" class="v">no</text>
-  <text x="800" y="655" text-anchor="end" class="n">a subscriber that is not hydrant holds it</text>
-  <rect x="815" y="634" width="270" height="32" rx="16" class="gray"/>
-  <text x="950" y="655" text-anchor="middle" class="p">SlotHeldByAnotherSubscriber</text>
   <text x="560" y="205" class="n">the kernel drops both locks</text>
   <text x="560" y="225" class="n">when the reader dies</text>
   <text x="260" y="591" class="n">on a refusal, the record</text>

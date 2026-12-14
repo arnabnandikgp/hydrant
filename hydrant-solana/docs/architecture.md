@@ -19,7 +19,7 @@ validator thread -> ring::Lane::publish -> shared-memory ring (one lane per publ
 - A full subscriber table (`SubscriberSlotsExhausted`) or a schema mismatch stops the server, at startup or on re-attach.
 - When the publisher replaces the queue, the reader re-attaches and appends a `Reconnected` gap.
 - The stream watcher re-scans the stream directory every 20 ms and, on Linux only, checks a pidfd of the publisher.
-- A reader joins at the oldest retained message, so a queue found up to 20 ms late loses nothing.
+- A reader joins a queue at its newest message. Each lane's first update then reports what the lane published before the join as one `missed_before_attach` gap: everything since the validator started, or up to 20 ms of a queue found late.
 - A live queue that cannot be joined, because of another schema or no free subscriber slot, stops the server with status 1.
 
 ## Pump
@@ -76,10 +76,8 @@ The next reader:
 - The next reader joins the recorded queue and takes over the slot, at the old cursors if the previous reader had attached.
 - It reports nothing before its first update on each lane, then exactly the attempts skipped.
 - Attempts rejected between the previous reader's last read and that first update cannot be known.
-- If the record names another queue, the validator restarted, and the reader joins the new queue at its oldest retained message.
-- Every reader joins the slot with hydrant's owner tag, one fixed value for every hydrant. The ring keeps the tag in the slot and takes the slot over only for that tag.
-- A subscriber that is not hydrant joins with no tag, so it keeps a slot it took after a reader was killed, and the next reader is refused with `SlotHeldByAnotherSubscriber`. It is refused until that subscriber leaves the slot or the stream is published anew.
-- A slot joined by a hydrant from before the tag records none and is refused the same way. After upgrading over a reader that held the slot, the new reader attaches once the validator publishes the stream anew.
+- If the record names another queue, the validator restarted, and the reader joins the new queue at its newest message.
+- The slot names no owner, so hydrant must be the stream's only kind of subscriber: the next reader takes the slot over whoever holds it.
 
 While no reader runs:
 

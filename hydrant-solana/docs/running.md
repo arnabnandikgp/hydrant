@@ -166,7 +166,7 @@ kill -TERM "$old"; until hydrant-solana --ledger …; do sleep 0.01; done
 - A non-reading client keeps the old process alive the full 5 s. The retry keeps the ring read meanwhile.
 - A successor started after the exit loses what was published meanwhile, reported as `dropped`.
 - With `--rdma`, the successor binds the same address as soon as the old server closed it in step 1, so it never waits on the old exporter. RDMA readers get every update the old server journaled, then `Ended`. They connect again (refused until the successor is bound) and read from the successor's newest update. The successor's journal holds only what it read itself, so a reader that seeks to a slot it missed gets `Incomplete` when that slot started before the successor did.
-- Replacing a daemon built before the ring's owner tag ([UPSTREAM.md](../../UPSTREAM.md#validator)) needs one validator restart: the successor refuses the slot the older daemon joined without a tag, with `SlotHeldByAnotherSubscriber`, until the validator creates the stream again.
+- Replacing a daemon built on the earlier ring pins ([UPSTREAM.md](../../UPSTREAM.md#validator)) needs one validator restart: the successor cannot read the owner tag the older daemon left in the slot, so it joins again at the newest message and skips what the older daemon left unread, with no gap.
 
 systemd: run two instances of a template unit with `Restart=on-failure` and `RestartSec=10ms` in `[Service]` and `StartLimitIntervalSec=0` in `[Unit]`. Restart with `systemctl kill --signal=TERM hydrant@a; systemctl start hydrant@b`. Plain `systemctl restart` waits for the exit.
 
@@ -277,7 +277,7 @@ Gap causes:
 - `torn`: update read without its head, with a cell missing, or with a cell not cut as the publisher cuts it (every cell full but the last, the last not empty), or a large update the shared journal had no free slot for. One per update.
 - `reconnected`: ring replaced.
 - `dropped`: refused or overwritten by the ring while attached. Counted when the lane next publishes.
-- `missed_before_attach`: published before first attach and no longer in the ring. Also reported by the first update of a lane after a reconnect: the exact count for a publisher that went on across it, everything it published before for a new one.
+- `missed_before_attach`: published before the reader joined. Also reported by the first update of a lane after a reconnect: the exact count for a publisher that went on across it, everything it published before for a new one.
 - `publisher_gone`, `abandoned`.
 
 Close reasons: `gap`, `lagged`, `overrun`, `incomplete`, `shutdown`, `source_exhausted`, `client` (left while streaming), `stalled` (evicted, stream reset). Each close also logs `session closed peer <addr> reason <reason>`. The shard thread only queues the line: a `hydrant-log` thread writes it, so a stopped terminal or a full pipe never blocks a shard. Up to 1024 lines wait. Further ones are dropped and counted, and the next line written is preceded by `log: dropped <n> lines` on stderr. The `--subscription-limit log` line and the certificate reload line go the same way.

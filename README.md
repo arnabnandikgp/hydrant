@@ -2,6 +2,9 @@
 
 hydrant is a Rust library for streaming events from one process to many readers through shared memory.
 
+> hydrant is not on crates.io yet: it needs unreleased changes to shaq ([#251](https://github.com/anza-xyz/shaq/pull/251), [#256](https://github.com/anza-xyz/shaq/issues/256)) and agave-sdk ([#299](https://github.com/anza-xyz/agave-sdk/pull/299), [#300](https://github.com/anza-xyz/agave-sdk/pull/300)).
+> Until they land, depend on it by git and copy its `[patch.crates-io]` section, see [UPSTREAM.md](UPSTREAM.md).
+
 ![hydrant architecture: publisher threads write into a shared-memory ring, the daemon pumps it into a journal, and readers follow the journal through shared memory, gRPC or RDMA](docs/architecture.svg)
 
 ## Crates
