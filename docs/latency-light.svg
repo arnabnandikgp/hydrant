@@ -1,0 +1,107 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 592" width="980" height="592" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
+<title>Light load: 812 updates/s, 1.1 KB average, bursts of ~41: latency from publish to client, p50 and p99</title>
+<style>.t{font-size:19px;font-weight:700;fill:#1c2540}.g{font-size:14px;font-weight:700;fill:#1c2540}.r{font-size:13px;fill:#1c2540}.v{font-size:12px;fill:#5a6275;font-variant-numeric:tabular-nums}.a{font-size:12px;fill:#5a6275}</style>
+<rect width="980" height="592" fill="#ffffff"/>
+<text x="24" y="34" class="t">Light load: 812 updates/s, 1.1 KB average, bursts of ~41</text>
+<line x1="24" y1="62" x2="64" y2="62" stroke="#5a6275" stroke-width="2"/>
+<circle cx="24" cy="62" r="5" fill="#5a6275" stroke="#fff" stroke-width="2"/>
+<line x1="64" y1="56" x2="64" y2="68" stroke="#5a6275" stroke-width="2"/>
+<text x="76" y="66" class="a">dot = median (p50), tick = p99 · log scale · lower is better</text>
+<text x="806" y="66" class="a">p50 / p99</text>
+<line x1="250.0" y1="84" x2="250.0" y2="536" stroke="#e3e5ea" stroke-width="1"/>
+<text x="250.0" y="556" text-anchor="middle" class="a">1 µs</text>
+<line x1="358.0" y1="84" x2="358.0" y2="536" stroke="#e3e5ea" stroke-width="1"/>
+<text x="358.0" y="556" text-anchor="middle" class="a">10 µs</text>
+<line x1="466.0" y1="84" x2="466.0" y2="536" stroke="#e3e5ea" stroke-width="1"/>
+<text x="466.0" y="556" text-anchor="middle" class="a">100 µs</text>
+<line x1="574.0" y1="84" x2="574.0" y2="536" stroke="#e3e5ea" stroke-width="1"/>
+<text x="574.0" y="556" text-anchor="middle" class="a">1 ms</text>
+<line x1="682.0" y1="84" x2="682.0" y2="536" stroke="#e3e5ea" stroke-width="1"/>
+<text x="682.0" y="556" text-anchor="middle" class="a">10 ms</text>
+<line x1="790.0" y1="84" x2="790.0" y2="536" stroke="#e3e5ea" stroke-width="1"/>
+<text x="790.0" y="556" text-anchor="middle" class="a">100 ms</text>
+<text x="24" y="101" class="g">2 clients</text>
+<text x="236" y="104.5" text-anchor="end" class="r">geyser plugin</text>
+<line x1="362.5" y1="100.0" x2="437.1" y2="100.0" stroke="#f47230" stroke-width="2"/>
+<line x1="437.1" y1="94.0" x2="437.1" y2="106.0" stroke="#f47230" stroke-width="2" stroke-linecap="round"/>
+<circle cx="362.5" cy="100.0" r="5.5" fill="#f47230" stroke="#fff" stroke-width="2"/>
+<text x="806" y="104.0" class="v">11 µs / 54 µs</text>
+<text x="236" y="128.5" text-anchor="end" class="r">hydrant gRPC</text>
+<line x1="351.5" y1="124.0" x2="464.6" y2="124.0" stroke="#257de0" stroke-width="2"/>
+<line x1="464.6" y1="118.0" x2="464.6" y2="130.0" stroke="#257de0" stroke-width="2" stroke-linecap="round"/>
+<circle cx="351.5" cy="124.0" r="5.5" fill="#257de0" stroke="#fff" stroke-width="2"/>
+<text x="806" y="128.0" class="v">8.7 µs / 97 µs</text>
+<text x="236" y="152.5" text-anchor="end" class="r">hydrant shared ring</text>
+<line x1="272.0" y1="148.0" x2="402.8" y2="148.0" stroke="#00b894" stroke-width="2"/>
+<line x1="402.8" y1="142.0" x2="402.8" y2="154.0" stroke="#00b894" stroke-width="2" stroke-linecap="round"/>
+<circle cx="272.0" cy="148.0" r="5.5" fill="#00b894" stroke="#fff" stroke-width="2"/>
+<text x="806" y="152.0" class="v">1.6 µs / 26 µs</text>
+<text x="236" y="176.5" text-anchor="end" class="r">hydrant RDMA</text>
+<line x1="317.3" y1="172.0" x2="451.9" y2="172.0" stroke="#6a4ce2" stroke-width="2"/>
+<line x1="451.9" y1="166.0" x2="451.9" y2="178.0" stroke="#6a4ce2" stroke-width="2" stroke-linecap="round"/>
+<circle cx="317.3" cy="172.0" r="5.5" fill="#6a4ce2" stroke="#fff" stroke-width="2"/>
+<text x="806" y="176.0" class="v">4.2 µs / 74 µs</text>
+<text x="24" y="217" class="g">16 clients</text>
+<text x="236" y="220.5" text-anchor="end" class="r">geyser plugin</text>
+<line x1="439.6" y1="216.0" x2="503.6" y2="216.0" stroke="#f47230" stroke-width="2"/>
+<line x1="503.6" y1="210.0" x2="503.6" y2="222.0" stroke="#f47230" stroke-width="2" stroke-linecap="round"/>
+<circle cx="439.6" cy="216.0" r="5.5" fill="#f47230" stroke="#fff" stroke-width="2"/>
+<text x="806" y="220.0" class="v">57 µs / 223 µs</text>
+<text x="236" y="244.5" text-anchor="end" class="r">hydrant gRPC</text>
+<line x1="442.8" y1="240.0" x2="484.4" y2="240.0" stroke="#257de0" stroke-width="2"/>
+<line x1="484.4" y1="234.0" x2="484.4" y2="246.0" stroke="#257de0" stroke-width="2" stroke-linecap="round"/>
+<circle cx="442.8" cy="240.0" r="5.5" fill="#257de0" stroke="#fff" stroke-width="2"/>
+<text x="806" y="244.0" class="v">61 µs / 148 µs</text>
+<text x="236" y="268.5" text-anchor="end" class="r">hydrant shared ring</text>
+<line x1="274.9" y1="264.0" x2="395.0" y2="264.0" stroke="#00b894" stroke-width="2"/>
+<line x1="395.0" y1="258.0" x2="395.0" y2="270.0" stroke="#00b894" stroke-width="2" stroke-linecap="round"/>
+<circle cx="274.9" cy="264.0" r="5.5" fill="#00b894" stroke="#fff" stroke-width="2"/>
+<text x="806" y="268.0" class="v">1.7 µs / 22 µs</text>
+<text x="236" y="292.5" text-anchor="end" class="r">hydrant RDMA</text>
+<line x1="342.6" y1="288.0" x2="525.0" y2="288.0" stroke="#6a4ce2" stroke-width="2"/>
+<line x1="525.0" y1="282.0" x2="525.0" y2="294.0" stroke="#6a4ce2" stroke-width="2" stroke-linecap="round"/>
+<circle cx="342.6" cy="288.0" r="5.5" fill="#6a4ce2" stroke="#fff" stroke-width="2"/>
+<text x="806" y="292.0" class="v">7.2 µs / 352 µs</text>
+<text x="24" y="333" class="g">256 clients</text>
+<text x="236" y="336.5" text-anchor="end" class="r">geyser plugin</text>
+<line x1="593.0" y1="332.0" x2="693.6" y2="332.0" stroke="#f47230" stroke-width="2"/>
+<line x1="693.6" y1="326.0" x2="693.6" y2="338.0" stroke="#f47230" stroke-width="2" stroke-linecap="round"/>
+<circle cx="593.0" cy="332.0" r="5.5" fill="#f47230" stroke="#fff" stroke-width="2"/>
+<text x="806" y="336.0" class="v">1.5 ms / 12.8 ms</text>
+<text x="236" y="360.5" text-anchor="end" class="r">hydrant gRPC</text>
+<line x1="586.3" y1="356.0" x2="661.8" y2="356.0" stroke="#257de0" stroke-width="2"/>
+<line x1="661.8" y1="350.0" x2="661.8" y2="362.0" stroke="#257de0" stroke-width="2" stroke-linecap="round"/>
+<circle cx="586.3" cy="356.0" r="5.5" fill="#257de0" stroke="#fff" stroke-width="2"/>
+<text x="806" y="360.0" class="v">1.3 ms / 6.5 ms</text>
+<text x="236" y="384.5" text-anchor="end" class="r">hydrant shared ring</text>
+<line x1="274.9" y1="380.0" x2="397.1" y2="380.0" stroke="#00b894" stroke-width="2"/>
+<line x1="397.1" y1="374.0" x2="397.1" y2="386.0" stroke="#00b894" stroke-width="2" stroke-linecap="round"/>
+<circle cx="274.9" cy="380.0" r="5.5" fill="#00b894" stroke="#fff" stroke-width="2"/>
+<text x="806" y="384.0" class="v">1.7 µs / 23 µs</text>
+<text x="236" y="408.5" text-anchor="end" class="r">hydrant RDMA</text>
+<line x1="543.7" y1="404.0" x2="659.6" y2="404.0" stroke="#6a4ce2" stroke-width="2"/>
+<line x1="659.6" y1="398.0" x2="659.6" y2="410.0" stroke="#6a4ce2" stroke-width="2" stroke-linecap="round"/>
+<circle cx="543.7" cy="404.0" r="5.5" fill="#6a4ce2" stroke="#fff" stroke-width="2"/>
+<text x="806" y="408.0" class="v">524 µs / 6.2 ms</text>
+<text x="24" y="449" class="g">1,000 clients</text>
+<text x="236" y="452.5" text-anchor="end" class="r">geyser plugin</text>
+<line x1="667.2" y1="448.0" x2="786.6" y2="448.0" stroke="#f47230" stroke-width="2"/>
+<line x1="786.6" y1="442.0" x2="786.6" y2="454.0" stroke="#f47230" stroke-width="2" stroke-linecap="round"/>
+<circle cx="667.2" cy="448.0" r="5.5" fill="#f47230" stroke="#fff" stroke-width="2"/>
+<text x="806" y="452.0" class="v">7.3 ms / 93 ms</text>
+<text x="236" y="476.5" text-anchor="end" class="r">hydrant gRPC</text>
+<line x1="657.3" y1="472.0" x2="755.6" y2="472.0" stroke="#257de0" stroke-width="2"/>
+<line x1="755.6" y1="466.0" x2="755.6" y2="478.0" stroke="#257de0" stroke-width="2" stroke-linecap="round"/>
+<circle cx="657.3" cy="472.0" r="5.5" fill="#257de0" stroke="#fff" stroke-width="2"/>
+<text x="806" y="476.0" class="v">5.9 ms / 48 ms</text>
+<text x="236" y="500.5" text-anchor="end" class="r">hydrant shared ring</text>
+<line x1="274.9" y1="496.0" x2="423.0" y2="496.0" stroke="#00b894" stroke-width="2"/>
+<line x1="423.0" y1="490.0" x2="423.0" y2="502.0" stroke="#00b894" stroke-width="2" stroke-linecap="round"/>
+<circle cx="274.9" cy="496.0" r="5.5" fill="#00b894" stroke="#fff" stroke-width="2"/>
+<text x="806" y="500.0" class="v">1.7 µs / 40 µs</text>
+<text x="236" y="524.5" text-anchor="end" class="r">hydrant RDMA</text>
+<line x1="613.1" y1="520.0" x2="744.6" y2="520.0" stroke="#6a4ce2" stroke-width="2"/>
+<line x1="744.6" y1="514.0" x2="744.6" y2="526.0" stroke="#6a4ce2" stroke-width="2" stroke-linecap="round"/>
+<circle cx="613.1" cy="520.0" r="5.5" fill="#6a4ce2" stroke="#fff" stroke-width="2"/>
+<text x="806" y="524.0" class="v">2.3 ms / 38 ms</text>
+</svg>

@@ -27,19 +27,11 @@ Time from publish until the client has the update, as p50 / p99.
 
 Mainnet-sized load: synthetic, 8,300 updates a second, evenly spaced. Sizes come from a mainnet capture: 7.6 KB on average, with about 41 updates a second of 1 MiB.
 
-| Clients | geyser plugin | hydrant gRPC | hydrant shared ring | hydrant RDMA |
-|---|---|---|---|---|
-| 2 | 8.2 µs / 260 µs | 8.6 µs / 148 µs | **2.2 µs / 170 µs** | 4.3 µs / 565 µs |
-| 16 | 18 µs / 9.0 ms | 20 µs / 2.8 ms | **2.4 µs / 192 µs** | 6.4 µs / 8.9 ms |
+![p50 and p99 latency on the mainnet-sized load for 2 and 16 clients: the shared ring has the lowest median (2.2 and 2.4 µs), against 8.2 and 18 µs for the geyser plugin](../docs/latency-mainnet.svg)
 
 Light load: a 60 s recording of a local 3-node cluster driven by `bench-tps`, replayed at its recorded times: 812 updates a second, 1.1 KB on average, in bursts of about 41.
 
-| Clients | geyser plugin | hydrant gRPC | hydrant shared ring | hydrant RDMA |
-|---|---|---|---|---|
-| 2 | 11 µs / 54 µs | 8.7 µs / 97 µs | **1.6 µs / 26 µs** | 4.2 µs / 74 µs |
-| 16 | 57 µs / 223 µs | 61 µs / 148 µs | **1.7 µs / 22 µs** | 7.2 µs / 352 µs |
-| 256 | 1.5 ms / 12.8 ms | 1.3 ms / 6.5 ms | **1.7 µs / 23 µs** | 524 µs / 6.2 ms |
-| 1,000 | 7.3 ms / 93 ms | 5.9 ms / 48 ms | **1.7 µs / 40 µs** | 2.3 ms / 38 ms |
+![p50 and p99 latency on the light load for 2 to 1,000 clients: the shared ring stays at 1.6 to 1.7 µs median while the geyser plugin rises from 11 µs to 7.3 ms](../docs/latency-light.svg)
 
 ### Against the plugin
 
