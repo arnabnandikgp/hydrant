@@ -44,6 +44,7 @@ hydrant serves its clients outside the validator. The plugin serves them inside 
 - One machine: AMD Ryzen 9 9950X (16 cores), Linux 6.8, hydrant 696359f, 2026-12-12. Every process runs on cores 0 to 7 and their siblings. Runs disturbed by other load were redone.
 - Each run lasts 100 s (mainnet-sized) or 60 s (light) and starts from an empty journal. The tables show the median run.
 - RDMA goes through one NIC in loopback. gRPC never touches a NIC.
+- gRPC was measured with h2 writing up to 32 DATA frames at once ([hyperium/h2 #903](https://github.com/hyperium/h2/pull/903)); stock h2 makes one write per frame.
 - The mainnet-sized load stops at 16 clients: 256 would be 16 GB/s.
 - The shared ring column is a spinning reader, which uses a whole core. A sleeping reader uses none and reads 3.3 µs / 178 µs (mainnet-sized, 2 clients) and 5.0 µs / 418 µs (light, 1,000 clients).
 - gRPC rotates which client gets each update first, so no client is favoured. At 1,000 clients each client's median is 5.7 to 6.2 ms, against 6.5 to 8.7 ms with the plugin.

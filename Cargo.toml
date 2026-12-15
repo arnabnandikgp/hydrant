@@ -11,7 +11,6 @@ repository = "https://github.com/loocapro/hydrant"
 
 [patch.crates-io]
 agave-event-system = { git = "https://github.com/loocapro/agave-sdk", rev = "5923da365ade56781d5b2081b423b2efaae0b945" }
-h2 = { git = "https://github.com/loocapro/h2", rev = "9007b2c58ac9014dc5f3a841fac862990ed21074" }
 shaq = { git = "https://github.com/loocapro/shaq", rev = "6124844a6946c65b939ff1ff7ffde494435dbe89" }
 
 [profile.release]

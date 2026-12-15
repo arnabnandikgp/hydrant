@@ -1,13 +1,12 @@
 # Upstream patches
 
-hydrant builds against three patched crates. Each patch is pinned by commit in
+hydrant builds against two patched crates. Each patch is pinned by commit in
 `Cargo.toml` under `[patch.crates-io]`:
 
 | Crate | Fork | Branch | Commit | Based on |
 |---|---|---|---|---|
 | `agave-event-system` | [loocapro/agave-sdk](https://github.com/loocapro/agave-sdk) | `hydrant-upstream` | `5923da365ade56781d5b2081b423b2efaae0b945` | `master` at `a8fa21e`, 0.3.1 |
 | `shaq` | [loocapro/shaq](https://github.com/loocapro/shaq) | `hydrant-upstream` | `6124844a6946c65b939ff1ff7ffde494435dbe89` | `main` at `66cfe5b`, 5.1.1 |
-| `h2` | [loocapro/h2](https://github.com/loocapro/h2) | `hydrant` | `9007b2c58ac9014dc5f3a841fac862990ed21074` | 0.4.21 |
 
 The pin is the commit, not the branch. Each `hydrant-upstream` branch is the
 upstream default branch with the patches below that are proposed upstream, and
@@ -29,7 +28,7 @@ Cargo applies `[patch.crates-io]` only from the root of the workspace being
 built. A project that depends on hydrant by git must copy the section from
 hydrant's `Cargo.toml` into its own root `Cargo.toml`, with the same commits,
 until the patches are released upstream. Without it the build takes the stock
-crates and fails. The h2 pin can be left out, see [Optional](#optional).
+crates and fails.
 
 A validator that publishes into the ring must be built from the branch named
 under [Validator](#validator).
@@ -48,11 +47,9 @@ A reader joins each lane at its newest message, as shaq joins by design
 ([issue #252](https://github.com/anza-xyz/shaq/issues/252), closed), and reports
 what was published before the join as a `missed_before_attach` gap.
 
-## Optional
+## Not patched
 
-| Upstream | Patch | Review branch | Effect | Upstream status |
-|---|---|---|---|---|
-| [hyperium/h2](https://github.com/hyperium/h2) | Send the DATA frames of one large message in a single vectored write | [`loocapro/multi-frame-flush`](https://github.com/hyperium/h2/compare/master...loocapro:h2:loocapro/multi-frame-flush) | hydrant builds, serves and passes every test on stock h2, which makes one write per 16 KiB frame; the patch writes up to 32 frames at once. Measured with one gRPC client: p99 221 to 234 µs with the patch, 290 to 319 µs without | Not proposed yet |
+hydrant uses stock h2, which makes one write per 16 KiB DATA frame. Writing several frames at once (hyperium/h2 [PR #903](https://github.com/hyperium/h2/pull/903), open) lowered one gRPC client's p99 from 290–319 µs to 221–234 µs in our measurements; the README's gRPC figures were taken with such a patch.
 
 ## Validator
 
