@@ -52,7 +52,7 @@ what was published before the join as a `missed_before_attach` gap.
 
 | Upstream | Patch | Review branch | Effect | Upstream status |
 |---|---|---|---|---|
-| [hyperium/h2](https://github.com/hyperium/h2) | Send the DATA frames of one large message in a single vectored write | [`loocapro/multi-frame-flush`](https://github.com/hyperium/h2/compare/master...loocapro:h2:loocapro/multi-frame-flush) | hydrant builds and serves on stock h2. The two tests that count the writes of a message, `tests::writes` in `hydrant-solana`, fail without the patch, and every other test passes. Measured with one gRPC client: p99 221 to 234 µs with the patch, 290 to 319 µs without | Not proposed yet |
+| [hyperium/h2](https://github.com/hyperium/h2) | Send the DATA frames of one large message in a single vectored write | [`loocapro/multi-frame-flush`](https://github.com/hyperium/h2/compare/master...loocapro:h2:loocapro/multi-frame-flush) | hydrant builds, serves and passes every test on stock h2, which makes one write per 16 KiB frame; the patch writes up to 32 frames at once. Measured with one gRPC client: p99 221 to 234 µs with the patch, 290 to 319 µs without | Not proposed yet |
 
 ## Validator
 

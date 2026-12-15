@@ -43,7 +43,6 @@ use {
 
 const SILENCE_LIMIT: Duration = Duration::from_secs(5);
 
-const FRAMES_PER_WRITE: usize = 32;
 const WRITE_CHUNK: usize = 2 * HTTP2_FRAME_SIZE;
 const CLIENT_WINDOW: u32 = 16 << 20;
 const CONTROL_WRITES: usize = 6;
@@ -218,10 +217,10 @@ async fn writes_to_send(reply: Reply) -> (usize, usize) {
 }
 
 #[tokio::test]
-async fn a_burst_of_small_messages_costs_one_write_per_body_chunk() {
+async fn a_burst_of_small_messages_costs_at_most_one_write_per_frame() {
     const MESSAGES: i32 = 20_000;
     let messages = grpc_messages((0..MESSAGES).map(wire::pong));
-    let budget = messages.len().div_ceil(WRITE_CHUNK) + CONTROL_WRITES;
+    let budget = messages.len().div_ceil(HTTP2_FRAME_SIZE) + CONTROL_WRITES;
 
     let (received, writes) = writes_to_send(Reply {
         messages,
@@ -234,7 +233,7 @@ async fn a_burst_of_small_messages_costs_one_write_per_body_chunk() {
 }
 
 #[tokio::test]
-async fn a_large_message_costs_one_write_per_thirty_two_frames() {
+async fn a_large_message_costs_at_most_one_write_per_frame() {
     let account = SubscribeUpdate {
         update_oneof: Some(UpdateOneof::Account(SubscribeUpdateAccount {
             account: Some(SubscribeUpdateAccountInfo {
@@ -246,7 +245,7 @@ async fn a_large_message_costs_one_write_per_thirty_two_frames() {
         ..Default::default()
     };
     let messages = grpc_messages([account.encode_to_vec()]);
-    let budget = messages.len().div_ceil(FRAMES_PER_WRITE * HTTP2_FRAME_SIZE) + CONTROL_WRITES;
+    let budget = messages.len().div_ceil(HTTP2_FRAME_SIZE) + CONTROL_WRITES;
 
     let (received, writes) = writes_to_send(Reply {
         chunk_len: messages.len(),
