@@ -10,6 +10,7 @@ mod broadcast;
 mod channel;
 mod child;
 mod common;
+mod inproc;
 mod journal;
 
 use {
@@ -48,6 +49,12 @@ enum Contender {
     ShaqThread,
     /// shaq broadcast, readers are processes
     ShaqProcess,
+    /// tokio::sync::broadcast, Arc<[u8]> per message, readers are threads
+    TokioBroadcast,
+    /// disruptor crate, message copied into a preallocated slot, readers are threads polling (block sleeps between polls)
+    Disruptor,
+    /// bus crate, Arc<[u8]> per message, readers are threads
+    Bus,
 }
 
 impl Contender {
@@ -59,6 +66,9 @@ impl Contender {
             Self::HydrantFollower => "hydrant-follower",
             Self::ShaqThread => "shaq-thread",
             Self::ShaqProcess => "shaq-process",
+            Self::TokioBroadcast => "tokio-broadcast",
+            Self::Disruptor => "disruptor",
+            Self::Bus => "bus",
         }
     }
 }
@@ -206,6 +216,11 @@ fn run(args: &RunArgs) {
         Contender::ShaqProcess => {
             Box::new(broadcast::Processes::new(&cpus, mode, size, cap, &stall))
         }
+        Contender::TokioBroadcast => {
+            Box::new(inproc::TokioBroadcast::new(&cpus, mode, cap, &stall))
+        }
+        Contender::Disruptor => Box::new(inproc::Disruptor::new(&cpus, mode, size, cap, &stall)),
+        Contender::Bus => Box::new(inproc::Bus::new(&cpus, mode, cap, &stall)),
     };
 
     let mut msg: Vec<u8> = (0..size).map(|at| (at * 31 + 7) as u8).collect();

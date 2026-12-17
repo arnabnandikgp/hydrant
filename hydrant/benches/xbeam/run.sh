@@ -30,6 +30,19 @@ for round in $(seq 1 "$ROUNDS"); do
           one --contender $contender --mode block --readers $readers $common
         done
       done
+      # the other in-process broadcasts (INPROC=0 leaves them out); disruptor's block is a 50 µs sleep between polls
+      if [ "${INPROC:-1}" = 1 ]; then
+        for readers in 1 2 8; do
+          for contender in tokio-broadcast disruptor bus; do
+            one --contender $contender --mode spin --readers $readers $common
+          done
+        done
+        for readers in 1 2 8 32; do
+          for contender in tokio-broadcast disruptor bus; do
+            one --contender $contender --mode block --readers $readers $common
+          done
+        done
+      fi
       if [ "$rate" != 100000 ]; then
         for readers in 1 8; do
           for contender in shaq-thread shaq-process; do
@@ -45,5 +58,13 @@ for round in $(seq 1 "$ROUNDS"); do
     one --contender $contender --mode spin --readers 2 --size 1100 --rate 8300 --warm 0.3 --secs 5 --stall-reader 1 --round $round
   done
   one --contender cb-channel --mode spin --readers 2 --size 1100 --rate 8300 --warm 0.3 --secs 5 --stall-reader 1 --lossless --round $round
+  if [ "${INPROC:-1}" = 1 ]; then
+    for contender in tokio-broadcast disruptor bus; do
+      one --contender $contender --mode spin --readers 2 --size 1100 --rate 8300 --warm 0.3 --secs 5 --stall-reader 1 --round $round
+    done
+    for contender in disruptor bus; do
+      one --contender $contender --mode spin --readers 2 --size 1100 --rate 8300 --warm 0.3 --secs 5 --stall-reader 1 --lossless --round $round
+    done
+  fi
   echo "round $round done $(date +%T)" >>"$OUT.err"
 done
