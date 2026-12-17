@@ -51,6 +51,19 @@ for round in $(seq 1 "$ROUNDS"); do
           done
         done
       fi
+      # the other cross-process fan-outs (IPC=0 leaves them out): iceoryx2, and one Unix socket per reader
+      if [ "${IPC:-1}" = 1 ]; then
+        for readers in 1 2 8; do
+          for contender in iceoryx2 iceoryx2-overflow uds; do
+            one --contender $contender --mode spin --readers $readers $common
+          done
+        done
+        for readers in 1 2 8 32; do
+          for contender in iceoryx2 iceoryx2-overflow uds; do
+            one --contender $contender --mode block --readers $readers $common
+          done
+        done
+      fi
     done
   done
   # one stalled reader: reader 1 of 2 stops for 2 s, 1 s into the measured window
@@ -66,5 +79,19 @@ for round in $(seq 1 "$ROUNDS"); do
       one --contender $contender --mode spin --readers 2 --size 1100 --rate 8300 --warm 0.3 --secs 5 --stall-reader 1 --lossless --round $round
     done
   fi
+  if [ "${IPC:-1}" = 1 ]; then
+    for contender in iceoryx2 iceoryx2-overflow uds; do
+      one --contender $contender --mode spin --readers 2 --size 1100 --rate 8300 --warm 0.3 --secs 5 --stall-reader 1 --round $round
+    done
+    for contender in iceoryx2 uds; do
+      one --contender $contender --mode spin --readers 2 --size 1100 --rate 8300 --warm 0.3 --secs 5 --stall-reader 1 --lossless --round $round
+    done
+  fi
+  # where a reader process stops keeping up with 128 KiB messages: 2 spinning readers, rates between 8,300 and 100,000 msg/s
+  for rate in 60000 80000 90000; do
+    for contender in hydrant-follower hydrant-port cb-channel iceoryx2; do
+      one --contender $contender --mode spin --readers 2 --size 131072 --rate $rate --capacity 1024 --secs 1.5 --warm 0.3 --round $round
+    done
+  done
   echo "round $round done $(date +%T)" >>"$OUT.err"
 done

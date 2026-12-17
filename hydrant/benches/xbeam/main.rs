@@ -11,6 +11,7 @@ mod channel;
 mod child;
 mod common;
 mod inproc;
+mod ipc;
 mod journal;
 
 use {
@@ -33,6 +34,10 @@ enum Command {
     Follower(ChildArgs),
     /// A reader process of `shaq-process` (started by `run`)
     ShaqReader(ChildArgs),
+    /// A reader process of `iceoryx2` and `iceoryx2-overflow` (started by `run`)
+    IoxReader(ipc::IoxArgs),
+    /// A reader process of `uds` (started by `run`)
+    UdsReader(ChildArgs),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -55,6 +60,12 @@ enum Contender {
     Disruptor,
     /// bus crate, Arc<[u8]> per message, readers are threads
     Bus,
+    /// iceoryx2 publish-subscribe, readers are processes; a full subscriber refuses the newest sample
+    Iceoryx2,
+    /// iceoryx2 publish-subscribe with safe overflow, readers are processes; a full subscriber loses its oldest sample
+    Iceoryx2Overflow,
+    /// one Unix stream socket per reader process, the producer writes each message once per socket
+    Uds,
 }
 
 impl Contender {
@@ -69,6 +80,9 @@ impl Contender {
             Self::TokioBroadcast => "tokio-broadcast",
             Self::Disruptor => "disruptor",
             Self::Bus => "bus",
+            Self::Iceoryx2 => "iceoryx2",
+            Self::Iceoryx2Overflow => "iceoryx2-overflow",
+            Self::Uds => "uds",
         }
     }
 }
@@ -156,6 +170,10 @@ fn main() {
         Command::ShaqReader(args) => {
             broadcast::reader_main(&args.path, args.mode, args.cpu, args.stall())
         }
+        Command::IoxReader(args) => ipc::iox_reader_main(&args),
+        Command::UdsReader(args) => {
+            ipc::uds_reader_main(&args.path, args.mode, args.cpu, args.stall())
+        }
     }
 }
 
@@ -176,7 +194,9 @@ fn clock_overhead() -> u64 {
 
 fn run(args: &RunArgs) {
     let pin = |cpu| (!args.no_pin).then_some(cpu);
-    hydrant::pin::current_thread(pin(args.producer_cpu));
+    if !args.no_pin {
+        common::allow_cpus(&args.reader_cpus);
+    }
     let cpus: Vec<Option<usize>> = (0..args.readers)
         .map(|index| pin(args.reader_cpus[index % args.reader_cpus.len()]))
         .collect();
@@ -221,8 +241,18 @@ fn run(args: &RunArgs) {
         }
         Contender::Disruptor => Box::new(inproc::Disruptor::new(&cpus, mode, size, cap, &stall)),
         Contender::Bus => Box::new(inproc::Bus::new(&cpus, mode, cap, &stall)),
+        Contender::Iceoryx2 | Contender::Iceoryx2Overflow => Box::new(ipc::Iceoryx2::new(
+            &cpus,
+            mode,
+            size,
+            cap,
+            &stall,
+            args.contender == Contender::Iceoryx2Overflow,
+        )),
+        Contender::Uds => Box::new(ipc::Uds::new(&cpus, mode, size, cap, &stall)),
     };
 
+    hydrant::pin::current_thread(pin(args.producer_cpu));
     let mut msg: Vec<u8> = (0..size).map(|at| (at * 31 + 7) as u8).collect();
     let lossless = args.lossless || args.rate == 0;
     let footprint = sink.footprint();

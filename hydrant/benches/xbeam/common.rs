@@ -321,3 +321,21 @@ impl Drop for ShmDir {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
+
+/// Lets the calling thread run on any of `cpus`, so that the threads a contender starts while it is built (bus's unparker, hydrant's ringer that wakes sleeping followers) inherit the readers' CPUs and not the producer's one, as in hydrant's daemon, which opens its journal before it pins the pump.
+#[cfg(target_os = "linux")]
+pub fn allow_cpus(cpus: &[usize]) {
+    // SAFETY: an all-zero cpu_set_t is the empty set
+    let mut set: libc::cpu_set_t = unsafe { std::mem::zeroed() };
+    for &cpu in cpus {
+        // SAFETY: the bench's CPU indices are far below CPU_SETSIZE
+        unsafe { libc::CPU_SET(cpu, &mut set) };
+    }
+    // SAFETY: `set` is a live cpu_set_t of the size passed, and pid 0 names the calling thread
+    if unsafe { libc::sched_setaffinity(0, size_of::<libc::cpu_set_t>(), &set) } != 0 {
+        eprintln!("warning: cannot set the cpus {cpus:?}");
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn allow_cpus(_cpus: &[usize]) {}
