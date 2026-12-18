@@ -34,12 +34,16 @@ impl<M> Journal<M> {
         self.parked.iter().any(|word| word.load(Relaxed) != 0)
     }
 
-    pub(super) fn wake_parked(&self) {
+    /// Wakes the parked ports, and says whether one was parked.
+    pub(super) fn wake_parked(&self) -> bool {
+        let mut any = false;
         for (word, parked) in self.parked.iter().enumerate() {
             if parked.load(Relaxed) != 0 {
                 self.wake_set(word, parked.swap(0, Acquire));
+                any = true;
             }
         }
+        any
     }
 
     pub(super) fn wake_all(&self) {

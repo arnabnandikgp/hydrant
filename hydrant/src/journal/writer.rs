@@ -4,6 +4,7 @@ mod place;
 use {
     super::{
         CLOSED, ConfigError, INLINE_RESERVATION_MAX, Journal, SEQ_MASK,
+        arm::DISARM_AFTER,
         draft::{Arena, Draft, FrameMut, LARGEST_ROOM, Marks, Room, Sealed},
         header::Control,
         large::{LargeBuf, LargePool},
@@ -158,6 +159,8 @@ pub struct Writer<M: Meta> {
     large_draining: usize,
     unpublished: usize,
     head_store: HeadStore,
+    /// Publishes in a row that ran the barrier and found no reader to wake.
+    quiet: u32,
     horizon: u64,
     complete_from: u64,
     floor_pending: FloorPending,
@@ -196,6 +199,7 @@ impl<M: Meta> Writer<M> {
             large_draining: 0,
             unpublished: 0,
             head_store: HeadStore::Batched,
+            quiet: 0,
             horizon: 0,
             complete_from: 0,
             floor_pending: FloorPending::PastHorizon,
@@ -600,6 +604,8 @@ impl<M: Meta> Writer<M> {
         self.seal_open();
         self.control.set_ended(ended);
         self.store_head(self.next_seq() | CLOSED);
+        // a port that dozes sets no flag and arms nothing: it registers its waker, runs a barrier and loads the head, so the close runs one between its store and its wakes
+        atomic::fence(SeqCst);
         self.journal.wake_all();
         self.publish_stats();
         self.published = None;
@@ -642,13 +648,31 @@ impl<M: Meta> Writer<M> {
         self.store_head(self.next_seq());
     }
 
+    // the barrier between the store of the head and the load of the readers' flags is run only while a reader may be asleep: see `arm`
+    #[inline(always)]
     fn store_head(&mut self, word: u64) {
         self.control.head.store(word, Release);
-        atomic::fence(SeqCst);
-        self.journal.wake_parked();
-        self.journal.ring_bell(word);
         self.unpublished = 0;
         self.head_store = HeadStore::Batched;
+        if self.journal.is_armed() {
+            self.wake_sleepers(word);
+        }
+    }
+
+    #[inline(never)]
+    fn wake_sleepers(&mut self, word: u64) {
+        atomic::fence(SeqCst);
+        let ports = self.journal.wake_parked();
+        let followers = self.journal.ring_bell(word);
+        if ports || followers {
+            self.quiet = 0;
+            return;
+        }
+        self.quiet += 1;
+        if self.quiet >= DISARM_AFTER {
+            self.quiet = 0;
+            self.journal.disarm();
+        }
     }
 
     fn publish_stats(&mut self) {

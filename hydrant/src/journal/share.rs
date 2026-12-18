@@ -1,7 +1,8 @@
 use {
     super::{
         Journal,
-        bell::{BELL_LINK, BELL_TEMPORARY_LINK, Ring, serve_wakes},
+        arm::InProcess,
+        bell::{BELL_LINK, BELL_TEMPORARY_LINK, Ring, serve_arms, serve_wakes},
         futex::{ALL, Futex, Kernel, low_half},
         record::Meta,
         region::Region,
@@ -11,7 +12,10 @@ use {
         os::unix::fs::symlink,
         path::{Path, PathBuf},
         process,
-        sync::{Arc, atomic::Ordering::Release},
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering::Release},
+        },
         thread::{self, JoinHandle},
     },
 };
@@ -19,22 +23,26 @@ use {
 pub(super) const LINK: &str = "journal";
 const TEMPORARY_LINK: &str = "journal.tmp";
 const THREAD_NAME: &str = "hydrant-ringer";
+const ARMER_THREAD_NAME: &str = "hydrant-armer";
 
 pub(crate) struct Shared {
     _journal: Published,
     _bell: Published,
     _ringer: Ringer,
+    _armer: Armer,
 }
 
 impl Shared {
     pub(super) fn start<M: Meta>(dir: &Path, journal: &Arc<Journal<M>>) -> io::Result<Self> {
         let ringer = Ringer::spawn(Arc::clone(journal))?;
+        let armer = Armer::spawn(Arc::clone(journal))?;
         let bell = Published::named(dir, BELL_LINK, BELL_TEMPORARY_LINK, journal.bell.region())?;
         let link = Published::new(dir, &journal.layout.region)?;
         Ok(Self {
             _journal: link,
             _bell: bell,
             _ringer: ringer,
+            _armer: armer,
         })
     }
 }
@@ -63,6 +71,46 @@ impl Drop for Ringer {
         self.ring.stopped.store(true, Release);
         self.ring.word.fetch_add(1, Release);
         Kernel.wake(&self.ring.word, ALL);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// The thread that makes the writer cross a barrier for the followers that ask: a follower is another process, and the barrier the kernel gives without privilege reaches only the threads of the process that calls it.
+pub(crate) struct Armer {
+    stopped: Arc<AtomicBool>,
+    rouse: Box<dyn Fn() + Send>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Armer {
+    pub(super) fn spawn<M: Meta>(journal: Arc<Journal<M>>) -> io::Result<Self> {
+        let stopped = Arc::new(AtomicBool::new(false));
+        let (served, stop) = (Arc::clone(&journal), Arc::clone(&stopped));
+        let thread = thread::Builder::new()
+            .name(ARMER_THREAD_NAME.into())
+            .spawn(move || {
+                let bell = &served.bell;
+                serve_arms(&Kernel, &InProcess, bell.asked(), bell.served(), &stop);
+            })?;
+        let rouse = move || {
+            let asked = journal.bell.asked();
+            asked.fetch_add(1, Release);
+            Kernel.wake(asked, ALL);
+        };
+        Ok(Self {
+            stopped,
+            rouse: Box::new(rouse),
+            thread: Some(thread),
+        })
+    }
+}
+
+impl Drop for Armer {
+    fn drop(&mut self) {
+        self.stopped.store(true, Release);
+        (self.rouse)();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }

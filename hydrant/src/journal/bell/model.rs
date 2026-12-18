@@ -156,7 +156,7 @@ impl Rig {
                     if seen >= round {
                         break;
                     }
-                    sleep_on(&*futex, &waiting, &*head, seen);
+                    sleep_on(&*futex, &waiting, || true, &*head, seen);
                 }
                 progress[index].store(round, SeqCst);
             }
@@ -266,7 +266,7 @@ fn strand_after_a_late_tag(wake: impl Fn(&Rig, u64)) -> bool {
         );
         thread::spawn(move || {
             started.recv().unwrap();
-            sleep_on(&*futex, &waiting, &*head, 1);
+            sleep_on(&*futex, &waiting, || true, &*head, 1);
         })
     };
     let hooked = {

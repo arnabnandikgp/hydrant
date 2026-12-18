@@ -3,7 +3,8 @@ use {
         journal::{
             AttachError, Copied, Ended, Follower, JournalConfig, Next, Opened, Parked, Plain,
             Share, SweepStats, Why, Writer,
-            bell::tag,
+            arm::{ARMED, DISARM_AFTER, UNARMED, state},
+            bell::{ARMED_AT, tag},
             follower::{
                 Spare, Transport, Width,
                 geometry::{LARGE_AT_AT, SEGMENT_BYTES_AT},
@@ -57,6 +58,14 @@ const BELL: &str = "bell";
 const HOSTILE_PUBLISHES: u64 = 20_000;
 const UNSEALED_BYTES: u64 = 1 << 20;
 const PAGE: usize = 4096;
+const CHASERS: usize = 3;
+const CHASED_CYCLES: usize = 40;
+/// Publishes one after the other with no pause, more than the run after which the writer disarms: a follower that keeps up reads through them without parking.
+const CHASED_RUN: usize = DISARM_AFTER as usize + 500;
+/// Publishes far enough apart that every follower parks before each.
+const CHASED_PACED: usize = 40;
+const CHASED_PACE: Duration = Duration::from_micros(300);
+const CHASED: &str = "chased";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Tick(u64);
@@ -125,6 +134,19 @@ fn bell_word(dir: &Path) -> u32 {
     u32::from_le_bytes(word)
 }
 
+/// The arming of the bell, with the count of its armings above its state.
+fn bell_arming(dir: &Path) -> u64 {
+    word_at(&File::open(dir.join(BELL)).unwrap(), ARMED_AT)
+}
+
+fn wait_for_arming(dir: &Path, wanted: u64) {
+    let deadline = Instant::now() + DEADLINE;
+    while state(bell_arming(dir)) != wanted {
+        assert!(Instant::now() < deadline, "the bell never reached {wanted}");
+        thread::sleep(POLL);
+    }
+}
+
 fn wait_for_tag(dir: &Path) {
     let deadline = Instant::now() + DEADLINE;
     while bell_word(dir) == 0 {
@@ -184,6 +206,7 @@ fn child_main() {
         "parker" => parker(&dir),
         "daemon" => daemon(&dir),
         "closer" => closer(&dir),
+        "chaser" => chaser(&dir),
         other => panic!("no role {other}"),
     }
 }
@@ -200,6 +223,53 @@ fn parker(dir: &Path) {
         if matches!(follower.next(), Next::Idle) {
             follower.park();
         }
+    }
+}
+
+/// What a chaser read and how it slept, once it read its first event: a park that timed out while the daemon published slept through a publish.
+struct Chased {
+    events: u64,
+    timed_out: u64,
+}
+
+// follows the journal to its end, parking whenever it is idle, and leaves what it counted in a file beside the journal
+fn chaser(dir: &Path) {
+    let mut follower = attach(dir);
+    announce_ready();
+    let mut chased = Chased {
+        events: 0,
+        timed_out: 0,
+    };
+    loop {
+        match follower.next() {
+            Next::Event(_) => chased.events += 1,
+            Next::Idle => {
+                let timed_out = follower.park() == Parked::TimedOut;
+                chased.timed_out += u64::from(timed_out && chased.events > 0);
+            }
+            Next::Ended(_) | Next::Gone => break,
+            _ => {}
+        }
+    }
+    let Chased { events, timed_out } = chased;
+    let written = dir.join(format!("{CHASED}.{}.tmp", process::id()));
+    fs::write(&written, format!("{events} {timed_out}")).unwrap();
+    fs::rename(&written, dir.join(format!("{CHASED}.{}", process::id()))).unwrap();
+}
+
+fn chased_by(dir: &Path, child: &Spawned) -> Chased {
+    let left = dir.join(format!("{CHASED}.{}", child.id()));
+    let deadline = Instant::now() + DEADLINE;
+    loop {
+        if let Ok(counted) = fs::read_to_string(&left) {
+            let mut counts = counted.split(' ').map(|count| count.parse().unwrap());
+            return Chased {
+                events: counts.next().unwrap(),
+                timed_out: counts.next().unwrap(),
+            };
+        }
+        assert!(Instant::now() < deadline, "a chaser never read the ending");
+        thread::sleep(POLL);
     }
 }
 
@@ -366,6 +436,83 @@ fn a_follower_killed_after_storing_its_tag_leaves_a_word_the_next_publish_clears
 
     assert_eq!(bell_word(&dir), 0);
     drop(writer);
+}
+
+#[test]
+fn the_writer_disarms_after_a_killed_follower_and_the_next_follower_to_park_is_still_woken() {
+    let dir = scratch();
+    let Opened {
+        mut writer,
+        ports: _ports,
+        observer: _observer,
+    } = shared(&dir);
+    if state(bell_arming(&dir)) != UNARMED {
+        return;
+    }
+    let killed = spawn_child("parker", &dir);
+    wait_for_arming(&dir, ARMED);
+    signal(&killed, libc::SIGKILL);
+    drop(killed);
+
+    (0..=u64::from(DISARM_AFTER)).for_each(|id| publish(&mut writer, id));
+    assert_eq!(state(bell_arming(&dir)), UNARMED);
+
+    let mut follower = attach(&dir);
+    while !matches!(follower.next(), Next::Idle) {}
+    let pump = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(5));
+        publish(&mut writer, u64::from(DISARM_AFTER) + 1);
+        writer
+    });
+    let started = Instant::now();
+    assert_eq!(follower.park(), Parked::Woken);
+    assert!(started.elapsed() < WAKE_LIMIT, "{:?}", started.elapsed());
+    assert_eq!(state(bell_arming(&dir)), ARMED);
+    drop(pump.join().unwrap());
+}
+
+#[test]
+fn no_publish_is_slept_through_by_followers_of_other_processes_that_park_after_every_run_the_writer_disarms_in()
+ {
+    let dir = scratch();
+    let Opened {
+        mut writer,
+        ports: _ports,
+        observer: _observer,
+    } = shared(&dir);
+    let started_unarmed = state(bell_arming(&dir)) == UNARMED;
+    let chasers: Vec<_> = (0..CHASERS).map(|_| spawn_child("chaser", &dir)).collect();
+    let (mut id, mut longest_pause) = (0, Duration::ZERO);
+    let mut last = Instant::now();
+    let mut publish_next = |writer: &mut Writer<Tick>| {
+        publish(writer, id);
+        id += 1;
+        longest_pause = longest_pause.max(last.elapsed());
+        last = Instant::now();
+    };
+
+    for _ in 0..CHASED_CYCLES {
+        (0..CHASED_RUN).for_each(|_| publish_next(&mut writer));
+        for _ in 0..CHASED_PACED {
+            thread::sleep(CHASED_PACE);
+            publish_next(&mut writer);
+        }
+    }
+    let armings = bell_arming(&dir) >> 2;
+    writer.close(Ended::Shutdown);
+
+    let published = (CHASED_CYCLES * (CHASED_RUN + CHASED_PACED)) as u64;
+    for chaser in &chasers {
+        let chased = chased_by(&dir, chaser);
+        assert!(chased.events > 0 && chased.events <= published);
+        // a writer the machine held up for half a park period may have let a park time out by itself
+        assert!(
+            chased.timed_out == 0 || longest_pause >= PARK / 2,
+            "{} parks slept through a publish",
+            chased.timed_out
+        );
+    }
+    assert!(!started_unarmed || armings > 1, "{armings} armings");
 }
 
 #[test]
