@@ -547,7 +547,15 @@ impl LargePool {
         self.keep(span);
     }
 
+    /// Takes back the buffers their readers returned since the last call. With none returned it is one load.
+    #[inline]
     pub(super) fn collect(&mut self) {
+        if self.returns.pending.load(Acquire) != 0 {
+            self.collect_returned();
+        }
+    }
+
+    fn collect_returned(&mut self) {
         self.returns.exchange(&mut self.spare);
         let mut returned = std::mem::take(&mut self.spare);
         for (buf, flight) in returned.drain(..) {

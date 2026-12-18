@@ -165,6 +165,8 @@ pub struct Writer<M: Meta> {
     complete_from: u64,
     floor_pending: FloorPending,
     stats: PumpStats,
+    /// Whether a counter that few sweeps move was moved since the counters were last stored for the observers: a gap, or what the source counted.
+    rare_stats_moved: bool,
     closed: bool,
     published: Option<Shared>,
     #[cfg(test)]
@@ -204,6 +206,7 @@ impl<M: Meta> Writer<M> {
             complete_from: 0,
             floor_pending: FloorPending::PastHorizon,
             stats: PumpStats::default(),
+            rare_stats_moved: true,
             closed: false,
             published: None,
             #[cfg(test)]
@@ -543,8 +546,11 @@ impl<M: Meta> Writer<M> {
         self.large.collect();
         while self.over_budget(0) && self.large.release_largest() {}
         self.stats.sweeps += 1;
-        self.stats.cells = sweep.cells;
-        self.stats.rejected_cells = sweep.rejected_cells;
+        if (self.stats.cells, self.stats.rejected_cells) != (sweep.cells, sweep.rejected_cells) {
+            self.stats.cells = sweep.cells;
+            self.stats.rejected_cells = sweep.rejected_cells;
+            self.rare_stats_moved = true;
+        }
         self.publish_stats();
     }
 
@@ -612,6 +618,7 @@ impl<M: Meta> Writer<M> {
     }
 
     fn count_gap(&mut self, cause: Cause) {
+        self.rare_stats_moved = true;
         self.stats.gaps[cause.index()] += 1;
         self.stats.lost_events = self.stats.lost_events.saturating_add(cause.events());
     }
@@ -690,7 +697,11 @@ impl<M: Meta> Writer<M> {
     fn publish_stats(&mut self) {
         self.stats.retained = self.retained() as u64;
         self.stats.horizon = self.horizon;
-        self.journal.stats.store(&self.stats);
+        match self.rare_stats_moved {
+            true => self.journal.stats.store(&self.stats),
+            false => self.journal.stats.store_swept(&self.stats),
+        }
+        self.rare_stats_moved = false;
     }
 }
 
