@@ -2,7 +2,7 @@ use {
     super::{Body, HeadStore, Held, LiveSegment, Placed, Slot, Writer},
     crate::journal::{
         HEAD_BATCH,
-        draft::{Draft, Home},
+        draft::{Arena, Draft},
         large::{LargeBuf, LargePool},
         record::{Kind, Meta, Payload, Record},
     },
@@ -33,7 +33,7 @@ impl<M: Meta> Writer<M> {
     }
 
     #[inline]
-    pub(super) fn reserve(&mut self, bound: usize) -> Home {
+    pub(super) fn reserve(&mut self, bound: usize) -> Arena {
         self.ensure_room(bound);
         let open = self.open.as_mut().expect("an open segment");
         open.back -= bound;
@@ -44,7 +44,7 @@ impl<M: Meta> Writer<M> {
             .expect_writes(ahead.saturating_sub(bound.min(WARMED_SPAN))..ahead);
         let tracked = &mut self.drafts[slot];
         tracked.open += 1;
-        Home::Arena {
+        Arena {
             slot: slot as u32,
             start: start as u32,
             epoch: tracked.epoch,
@@ -53,13 +53,17 @@ impl<M: Meta> Writer<M> {
 
     pub(super) fn place(&mut self, draft: Draft) -> Option<Placed> {
         let (start, wire_len) = (draft.wire_start(), draft.wire_len());
-        match draft.home {
-            Home::Large(buf) => Some(self.place_large(buf, start, wire_len)),
-            Home::Arena {
-                slot,
-                epoch,
-                start: at,
-            } if self.is_current(slot, epoch) => {
+        let Arena {
+            slot,
+            start: at,
+            epoch,
+        } = draft.arena;
+        match draft.large {
+            Some(buf) => {
+                let buf = self.unboxed(buf);
+                Some(self.place_large(buf, start, wire_len))
+            }
+            None if self.is_current(slot, epoch) => {
                 self.drafts[slot as usize].open -= 1;
                 let from = at as usize + start;
                 let (payload, reserved) = match self.open.as_mut().filter(|open| open.slot == slot)
@@ -80,7 +84,7 @@ impl<M: Meta> Writer<M> {
                     slot: reserved,
                 })
             }
-            Home::Arena { .. } => None,
+            None => None,
         }
     }
 

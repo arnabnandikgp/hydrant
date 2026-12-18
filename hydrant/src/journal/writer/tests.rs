@@ -263,12 +263,8 @@ fn a_sealed_segment_with_open_drafts_is_not_recycled() {
         ..
     } = open_tiny::<Id>(SEGMENT, 6 + PIN_SLOTS, 1);
     let held = drafted(&mut writer, 0xEE);
-    let Home::Arena {
-        slot: held_slot, ..
-    } = held.home
-    else {
-        panic!("a small draft lives in the arena");
-    };
+    assert!(held.large.is_none(), "a small draft lives in the arena");
+    let held_slot = held.arena.slot;
     for byte in 0..WRAPS {
         put_filled(&mut writer, byte, BIG);
         writer.end_sweep(SweepStats::default());
@@ -759,7 +755,7 @@ fn a_source_of_inline_drafts_is_pumped_by_every_journal_and_its_largest_room_is_
         data: INLINE_DRAFTS,
         suffix: 0,
     });
-    assert!(matches!(draft.home, Home::Arena { .. }));
+    assert!(draft.large.is_none());
     writer.discard(draft);
 }
 
@@ -896,12 +892,8 @@ fn a_draft_committed_as_its_evicted_segment_is_recycled_under_it_keeps_its_bytes
         ..
     } = open_tiny::<Id>(SEGMENT, 2 + PIN_SLOTS, 1);
     let held = drafted(&mut writer, 0xEE);
-    let Home::Arena {
-        slot: held_slot, ..
-    } = held.home
-    else {
-        panic!("a small draft lives in the arena");
-    };
+    assert!(held.large.is_none(), "a small draft lives in the arena");
+    let held_slot = held.arena.slot;
     let is_draining = |writer: &Writer<Id>| {
         let mut draining = writer.draining.iter();
         draining.any(|draining| draining.slot == held_slot)

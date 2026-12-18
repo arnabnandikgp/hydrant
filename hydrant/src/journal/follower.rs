@@ -29,7 +29,7 @@ use {
         ptr,
         sync::atomic::{self, Ordering::Acquire},
         thread,
-        time::Instant,
+        time::{Duration, Instant},
     },
 };
 pub use {
@@ -49,6 +49,12 @@ const GAP_TAG: u32 = 1;
 const LARGEST_RECORDED: u64 = u32::MAX as u64;
 const LARGEST_INLINE: u64 = INLINE_RESERVATION_MAX as u64;
 const UNREADABLE: u64 = u64::MAX;
+/// The most idle polls between two readings of the clock: a follower that polls without a pause spends less than a tenth of a nanosecond a poll on it.
+const MOST_POLLS_PER_CLOCK: u32 = 256;
+/// Two readings of the clock closer than this are those of a follower that polls without sleeping: a thirty-second of a park period at the most polls between them leaves the daemon checked within a sixteenth of a period.
+const FAST: Duration = PARK.checked_div(64).unwrap();
+/// The readings in a row that must lie that close before the clock is read less often than at every poll.
+const FAST_POLLS: u32 = 64;
 
 const _: () = {
     assert!(offset_of!(Record<[u64; 10]>, payload) == PAYLOAD_TAG_AT);
@@ -290,13 +296,18 @@ pub struct Follower<M: Plain, T: Transport = SameBox> {
     held: Option<Held>,
     gone: bool,
     checked: Instant,
+    looked: Instant,
+    idle_polls: u32,
+    clock_stride: u32,
+    fast_polls: u32,
     guess: Guess,
     record: PhantomData<fn() -> M>,
 }
 
-/// The file offsets at which the payload of the record after the last one read most likely lies: it ends where the last one starts, since the writer fills a segment's arena downwards. As for a port, a follower that finds the head moved asks for those lines before it copies the record, and what it copies is still located through the record and validated after the copy.
+/// The file offsets at which the record after the last one read and its payload most likely lie: the record follows the last one, and the payload ends where the last one starts, since the writer fills a segment's arena downwards. As for a port, a follower that finds the head moved asks for those lines, the record's first, before it copies the record, and what it copies is still located through the head and the record and validated after the copy.
 #[derive(Clone, Copy)]
 struct Guess {
+    record: u64,
     end: u64,
     len: u64,
 }
@@ -344,7 +355,15 @@ impl<M: Plain, T: Transport> Follower<M, T> {
             held: None,
             gone: false,
             checked: Instant::now(),
-            guess: Guess { end: 0, len: 0 },
+            looked: Instant::now(),
+            idle_polls: 0,
+            clock_stride: 1,
+            fast_polls: 0,
+            guess: Guess {
+                record: 0,
+                end: 0,
+                len: 0,
+            },
             record: PhantomData,
         })
     }
@@ -562,8 +581,12 @@ impl<M: Plain, T: Transport> Follower<M, T> {
                 _ => Located::Ended(self.ended()),
             };
         }
-        if self.guess.len > 0 {
-            let Guess { end, len } = self.guess;
+        let Guess { record, end, len } = self.guess;
+        if record > 0 {
+            self.transport
+                .prefetch(record, self.geometry.record_bytes as usize);
+        }
+        if len > 0 {
             self.transport.prefetch(end.wrapping_sub(len), len as usize);
         }
         let shift = self.geometry.shift;
@@ -614,15 +637,16 @@ impl<M: Plain, T: Transport> Follower<M, T> {
         self.cursor = seq + 1;
         // SAFETY: `read` re-checked the segment number after the copy and `well_formed` checked every discriminant, and `Plain` makes any bytes of `M` valid, so the aligned slot holds a valid `Record<M>`
         let record = unsafe { &*ptr::from_ref(&*self.slot).cast::<Record<M>>() };
+        let geometry = &self.geometry;
+        self.guess.record =
+            geometry.segment_at(place.slot) + (place.index + 1) * geometry.record_bytes;
         match &record.kind {
             Kind::Event(meta) => {
                 let len = record.payload.len as usize;
                 if len > 0 && !record.payload.is_large() {
-                    self.guess = Guess {
-                        end: self.geometry.segment_at(place.slot)
-                            + u64::from(record.payload.offset),
-                        len: len as u64,
-                    };
+                    self.guess.end =
+                        geometry.segment_at(place.slot) + u64::from(record.payload.offset);
+                    self.guess.len = len as u64;
                 }
                 self.held = Some(Held {
                     seq,
@@ -654,12 +678,36 @@ impl<M: Plain, T: Transport> Follower<M, T> {
         }
     }
 
+    /// Asks whether the daemon has exited, once a park period.
+    ///
+    /// The clock is not read at every idle poll of a follower that polls without a pause: it would spend most of each poll reading it, and would look at the head that much less often.
+    /// It is read at every poll until [`FAST_POLLS`] readings in a row lay less than [`FAST`] apart. From then it is read once in `clock_stride` polls, a count that doubles at each such reading up to [`MOST_POLLS_PER_CLOCK`], and a reading that lies further from the last one puts it back to every poll.
+    /// So a follower that polls at a steady pace, whatever the pace, learns that the daemon exited within a park period and a sixteenth, and one that polled without a pause and then slows down learns it at most [`MOST_POLLS_PER_CLOCK`] polls later than that.
     fn check_daemon(&mut self) {
-        if self.gone || self.checked.elapsed() < PARK {
+        if self.gone {
             return;
         }
-        self.checked = Instant::now();
-        self.gone = self.transport.gone();
+        self.idle_polls += 1;
+        if self.idle_polls < self.clock_stride {
+            return;
+        }
+        self.idle_polls = 0;
+        let now = Instant::now();
+        let apart = now.saturating_duration_since(self.looked);
+        self.looked = now;
+        if apart < FAST {
+            self.fast_polls = self.fast_polls.saturating_add(1);
+            if self.fast_polls >= FAST_POLLS {
+                self.clock_stride = (self.clock_stride * 2).min(MOST_POLLS_PER_CLOCK);
+            }
+        } else {
+            self.fast_polls = 0;
+            self.clock_stride = 1;
+        }
+        if now.saturating_duration_since(self.checked) >= PARK {
+            self.checked = now;
+            self.gone = self.transport.gone();
+        }
     }
 
     fn lapped(&mut self) -> Next<'_, M> {

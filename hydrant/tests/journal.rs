@@ -542,12 +542,28 @@ fn a_large_put_into_a_spare_buffer_allocates_one_owner_box_and_nothing_else() {
     let Opened { mut writer, .. } = roomy();
     let wire = vec![0u8; LARGE_WIRE];
     writer.put(&wire, Item { id: 0 }, 0);
-    drop(writer.draft(LARGE_ROOM));
-    sweep(&mut writer);
+    let draft = writer.draft(LARGE_ROOM);
+    writer.discard(draft);
 
     let allocated = allocated_by_a_large_put(&mut writer, &wire, 1);
 
     assert_eq!(allocated, (1, OWNER_BOX));
+}
+
+#[test]
+fn a_large_draft_that_was_dropped_took_its_box_with_it_so_the_next_large_put_allocates_one_more() {
+    let Opened { mut writer, .. } = roomy();
+    let wire = vec![0u8; LARGE_WIRE];
+    writer.put(&wire, Item { id: 0 }, 0);
+    drop(writer.draft(LARGE_ROOM));
+    sweep(&mut writer);
+
+    let (allocations, bytes) = allocated_by_a_large_put(&mut writer, &wire, 1);
+    let again = allocated_by_a_large_put(&mut writer, &wire, 2);
+
+    assert_eq!(allocations, 2);
+    assert!(bytes > OWNER_BOX && bytes < OWNER_BOX + 64);
+    assert_eq!(again, (2, LARGE_WIRE + OWNER_BOX));
 }
 
 #[test]

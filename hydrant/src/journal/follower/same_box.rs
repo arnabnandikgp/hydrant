@@ -328,10 +328,12 @@ mod linux {
     }
 
     impl Transport for SameBox {
+        #[inline]
         fn load(&self, at: usize, width: Width) -> u64 {
             self.mapped.load(at, width)
         }
 
+        #[inline]
         fn copy(&self, at: u64, out: &mut Spare<'_>) -> io::Result<()> {
             match self.never_punched(at, out.remaining()) {
                 true => self.mapped.copy(at, out),
