@@ -4,7 +4,7 @@ mod place;
 use {
     super::{
         CLOSED, ConfigError, INLINE_RESERVATION_MAX, Journal, SEQ_MASK,
-        draft::{Draft, FrameMut, Home, LARGEST_ROOM, Marks, Room, Sealed},
+        draft::{Arena, Draft, FrameMut, LARGEST_ROOM, Marks, Room, Sealed},
         header::Control,
         large::{LargeBuf, LargePool},
         record::{Cause, Ended, Kind, Lost, Meta, Payload},
@@ -16,6 +16,7 @@ use {
     std::{
         collections::VecDeque,
         io,
+        mem::MaybeUninit,
         path::Path,
         sync::{
             Arc,
@@ -149,6 +150,8 @@ pub struct Writer<M: Meta> {
     free: Vec<usize>,
     drafts: Vec<SlotDrafts>,
     pub(super) large: LargePool,
+    /// The box of the last draft with a buffer of its own that was committed or discarded.
+    large_box: Option<Box<MaybeUninit<LargeBuf>>>,
     scratch: Vec<u8>,
     next_number: u64,
     large_live: usize,
@@ -186,6 +189,7 @@ impl<M: Meta> Writer<M> {
             free: (0..pool).rev().collect(),
             drafts: vec![SlotDrafts::default(); pool],
             large,
+            large_box: None,
             scratch: Vec::new(),
             next_number: 0,
             large_live: 0,
@@ -225,14 +229,17 @@ impl<M: Meta> Writer<M> {
             bound <= LARGEST_ROOM,
             "a draft's room is larger than a record can name"
         );
-        let home = if bound > INLINE_RESERVATION_MAX {
-            Home::Large(self.draft_large(bound)?)
+        let (arena, large) = if bound > INLINE_RESERVATION_MAX {
+            let buf = self.draft_large(bound)?;
+            let spare = self.large_box.take().unwrap_or_else(Box::new_uninit);
+            (Arena::NONE, Some(Box::write(spare, buf)))
         } else {
-            self.reserve(bound)
+            (self.reserve(bound), None)
         };
         Some(Draft {
             journal: self.id,
-            home,
+            arena,
+            large,
             prefix_room: room.prefix as u32,
             bound: bound as u32,
             filled: 0,
@@ -251,6 +258,15 @@ impl<M: Meta> Writer<M> {
                 largest: largest.min(LARGEST_ROOM),
             }),
         }
+    }
+
+    /// Takes the buffer out of the box a draft held it in, and keeps the box for the next draft that has a buffer, so that such a draft allocates no box but the first.
+    fn unboxed(&mut self, buf: Box<LargeBuf>) -> LargeBuf {
+        let boxed = Box::into_raw(buf);
+        // SAFETY: the pointer is that of a box, so it is valid for a read, and the value is read once: the box is made again as one of memory that holds no value, which drops none
+        let (buf, spare) = unsafe { (boxed.read(), Box::from_raw(boxed.cast())) };
+        self.large_box = Some(spare);
+        buf
     }
 
     // a spare of another class may lie in the last slot of the octave, so spares are released before the room is refused
@@ -279,21 +295,22 @@ impl<M: Meta> Writer<M> {
         let start = (draft.prefix_room + draft.filled) as usize;
         let end = start + bytes.len();
         assert!(end <= draft.bound as usize, "a chunk exceeds its draft");
-        match &mut draft.home {
-            Home::Large(buf) => buf.bytes_mut()[start..end].copy_from_slice(bytes),
-            Home::Arena {
-                slot,
-                epoch,
-                start: at,
-            } if self.is_current(*slot, *epoch) => {
+        let Arena {
+            slot,
+            start: at,
+            epoch,
+        } = draft.arena;
+        match &mut draft.large {
+            Some(buf) => buf.bytes_mut()[start..end].copy_from_slice(bytes),
+            None if self.is_current(slot, epoch) => {
                 // SAFETY: the draft is open and current, so its range is unreferenced by any record and its segment cannot be recycled
                 let region = unsafe {
-                    self.segment(*slot)
-                        .arena_mut(*at as usize + start, bytes.len())
+                    self.segment(slot)
+                        .arena_mut(at as usize + start, bytes.len())
                 };
                 region.copy_from_slice(bytes);
             }
-            Home::Arena { .. } => {}
+            None => {}
         }
         draft.filled += bytes.len() as u32;
     }
@@ -307,7 +324,8 @@ impl<M: Meta> Writer<M> {
     pub fn frame<'a>(&'a mut self, draft: &'a mut Draft) -> FrameMut<'a> {
         self.own(draft);
         let Draft {
-            home,
+            arena: Arena { slot, start, epoch },
+            large,
             marks,
             prefix_room,
             bound,
@@ -316,13 +334,13 @@ impl<M: Meta> Writer<M> {
         } = draft;
         *marks = Marks::default();
         let bound = *bound as usize;
-        let region = match home {
-            Home::Large(buf) => &mut buf.bytes_mut()[..bound],
-            Home::Arena { slot, epoch, start } if self.is_current(*slot, *epoch) => {
+        let region = match large {
+            Some(buf) => &mut buf.bytes_mut()[..bound],
+            None if self.is_current(*slot, *epoch) => {
                 // SAFETY: the draft is open and current, so its range is unreferenced by any record and its segment cannot be recycled
                 unsafe { self.segment(*slot).arena_mut(*start as usize, bound) }
             }
-            Home::Arena { .. } => {
+            None => {
                 self.scratch.resize(bound, 0);
                 &mut self.scratch[..]
             }
@@ -339,17 +357,18 @@ impl<M: Meta> Writer<M> {
         let draft = &sealed.draft;
         self.own(draft);
         let (start, len) = (draft.wire_start(), draft.wire_len());
-        match &draft.home {
-            Home::Large(buf) => &buf.bytes()[start..start + len],
-            Home::Arena {
-                slot,
-                epoch,
-                start: at,
-            } if self.is_current(*slot, *epoch) => {
+        let Arena {
+            slot,
+            start: at,
+            epoch,
+        } = draft.arena;
+        match &draft.large {
+            Some(buf) => &buf.bytes()[start..start + len],
+            None if self.is_current(slot, epoch) => {
                 // SAFETY: the draft is open and current: only this thread writes it and its segment cannot be recycled
-                unsafe { self.segment(*slot).inline(*at as usize + start, len) }
+                unsafe { self.segment(slot).inline(at as usize + start, len) }
             }
-            Home::Arena { .. } => &[],
+            None => &[],
         }
     }
 
@@ -361,9 +380,13 @@ impl<M: Meta> Writer<M> {
     pub fn discard(&mut self, draft: Draft) {
         self.own(&draft);
         let bound = draft.bound as usize;
-        match draft.home {
-            Home::Large(buf) => self.large.give_back(buf),
-            Home::Arena { slot, epoch, start } if self.is_current(slot, epoch) => {
+        let Arena { slot, start, epoch } = draft.arena;
+        match draft.large {
+            Some(buf) => {
+                let buf = self.unboxed(buf);
+                self.large.give_back(buf);
+            }
+            None if self.is_current(slot, epoch) => {
                 self.drafts[slot as usize].open -= 1;
                 if let Some(open) = self.open.as_mut().filter(|open| open.slot == slot) {
                     open.reserved -= 1;
@@ -372,7 +395,7 @@ impl<M: Meta> Writer<M> {
                     }
                 }
             }
-            Home::Arena { .. } => {}
+            None => {}
         }
     }
 
@@ -408,7 +431,8 @@ impl<M: Meta> Writer<M> {
             position,
         } = sealed;
         self.own(&draft);
-        if let Home::Arena { slot, epoch, start } = draft.home
+        let Arena { slot, start, epoch } = draft.arena;
+        if draft.large.is_none()
             && let Some(offset) = self.take_open_draft(slot, epoch, start, &draft)
         {
             let wire_len = draft.wire_len();

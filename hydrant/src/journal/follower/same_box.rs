@@ -19,6 +19,7 @@ mod linux {
                 },
                 futex::{Kernel, Waited},
                 region::CONTROL_BYTES,
+                segment::expect_reads,
                 share::LINK,
             },
             racy::atomic_copy_relaxed,
@@ -327,10 +328,12 @@ mod linux {
     }
 
     impl Transport for SameBox {
+        #[inline]
         fn load(&self, at: usize, width: Width) -> u64 {
             self.mapped.load(at, width)
         }
 
+        #[inline]
         fn copy(&self, at: u64, out: &mut Spare<'_>) -> io::Result<()> {
             match self.never_punched(at, out.remaining()) {
                 true => self.mapped.copy(at, out),
@@ -341,6 +344,13 @@ mod linux {
 
         fn gone(&self) -> bool {
             pidfd::exited(&self.daemon)
+        }
+
+        #[inline]
+        fn prefetch(&self, at: u64, len: usize) {
+            if self.mapped.covers(at, len) {
+                expect_reads(self.mapped.base.as_ptr().wrapping_add(at as usize), len);
+            }
         }
 
         fn park(&self, seen: u64) -> Parked {

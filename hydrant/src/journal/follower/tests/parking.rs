@@ -4,7 +4,7 @@ use {
         journal::{
             Ended, Opened,
             follower::{
-                Follower, Next, Parked, Spare, Transport, Width,
+                Follower, MOST_POLLS_PER_CLOCK, Next, Parked, Spare, Transport, Width,
                 memory::{Memory, Op},
             },
             open_tiny,
@@ -154,6 +154,25 @@ fn a_polling_follower_learns_the_daemon_died_from_an_idle_next_once_a_park_perio
 
     assert!(matches!(follower.next(), Next::Gone));
     assert_eq!(follower.park(), Parked::Gone);
+}
+
+#[test]
+fn a_follower_that_polled_without_a_pause_and_then_slows_down_learns_the_daemon_died_within_the_polls_it_skips_the_clock_for()
+ {
+    let rig = Rig::new();
+    let mut follower = rig.follower();
+    for _ in 0..2_000 {
+        assert!(matches!(follower.next(), Next::Idle));
+    }
+    follower.transport.kill_daemon();
+    std::thread::sleep(PARK);
+
+    let polls = (0..=MOST_POLLS_PER_CLOCK)
+        .position(|_| matches!(follower.next(), Next::Gone))
+        .expect("the clock is read once in that many polls at the least");
+
+    assert!(polls <= MOST_POLLS_PER_CLOCK as usize);
+    assert!(matches!(follower.next(), Next::Gone));
 }
 
 #[test]

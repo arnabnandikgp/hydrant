@@ -27,9 +27,20 @@ impl Room {
     }
 }
 
-pub(super) enum Home {
-    Arena { slot: u32, start: u32, epoch: u64 },
-    Large(LargeBuf),
+/// Where a draft lies in a segment: the slot of the segment, the offset of the reservation and the epoch of the slot's drafts when it was taken.
+#[derive(Clone, Copy)]
+pub(super) struct Arena {
+    pub(super) slot: u32,
+    pub(super) start: u32,
+    pub(super) epoch: u64,
+}
+
+impl Arena {
+    pub(super) const NONE: Self = Self {
+        slot: 0,
+        start: 0,
+        epoch: 0,
+    };
 }
 
 #[derive(Clone, Copy, Default)]
@@ -44,7 +55,12 @@ pub(super) struct Marks {
 #[must_use = "a draft holds journal memory until it is committed or discarded"]
 pub struct Draft {
     pub(super) journal: u64,
-    pub(super) home: Home,
+    /// Where the draft lies in a segment, and unused by a draft that has a buffer of its own.
+    pub(super) arena: Arena,
+    /// The buffer of a draft above the inline reservation. It is boxed so that a draft is a few plain words, which the compiler keeps in registers from the reservation to the commit:
+    /// with the buffer inline a draft is copied through memory at every move, and the fields read back out of each copy wait for the stores of the payload before them, which was measured at 9 ns of what a spinning reader waits for a 1,100-byte message.
+    /// The writer takes the box back when the draft is committed or discarded and gives it to the next such draft.
+    pub(super) large: Option<Box<LargeBuf>>,
     pub(super) prefix_room: u32,
     pub(super) bound: u32,
     pub(super) filled: u32,

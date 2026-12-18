@@ -5,7 +5,7 @@ use {
         layout::table_slot,
         record::{Ended, Meta, Record, RecordRef},
         region::SegmentHead,
-        segment::Segment,
+        segment::{Segment, expect_reads},
     },
     std::{
         cell::Cell,
@@ -179,7 +179,19 @@ pub struct Port<M> {
     known_head: u64,
     table_mask: u64,
     closed: bool,
+    guess: Guess,
     thread_bound: PhantomData<Cell<()>>,
+}
+
+/// Where the record after the last one read and its payload most likely lie.
+///
+/// The record follows the last one read, and the writer fills a segment's arena downwards, one draft after the other, so the payload of the next record ends where the last one read starts. A port that finds the head moved asks the processor for those lines at once, the record's first, so that they travel from the writer's core together instead of one after the other.
+/// It is only a hint: what the port reads is still located through the head and the record, and a wrong guess costs the lines it asked for.
+#[derive(Clone, Copy)]
+struct Guess {
+    record: usize,
+    end: usize,
+    len: usize,
 }
 
 impl Cursor {
@@ -212,6 +224,11 @@ impl<M: Meta> Port<M> {
             run: Run::NONE,
             known_head: 0,
             closed: false,
+            guess: Guess {
+                record: 0,
+                end: 0,
+                len: 0,
+            },
             thread_bound: PhantomData,
         }
     }
@@ -355,10 +372,22 @@ impl<M: Meta> Port<M> {
         let seq = cursor.next;
         if self.run.holds(seq, limit) {
             cursor.next = seq + 1;
+            self.note_guess(self.run.segment, (seq - self.run.start) as usize);
             return Read::Record(self.run_record(seq));
+        }
+        if seq >= self.known_head && self.nothing_at(seq) {
+            return Read::Idle;
         }
         let located = self.locate(cursor, limit);
         self.resolve(located)
+    }
+
+    /// Whether no record is published at `seq` and the journal is open: one load of the head and one comparison, the closed bit being the highest of the word.
+    ///
+    /// A reader that polls does nothing else until the writer publishes, so the publish costs it one mispredicted branch, and the dispatch on what `locate` found is not a second one.
+    #[inline(always)]
+    fn nothing_at(&self, seq: u64) -> bool {
+        self.control.head.load(Acquire) <= seq
     }
 
     #[inline(never)]
@@ -372,6 +401,7 @@ impl<M: Meta> Port<M> {
                 if cursor.next >= self.known_head {
                     return self.at_head();
                 }
+                self.guess.expect(Record::<M>::EVENT_BYTES);
             }
             let layout = &self.journal.layout;
             let number = cursor.next >> layout.shift;
@@ -416,15 +446,25 @@ impl<M: Meta> Port<M> {
         }
     }
 
-    fn resolve(&self, located: Located) -> Read<'_, M> {
+    fn resolve(&mut self, located: Located) -> Read<'_, M> {
         match located {
             Located::Record { seq, pin, index } => {
+                self.note_guess(pin.segment, index);
                 Read::Record(self.record_in(pin.segment, seq, index))
             }
             Located::Idle => Read::Idle,
             Located::Lapped { resume } => Read::Lapped { resume },
             Located::Ended(ended) => Read::Ended(ended),
         }
+    }
+
+    #[inline(always)]
+    fn note_guess(&mut self, segment: NonNull<Segment>, index: usize) {
+        // SAFETY: as in `record_in`, which every caller calls next with the same segment and index
+        let segment = unsafe { segment.as_ref() };
+        // SAFETY: as above
+        let record = unsafe { segment.record::<M>(index) };
+        self.guess.note(record, segment);
     }
 
     fn record_at(&self, segment: NonNull<Segment>, seq: u64) -> RecordRef<'_, M> {
@@ -614,6 +654,32 @@ impl<M> Port<M> {
 
     fn bit(&self) -> u64 {
         1 << (self.index % PORTS_PER_WORD)
+    }
+}
+
+impl Guess {
+    /// Notes `record`, the last one read, and its payload. A gap or a large payload leaves the guess of the payload as it was.
+    #[inline(always)]
+    fn note<M>(&mut self, record: &Record<M>, segment: &Segment) {
+        self.record = std::ptr::from_ref(record).addr() + size_of::<Record<M>>();
+        let payload = &record.payload;
+        if payload.len > 0 && !payload.is_large() {
+            self.end = segment.records().as_ptr().addr() + payload.offset as usize;
+            self.len = payload.len as usize;
+        }
+    }
+
+    #[inline(always)]
+    fn expect(&self, event_bytes: usize) {
+        if self.record != 0 {
+            expect_reads(std::ptr::without_provenance(self.record), event_bytes);
+        }
+        if self.len > 0 {
+            expect_reads(
+                std::ptr::without_provenance(self.end.wrapping_sub(self.len)),
+                self.len,
+            );
+        }
     }
 }
 

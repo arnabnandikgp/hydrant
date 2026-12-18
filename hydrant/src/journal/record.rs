@@ -104,6 +104,18 @@ pub(crate) struct Record<M> {
     pub(super) kind: Kind<M>,
 }
 
+impl<M> Record<M> {
+    /// The bytes of a record an event fills: a gap's cause and resume may reach further.
+    pub(super) const EVENT_BYTES: usize = {
+        let event = std::mem::offset_of!(Self, kind) + size_of::<u64>() + size_of::<M>();
+        if event < size_of::<Self>() {
+            event
+        } else {
+            size_of::<Self>()
+        }
+    };
+}
+
 #[repr(C, u32)]
 pub(crate) enum Kind<M> {
     Event(M) = 0,
@@ -275,6 +287,7 @@ impl<M> Copy for EventRef<'_, M> {}
 
 impl<'p> PayloadRef<'p> {
     /// The payload.
+    #[inline]
     pub fn bytes(self) -> &'p [u8] {
         match self {
             Self::Inline(bytes) => bytes,
@@ -283,6 +296,7 @@ impl<'p> PayloadRef<'p> {
     }
 
     /// The length of the payload in bytes.
+    #[inline]
     pub fn len(&self) -> usize {
         self.bytes().len()
     }

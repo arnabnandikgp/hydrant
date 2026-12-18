@@ -21,17 +21,50 @@ const CACHE_LINE: usize = 64;
 
 /// Asks the processor for the cache line at `line`, which is about to be written.
 /// It is a hint: nothing is read or written, and no address faults.
+///
+/// The line is asked for as for a read, which is also what `_mm_prefetch` with the hint for a write is compiled to for a target without `prfchw`. Asking for it as for a write, with `prefetchw`, was measured and is slower:
+/// on a Ryzen 9 9950X, with 1,100-byte payloads at 8,300 a second, it added 16 ns to what one spinning reader waits for a message and 64 ns to what eight wait, and as much to the writer's own time.
 #[cfg(all(target_arch = "x86_64", not(miri)))]
 #[inline(always)]
 fn expect_write(line: *const u8) {
     // SAFETY: a prefetch faults on no address and changes no memory
-    unsafe { std::arch::x86_64::_mm_prefetch::<{ std::arch::x86_64::_MM_HINT_ET0 }>(line.cast()) };
+    unsafe { std::arch::x86_64::_mm_prefetch::<{ std::arch::x86_64::_MM_HINT_T0 }>(line.cast()) };
 }
 
 /// Only x86_64 has the hint written for it: elsewhere, and under Miri, the lines are fetched when they are written.
 #[cfg(not(all(target_arch = "x86_64", not(miri))))]
 #[inline(always)]
 fn expect_write(_line: *const u8) {}
+
+/// Asks the processor for the cache line at `line`, which is about to be read.
+/// It is a hint: nothing is read or written, and no address faults.
+#[cfg(all(target_arch = "x86_64", not(miri)))]
+#[inline(always)]
+fn expect_read(line: *const u8) {
+    // SAFETY: a prefetch faults on no address and changes no memory
+    unsafe { std::arch::x86_64::_mm_prefetch::<{ std::arch::x86_64::_MM_HINT_T0 }>(line.cast()) };
+}
+
+/// Only x86_64 has the hint written for it: elsewhere, and under Miri, the lines are fetched when they are read.
+#[cfg(not(all(target_arch = "x86_64", not(miri))))]
+#[inline(always)]
+fn expect_read(_line: *const u8) {}
+
+/// The most of a payload a reader asks for ahead of the record that names it: 64 lines.
+pub(super) const GUESS_BYTES: usize = 4096;
+
+/// Asks the processor for the cache lines of `len` bytes from `start`, at most [`GUESS_BYTES`] of them.
+/// The addresses are formed without a claim that they lie in any mapping, so any range is harmless.
+#[inline(always)]
+pub(super) fn expect_reads(start: *const u8, len: usize) {
+    let first = start.addr() & !(CACHE_LINE - 1);
+    let end = start.addr().wrapping_add(len.min(GUESS_BYTES));
+    let mut line = first;
+    while line < end {
+        expect_read(start.wrapping_add(line.wrapping_sub(start.addr())));
+        line += CACHE_LINE;
+    }
+}
 
 pub(super) const EVICTED: u64 = u64::MAX;
 pub(super) const OPEN: u32 = u32::MAX;

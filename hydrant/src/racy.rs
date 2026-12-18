@@ -17,6 +17,44 @@ const QUAD: usize = 4 * WORD;
 mod load {
     use core::{arch::asm, mem::MaybeUninit};
 
+    /// Copies `len` bytes, a multiple of 64 and not zero, 64 bytes an iteration through two 32-byte registers: a quarter of the instructions of [`quads`], so that a copy out of lines another core holds has all of them in flight at once.
+    ///
+    /// # Safety
+    ///
+    /// As [`quads`], and the processor has AVX.
+    #[target_feature(enable = "avx")]
+    #[inline]
+    pub(super) unsafe fn wide(src: *const u8, dst: *mut MaybeUninit<u8>, len: usize) {
+        // SAFETY: the caller's contract: both ranges are `len` long, and the loads only read
+        unsafe {
+            asm!(
+                ".p2align 6",
+                "2:",
+                "vmovdqu {a}, ymmword ptr [{src} + {at}]",
+                "vmovdqu {b}, ymmword ptr [{src} + {at} + 32]",
+                "vmovdqu ymmword ptr [{dst} + {at}], {a}",
+                "vmovdqu ymmword ptr [{dst} + {at} + 32], {b}",
+                "add {at}, 64",
+                "cmp {at}, {len}",
+                "jb 2b",
+                "vzeroupper",
+                src = in(reg) src,
+                dst = in(reg) dst,
+                len = in(reg) len,
+                at = inout(reg) 0usize => _,
+                a = out(ymm_reg) _,
+                b = out(ymm_reg) _,
+                options(nostack),
+            );
+        }
+    }
+
+    /// Whether [`wide`] may run here. The answer is cached by the standard library after the first call.
+    #[inline(always)]
+    pub(super) fn has_wide() -> bool {
+        std::arch::is_x86_feature_detected!("avx")
+    }
+
     /// # Safety
     ///
     /// `at` is mapped for reading.
@@ -399,6 +437,33 @@ pub unsafe fn load_u32(base: *const u8, at: usize) -> u32 {
 /// - `dst` is valid for writes of `len` bytes, and nothing else reads or writes them during the call.
 /// - The two ranges do not overlap.
 pub unsafe fn atomic_copy_relaxed(src: *const u8, dst: *mut MaybeUninit<u8>, len: usize) {
+    #[cfg(all(not(miri), target_arch = "x86_64"))]
+    if len >= WIDE_FROM && load::has_wide() {
+        let body = len / WIDE * WIDE;
+        // SAFETY: `body <= len`, so the run lies inside both ranges, is a multiple of 64 and not zero, and the processor has AVX
+        unsafe { load::wide(src, dst, body) };
+        // SAFETY: the rest lies inside both ranges, after the run
+        unsafe { copy_words(src.add(body), dst.add(body), len - body) };
+        return;
+    }
+    // SAFETY: the caller's contract
+    unsafe { copy_words(src, dst, len) }
+}
+
+/// The bytes a wide copy moves an iteration.
+#[cfg(all(not(miri), target_arch = "x86_64"))]
+const WIDE: usize = 64;
+/// Below this a copy takes the word loop: a record or a short payload is a few iterations of it either way.
+#[cfg(all(not(miri), target_arch = "x86_64"))]
+const WIDE_FROM: usize = 256;
+
+/// [`atomic_copy_relaxed`] a word at a time, four to an iteration.
+///
+/// # Safety
+///
+/// As [`atomic_copy_relaxed`].
+#[inline(always)]
+unsafe fn copy_words(src: *const u8, dst: *mut MaybeUninit<u8>, len: usize) {
     let lead = src.align_offset(WORD).min(len);
     let quads = lead + (len - lead) / QUAD * QUAD;
     let tail = lead + (len - lead) / WORD * WORD;
@@ -549,6 +614,33 @@ mod tests {
             libc::munmap(read_only.cast(), LEN);
             libc::munmap(written.cast(), LEN);
             libc::close(file);
+        }
+    }
+
+    #[test]
+    fn a_copy_long_enough_for_vector_loads_copies_the_same_bytes_and_nothing_past_them() {
+        let source: Vec<u8> = (0..5000u32)
+            .map(|at| (at as u8).wrapping_mul(37) ^ 0xa5)
+            .collect();
+        for len in [255, 256, 257, 300, 319, 320, 1100, 4097] {
+            for start in 0..WORD + 1 {
+                let mut out = vec![MaybeUninit::new(0u8); len + 2];
+                // SAFETY: the source holds `start + len` bytes and the output `len` bytes after its first, and nothing else touches either
+                unsafe {
+                    atomic_copy_relaxed(source.as_ptr().add(start), out.as_mut_ptr().add(1), len)
+                };
+                // SAFETY: the vector was initialised whole before the copy
+                let out: Vec<u8> = out
+                    .into_iter()
+                    .map(|byte| unsafe { byte.assume_init() })
+                    .collect();
+                assert_eq!(
+                    &out[1..1 + len],
+                    &source[start..start + len],
+                    "start {start} len {len}"
+                );
+                assert_eq!((out[0], out[1 + len]), (0, 0), "start {start} len {len}");
+            }
         }
     }
 
