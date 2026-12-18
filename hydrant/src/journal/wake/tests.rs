@@ -327,3 +327,199 @@ fn only_the_first_record_after_an_early_wake_is_published_at_once() {
     assert!(matches!(burst.port.read(&mut cursor), Read::Record(_)));
     assert!(matches!(burst.port.read(&mut cursor), Read::Idle));
 }
+
+const UNARMED: u64 = crate::journal::arm::UNARMED;
+const ARMING: u64 = crate::journal::arm::ARMING;
+const ARMED: u64 = crate::journal::arm::ARMED;
+const DISARM_AFTER: u64 = crate::journal::arm::DISARM_AFTER as u64;
+
+/// A journal with one port, a writer and a reader on this thread, that starts unarmed whatever the machine.
+struct Unarmed {
+    burst: Burst,
+    journal: Arc<Journal<Tick>>,
+    next: u64,
+}
+
+impl Unarmed {
+    fn open() -> Self {
+        let Opened {
+            writer,
+            mut ports,
+            observer,
+        } = open_tiny::<Tick>(SEGMENT, POOL_BASE + POOL_PER_PORT, 1);
+        let wakes = Arc::new(Counted(AtomicU64::new(0)));
+        observer.journal.unarm_on_one_thread();
+        Self {
+            burst: Burst {
+                writer,
+                port: ports.remove(0),
+                waker: Waker::from(Arc::clone(&wakes)),
+                wakes,
+            },
+            journal: observer.journal,
+            next: 0,
+        }
+    }
+
+    fn publish(&mut self) {
+        self.next += 1;
+        self.burst.writer.put(&[0], Tick, self.next);
+        self.burst.writer.end_sweep(SweepStats::default());
+    }
+
+    fn watch_the_head(&mut self) -> Watched {
+        let Burst { port, waker, .. } = &mut self.burst;
+        let cursor = port.head();
+        port.watch(&Context::from_waker(waker), cursor)
+    }
+}
+
+#[test]
+fn a_writer_that_no_port_has_watched_stays_unarmed_and_the_first_watch_arms_it_for_the_next_publish()
+ {
+    let mut unarmed = Unarmed::open();
+    unarmed.publish();
+    assert!(!unarmed.journal.is_armed());
+
+    assert_eq!(unarmed.watch_the_head(), Watched::Parked);
+    assert_eq!(unarmed.journal.ports_arming(), ARMED);
+    unarmed.publish();
+
+    assert_eq!(unarmed.burst.wakes(), 1);
+}
+
+#[test]
+fn the_writer_disarms_after_a_run_of_publishes_that_woke_nobody_and_a_watch_arms_it_again() {
+    let mut unarmed = Unarmed::open();
+    assert_eq!(unarmed.watch_the_head(), Watched::Parked);
+    unarmed.publish();
+
+    (1..DISARM_AFTER).for_each(|_| unarmed.publish());
+    assert_eq!(unarmed.journal.ports_arming(), ARMED);
+    unarmed.publish();
+    assert!(!unarmed.journal.is_armed());
+
+    assert_eq!(unarmed.watch_the_head(), Watched::Parked);
+    assert_eq!(unarmed.journal.ports_arming(), ARMED);
+    unarmed.publish();
+    assert_eq!(unarmed.burst.wakes(), 2);
+}
+
+#[test]
+fn a_publish_that_wakes_a_port_starts_the_run_before_a_disarm_again() {
+    let mut unarmed = Unarmed::open();
+    assert_eq!(unarmed.watch_the_head(), Watched::Parked);
+    unarmed.publish();
+    (1..DISARM_AFTER).for_each(|_| unarmed.publish());
+
+    assert_eq!(unarmed.watch_the_head(), Watched::Parked);
+    unarmed.publish();
+    (1..DISARM_AFTER).for_each(|_| unarmed.publish());
+
+    assert_eq!(unarmed.journal.ports_arming(), ARMED);
+}
+
+#[test]
+fn a_disarm_is_taken_back_when_a_port_is_found_parked_after_it() {
+    let mut unarmed = Unarmed::open();
+    assert_eq!(unarmed.watch_the_head(), Watched::Parked);
+
+    unarmed.journal.disarm();
+    assert_eq!(unarmed.journal.ports_arming(), ARMED);
+
+    unarmed.publish();
+    unarmed.journal.disarm();
+    assert_eq!(unarmed.journal.ports_arming(), UNARMED);
+}
+
+#[test]
+fn a_port_dozing_on_an_unarmed_journal_is_woken_by_its_close() {
+    let mut unarmed = Unarmed::open();
+    let Burst { port, waker, .. } = &mut unarmed.burst;
+    assert_eq!(port.doze(&Context::from_waker(waker)), Watched::Parked);
+    assert!(!unarmed.journal.is_armed());
+
+    unarmed.burst.writer.close(Ended::Shutdown);
+
+    assert_eq!(unarmed.burst.wakes.0.load(Relaxed), 1);
+}
+
+#[test]
+fn a_port_whose_barrier_is_refused_arms_the_writer_and_is_told_to_read_again_instead_of_parked() {
+    let mut unarmed = Unarmed::open();
+    unarmed.journal.feigned_barrier.store(false, Relaxed);
+    if crate::journal::arm::Barrier::cross(&*unarmed.journal) {
+        return;
+    }
+
+    assert_eq!(unarmed.watch_the_head(), Watched::Ready);
+
+    assert_eq!(unarmed.journal.ports_arming(), ARMING);
+    unarmed.publish();
+    assert_eq!(unarmed.burst.wakes(), 1);
+}
+
+const CHURN_PORTS: usize = 4;
+const CHURN_RECORDS: u64 = if cfg!(miri) { 200 } else { 120_000 };
+/// Twice the run of quiet publishes after which the writer disarms, so that every spinning phase sees a disarm and every parking phase an arming.
+const CHURN_PHASE: u64 = 2 * DISARM_AFTER;
+const STRANDED: Duration = Duration::from_secs(if cfg!(miri) { 600 } else { 10 });
+
+/// Reads to the end, spinning through one phase of the sequence and parking through the next. A park that outlasts `STRANDED` slept through a publish: the writer never pauses that long.
+fn read_in_phases(mut port: Port<Tick>) -> u64 {
+    let waker = Waker::from(Arc::new(Unpark(thread::current())));
+    let cx = Context::from_waker(&waker);
+    let mut cursor = port.start();
+    let mut seen = 0;
+    loop {
+        port.relay();
+        match port.read(&mut cursor) {
+            Read::Record(_) => seen += 1,
+            Read::Ended(_) => return seen,
+            Read::Lapped { .. } => {}
+            Read::Idle if (cursor.seq() / CHURN_PHASE).is_multiple_of(2) => std::hint::spin_loop(),
+            Read::Idle => {
+                if port.watch(&cx, cursor) == Watched::Parked {
+                    let parked = std::time::Instant::now();
+                    thread::park_timeout(STRANDED);
+                    assert!(
+                        parked.elapsed() < STRANDED,
+                        "a port slept through a publish"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn no_publish_is_slept_through_while_ports_go_from_spinning_to_parking_and_the_writer_disarms_between()
+ {
+    let Opened {
+        mut writer,
+        ports,
+        observer,
+    } = open_tiny::<Tick>(
+        SEGMENT,
+        POOL_BASE + POOL_PER_PORT * CHURN_PORTS,
+        CHURN_PORTS,
+    );
+    let started_unarmed = observer.journal.ports_arming() == UNARMED;
+    let readers: Vec<_> = ports
+        .into_iter()
+        .map(|port| thread::spawn(move || read_in_phases(port)))
+        .collect();
+
+    for seq in 0..CHURN_RECORDS {
+        writer.put(&[], Tick, seq);
+        writer.end_sweep(SweepStats::default());
+        (0..seq % 5).for_each(|_| std::hint::spin_loop());
+    }
+    writer.close(Ended::SourceExhausted);
+
+    for reader in readers {
+        assert!(reader.join().expect("no port slept through a publish") <= CHURN_RECORDS);
+    }
+    let armings = observer.journal.armed.load(Relaxed) >> 2;
+    assert!(!started_unarmed || armings > 1, "{armings} armings");
+}

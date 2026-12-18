@@ -11,11 +11,12 @@
 //! # Terms
 //!
 //! - The sequence of a record is its index in the journal. Sequences only grow, and a segment closed before it is full leaves the rest of its sequences unused.
-//! - The head is one past the sequence of the last record published to readers, and the tail is the sequence of the oldest record kept. The writer publishes the head once every 16 records, at the end of every sweep, and with every record while a port is parked.
+//! - The head is one past the sequence of the last record published to readers, and the tail is the sequence of the oldest record kept. The writer publishes the head once every 16 records, at the end of every sweep, and with every record while a port is parked. A publish is one store of the head while no reader sleeps: a reader that is about to sleep for the first time arms the writer, which from then on follows each store with a memory barrier and a look for sleepers, until a long run of publishes has woken nobody.
 //! - The position of an event is its place in replay order, given by its publisher. The horizon of a record is the highest position appended up to it.
 //! - The replay floor, `complete_from`, is the lowest position a replay can start from without missing an event the journal no longer holds or never received. It rises with every eviction and every loss, and at [`NO_COMPLETE_REPLAY`] no replay is complete.
 
 mod area;
+mod arm;
 mod bell;
 mod config;
 mod draft;
@@ -121,7 +122,12 @@ pub fn open<M: Meta>(config: JournalConfig) -> Result<Opened<M>, ConfigError> {
         Some(_) => Backing::Shared,
         None => Backing::Private,
     };
-    let bell = Bell::new(backing, layout.control.generation).map_err(ConfigError::Share)?;
+    let bell = Bell::new(
+        backing,
+        layout.control.generation,
+        arm::InProcess::initial(),
+    )
+    .map_err(ConfigError::Share)?;
     let mut opened = assemble(layout, config.ports, bell);
     if let Some(share) = &config.share {
         opened
@@ -167,7 +173,12 @@ pub(crate) fn open_tiny_with_slots<M: Meta>(
 
 #[cfg(any(test, feature = "fuzzing"))]
 fn private<M: Meta>(layout: Layout, ports: usize) -> Opened<M> {
-    let bell = Bell::new(Backing::Private, layout.control.generation).expect("a private bell");
+    let bell = Bell::new(
+        Backing::Private,
+        layout.control.generation,
+        arm::InProcess::initial(),
+    )
+    .expect("a private bell");
     assemble(layout, ports, bell)
 }
 
@@ -188,6 +199,11 @@ pub(crate) struct Journal<M> {
     control: Control,
     bell: Bell,
     parked: Box<[CachePadded<AtomicU64>]>,
+    /// Whether a port may be asleep, as `arm` names it. The followers have a word of their own in the bell, which they can write and the ports do not trust.
+    armed: CachePadded<AtomicU64>,
+    /// Set by a test that runs on one thread, where no barrier is needed, to have the arming go on as if the writer had crossed one.
+    #[cfg(test)]
+    feigned_barrier: std::sync::atomic::AtomicBool,
     slots: Box<[CachePadded<PortSlot>]>,
     stats: CachePadded<PumpCells>,
     id: u64,
@@ -205,6 +221,9 @@ impl<M> Journal<M> {
             parked: (0..words)
                 .map(|_| CachePadded::new(AtomicU64::new(0)))
                 .collect(),
+            armed: CachePadded::new(AtomicU64::new(arm::InProcess::initial())),
+            #[cfg(test)]
+            feigned_barrier: std::sync::atomic::AtomicBool::new(false),
             slots: (0..ports)
                 .map(|_| CachePadded::new(PortSlot::default()))
                 .collect(),
@@ -212,6 +231,30 @@ impl<M> Journal<M> {
             id: JOURNALS.fetch_add(1, Relaxed),
             meta: PhantomData,
         }
+    }
+}
+
+impl<M> arm::Barrier for Journal<M> {
+    fn cross(&self) -> bool {
+        #[cfg(test)]
+        if self.feigned_barrier.load(Relaxed) {
+            return true;
+        }
+        arm::Barrier::cross(&arm::InProcess)
+    }
+}
+
+#[cfg(test)]
+impl<M> Journal<M> {
+    /// Leaves the journal unarmed with a barrier that is only said to be crossed: for a test whose writer and readers are one thread.
+    pub(crate) fn unarm_on_one_thread(&self) {
+        self.feigned_barrier.store(true, Relaxed);
+        self.armed.store(arm::UNARMED, Relaxed);
+        self.bell.armed().store(arm::UNARMED, Relaxed);
+    }
+
+    pub(crate) fn ports_arming(&self) -> u64 {
+        arm::state(self.armed.load(Relaxed))
     }
 }
 

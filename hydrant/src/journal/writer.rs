@@ -4,6 +4,7 @@ mod place;
 use {
     super::{
         CLOSED, ConfigError, INLINE_RESERVATION_MAX, Journal, SEQ_MASK,
+        arm::DISARM_AFTER,
         draft::{Arena, Draft, FrameMut, LARGEST_ROOM, Marks, Room, Sealed},
         header::Control,
         large::{LargeBuf, LargePool},
@@ -158,10 +159,14 @@ pub struct Writer<M: Meta> {
     large_draining: usize,
     unpublished: usize,
     head_store: HeadStore,
+    /// Publishes in a row that ran the barrier and found no reader to wake.
+    quiet: u32,
     horizon: u64,
     complete_from: u64,
     floor_pending: FloorPending,
     stats: PumpStats,
+    /// Whether a counter that few sweeps move was moved since the counters were last stored for the observers: a gap, or what the source counted.
+    rare_stats_moved: bool,
     closed: bool,
     published: Option<Shared>,
     #[cfg(test)]
@@ -196,10 +201,12 @@ impl<M: Meta> Writer<M> {
             large_draining: 0,
             unpublished: 0,
             head_store: HeadStore::Batched,
+            quiet: 0,
             horizon: 0,
             complete_from: 0,
             floor_pending: FloorPending::PastHorizon,
             stats: PumpStats::default(),
+            rare_stats_moved: true,
             closed: false,
             published: None,
             #[cfg(test)]
@@ -539,8 +546,11 @@ impl<M: Meta> Writer<M> {
         self.large.collect();
         while self.over_budget(0) && self.large.release_largest() {}
         self.stats.sweeps += 1;
-        self.stats.cells = sweep.cells;
-        self.stats.rejected_cells = sweep.rejected_cells;
+        if (self.stats.cells, self.stats.rejected_cells) != (sweep.cells, sweep.rejected_cells) {
+            self.stats.cells = sweep.cells;
+            self.stats.rejected_cells = sweep.rejected_cells;
+            self.rare_stats_moved = true;
+        }
         self.publish_stats();
     }
 
@@ -600,12 +610,15 @@ impl<M: Meta> Writer<M> {
         self.seal_open();
         self.control.set_ended(ended);
         self.store_head(self.next_seq() | CLOSED);
+        // a port that dozes sets no flag and arms nothing: it registers its waker, runs a barrier and loads the head, so the close runs one between its store and its wakes
+        atomic::fence(SeqCst);
         self.journal.wake_all();
         self.publish_stats();
         self.published = None;
     }
 
     fn count_gap(&mut self, cause: Cause) {
+        self.rare_stats_moved = true;
         self.stats.gaps[cause.index()] += 1;
         self.stats.lost_events = self.stats.lost_events.saturating_add(cause.events());
     }
@@ -622,12 +635,24 @@ impl<M: Meta> Writer<M> {
         }
     }
 
-    // between the seal of one segment and the opening of the next the newest segment is the last sealed one
+    #[inline(always)]
     fn next_seq(&self) -> u64 {
-        let newest = self.open.as_ref().or(self.older.back());
-        newest.map_or(0, |newest| {
-            (newest.number << self.journal.layout.shift) | u64::from(newest.records)
-        })
+        match &self.open {
+            Some(open) => self.seq_after(open),
+            None => self.seq_after_sealed(),
+        }
+    }
+
+    #[inline(always)]
+    fn seq_after(&self, newest: &LiveSegment) -> u64 {
+        (newest.number << self.journal.layout.shift) | u64::from(newest.records)
+    }
+
+    // between the seal of one segment and the opening of the next the newest segment is the last sealed one
+    #[cold]
+    #[inline(never)]
+    fn seq_after_sealed(&self) -> u64 {
+        self.older.back().map_or(0, |newest| self.seq_after(newest))
     }
 
     // a reader that loads a tail above the head it loaded takes the head for one loaded before the eviction and loads both again, so the head is never left below the tail: it is stored first, at the tail itself when the newest segment is the one evicted
@@ -637,24 +662,46 @@ impl<M: Meta> Writer<M> {
         }
     }
 
-    #[inline(never)]
+    #[inline]
     fn publish(&mut self) {
         self.store_head(self.next_seq());
     }
 
+    // the barrier between the store of the head and the load of the readers' flags is run only while a reader may be asleep: see `arm`
+    #[inline(always)]
     fn store_head(&mut self, word: u64) {
         self.control.head.store(word, Release);
-        atomic::fence(SeqCst);
-        self.journal.wake_parked();
-        self.journal.ring_bell(word);
         self.unpublished = 0;
         self.head_store = HeadStore::Batched;
+        if self.journal.is_armed() {
+            self.wake_sleepers(word);
+        }
+    }
+
+    #[inline(never)]
+    fn wake_sleepers(&mut self, word: u64) {
+        atomic::fence(SeqCst);
+        let ports = self.journal.wake_parked();
+        let followers = self.journal.ring_bell(word);
+        if ports || followers {
+            self.quiet = 0;
+            return;
+        }
+        self.quiet += 1;
+        if self.quiet >= DISARM_AFTER {
+            self.quiet = 0;
+            self.journal.disarm();
+        }
     }
 
     fn publish_stats(&mut self) {
         self.stats.retained = self.retained() as u64;
         self.stats.horizon = self.horizon;
-        self.journal.stats.store(&self.stats);
+        match self.rare_stats_moved {
+            true => self.journal.stats.store(&self.stats),
+            false => self.journal.stats.store_swept(&self.stats),
+        }
+        self.rare_stats_moved = false;
     }
 }
 

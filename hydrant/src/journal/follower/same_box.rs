@@ -13,9 +13,11 @@ mod linux {
         },
         crate::{
             journal::{
+                arm::arm,
                 bell::{
-                    BELL_BYTES, BELL_LINK, BELL_MAGIC, BELL_VERSION,
-                    GENERATION_AT as BELL_GENERATION_AT, Head, MAGIC_AT, VERSION_AT, sleep_on,
+                    ARMED_AT, ASKED_AT, Asked, BELL_BYTES, BELL_LINK, BELL_MAGIC, BELL_VERSION,
+                    BELL_VERSION_FENCED, GENERATION_AT as BELL_GENERATION_AT, Head, MAGIC_AT,
+                    SERVED_AT, VERSION_AT, WAITING_AT, sleep_on,
                 },
                 futex::{Kernel, Waited},
                 region::CONTROL_BYTES,
@@ -155,6 +157,8 @@ mod linux {
         journal: File,
         mapped: Mapping,
         bell: Mapping,
+        /// Whether the daemon runs its barrier only while the bell is armed, so that this follower arms it before it sleeps. A daemon of the version before runs it with every publish.
+        arms: bool,
         daemon: OwnedFd,
     }
 
@@ -215,6 +219,7 @@ mod linux {
             }
             Ok(Some(Self {
                 mapped,
+                arms: Self::version_of(&bell) == BELL_VERSION,
                 bell,
                 journal,
                 daemon,
@@ -272,9 +277,13 @@ mod linux {
             })
         }
 
+        fn version_of(bell: &Mapping) -> u32 {
+            bell.atomic::<AtomicU32>(VERSION_AT).load(SeqCst)
+        }
+
         fn rings_as_this_follower_parks(bell: &Mapping) -> bool {
             bell.atomic::<AtomicU64>(MAGIC_AT).load(SeqCst) == BELL_MAGIC
-                && bell.atomic::<AtomicU32>(VERSION_AT).load(SeqCst) == BELL_VERSION
+                && matches!(Self::version_of(bell), BELL_VERSION_FENCED | BELL_VERSION)
         }
 
         #[cfg(test)]
@@ -354,8 +363,21 @@ mod linux {
         }
 
         fn park(&self, seen: u64) -> Parked {
-            let waiting = self.bell.atomic::<AtomicU32>(0);
-            match sleep_on(&Kernel, waiting, &MappedHead(&self.mapped), seen) {
+            let word = |at| self.bell.atomic::<AtomicU32>(at);
+            let asked = Asked {
+                futex: &Kernel,
+                asked: word(ASKED_AT),
+                served: word(SERVED_AT),
+            };
+            let armed = self.bell.atomic::<AtomicU64>(ARMED_AT);
+            let arm = || !self.arms || arm(armed, &asked);
+            match sleep_on(
+                &Kernel,
+                word(WAITING_AT),
+                arm,
+                &MappedHead(&self.mapped),
+                seen,
+            ) {
                 Waited::TimedOut if pidfd::exited(&self.daemon) => Parked::Gone,
                 Waited::TimedOut => Parked::TimedOut,
                 Waited::Woken | Waited::Changed | Waited::Interrupted => Parked::Woken,

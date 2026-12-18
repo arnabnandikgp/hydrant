@@ -86,6 +86,16 @@ impl PumpCells {
         self.horizon.store(stats.horizon, Relaxed);
     }
 
+    /// Stores the counters every sweep moves. The others are stored by `store`, which the writer calls after a sweep that moved one of them.
+    #[inline(always)]
+    pub(super) fn store_swept(&self, stats: &PumpStats) {
+        self.appended.store(stats.appended, Relaxed);
+        self.bytes.store(stats.bytes, Relaxed);
+        self.sweeps.store(stats.sweeps, Relaxed);
+        self.retained.store(stats.retained, Relaxed);
+        self.horizon.store(stats.horizon, Relaxed);
+    }
+
     pub(super) fn load(&self) -> PumpStats {
         PumpStats {
             appended: self.appended.load(Relaxed),

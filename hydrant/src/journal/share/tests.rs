@@ -5,7 +5,8 @@ use {
             ConfigError, Ended, JournalConfig, KindRef, Opened, PayloadRef, Port, Read, Room,
             Share, SweepStats, Writer,
             area::{Octaves, machine_memory},
-            bell::tag,
+            arm::{ARMING, UNARMED},
+            bell::{ARMED_AT, tag},
             large::LargePool,
             layout::{Layout, Site},
             open,
@@ -311,22 +312,49 @@ fn the_bell_is_published_beside_the_journal_and_both_are_removed_when_the_writer
     assert!(fs::symlink_metadata(dir.join(JOURNAL_LINK)).is_err());
 }
 
-#[test]
-fn a_client_can_write_the_bell_word_and_the_next_publish_of_a_newer_head_clears_it() {
-    let dir = scratch();
-    let Opened { mut writer, .. } = shared(&dir);
+fn tagged_by_a_client(dir: &TempPath, arming: Option<u64>) -> (Writer<Tick>, File) {
+    let Opened { writer, .. } = shared(dir);
     let bell = OpenOptions::new()
         .read(true)
         .write(true)
         .open(dir.join(BELL_LINK))
         .unwrap();
     bell.write_all_at(&tag(0).to_le_bytes(), 0).unwrap();
+    if let Some(arming) = arming {
+        bell.write_all_at(&arming.to_le_bytes(), ARMED_AT as u64)
+            .unwrap();
+    }
     assert_eq!(client_word(&bell), tag(0));
+    (writer, bell)
+}
+
+#[test]
+fn a_client_can_write_the_bell_word_and_arm_the_bell_and_the_next_publish_of_a_newer_head_clears_the_word()
+ {
+    let dir = scratch();
+    let (mut writer, bell) = tagged_by_a_client(&dir, Some(ARMING));
 
     writer.put(&[1; 8], Tick, 1);
     writer.end_sweep(SweepStats::default());
 
     assert_eq!(client_word(&bell), 0);
+    drop(writer);
+}
+
+#[test]
+fn a_writer_whose_bell_no_client_armed_looks_at_no_word_of_it() {
+    let dir = scratch();
+    let (mut writer, bell) = tagged_by_a_client(&dir, None);
+    let mut armed = [0; 8];
+    bell.read_exact_at(&mut armed, ARMED_AT as u64).unwrap();
+    if u64::from_le_bytes(armed) != UNARMED {
+        return;
+    }
+
+    writer.put(&[1; 8], Tick, 1);
+    writer.end_sweep(SweepStats::default());
+
+    assert_eq!(client_word(&bell), tag(0));
     drop(writer);
 }
 

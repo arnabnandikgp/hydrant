@@ -1,6 +1,7 @@
 use {
     super::{
         CLOSED, Journal, PIN_SLOTS, PORTS_PER_WORD, SEQ_MASK,
+        arm::arm,
         header::Control,
         layout::table_slot,
         record::{Ended, Meta, Record, RecordRef},
@@ -82,7 +83,7 @@ pub enum Lookup<'p, M> {
 pub enum Watched {
     /// Nothing is published past the cursor. The waker is registered and is woken when the writer publishes or closes.
     Parked,
-    /// A record is published past the cursor or the journal is closed: read again. The waker may be woken all the same.
+    /// A record is published past the cursor or the journal is closed: read again. The waker may be woken all the same. It is also the answer, with nothing to read, when the kernel refused the barrier a first sleep needs, so that a port never sleeps where a publish could pass it unseen.
     Ready,
 }
 
@@ -339,9 +340,12 @@ impl<M: Meta> Port<M> {
         slot.waker.register(cx.waker());
         self.parked_word().fetch_or(self.bit(), Relaxed);
         atomic::fence(SeqCst);
+        // the bit is stored, with a barrier, before the arming is looked at, and the head is loaded after it: see `arm`
+        let armed = arm(&self.journal.armed, &*self.journal);
         self.journal.relay(self.index);
         self.refresh_head();
-        if self.closed || self.known_head > cursor.next {
+        // a port that could not make the writer cross a barrier must not sleep on its bit
+        if !armed || self.closed || self.known_head > cursor.next {
             Watched::Ready
         } else {
             Watched::Parked
