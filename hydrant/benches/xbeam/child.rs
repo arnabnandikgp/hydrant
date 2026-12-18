@@ -5,10 +5,18 @@ use {
     std::{
         io::{BufRead, BufReader, Write},
         process::{Child, ChildStdout, Command, Stdio},
+        sync::Mutex,
     },
 };
 
 const READY: &str = "READY";
+
+/// Every reader process this run started, for `--resources` to measure.
+static PIDS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+
+pub fn pids() -> Vec<u32> {
+    PIDS.lock().unwrap().clone()
+}
 
 pub struct Children(Vec<(Child, BufReader<ChildStdout>)>);
 
@@ -23,6 +31,7 @@ impl Children {
                 .stdout(Stdio::piped())
                 .spawn()
                 .unwrap();
+            PIDS.lock().unwrap().push(child.id());
             let stdout = BufReader::new(child.stdout.take().unwrap());
             children.0.push((child, stdout));
         }

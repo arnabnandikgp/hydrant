@@ -490,6 +490,7 @@ impl Uds {
                 let (stream, _) = listener.accept().expect("a reader connection");
                 stream.set_nonblocking(true).unwrap();
                 footprint = set_buffer(stream.as_raw_fd(), libc::SO_SNDBUF, want);
+                crate::res::register_socket(stream.as_raw_fd());
                 Conn {
                     stream,
                     pending: Vec::new(),
@@ -534,6 +535,7 @@ impl Sink for Uds {
             conns, children, ..
         } = *self;
         let tallies = children.collect();
+        crate::res::forget_sockets();
         drop(conns);
         tallies
     }

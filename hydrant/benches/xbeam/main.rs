@@ -13,6 +13,7 @@ mod common;
 mod inproc;
 mod ipc;
 mod journal;
+mod res;
 
 use {
     clap::{Parser, Subcommand, ValueEnum},
@@ -135,6 +136,12 @@ struct RunArgs {
     /// Pin no thread
     #[arg(long)]
     no_pin: bool,
+    /// Also measure CPU time and memory over the measured window (adds `cpu` and `mem`), sampling from a thread on --sampler-cpu
+    #[arg(long)]
+    resources: bool,
+    /// The CPU of the `--resources` sampler: by default the producer core's other hardware thread, which no reader uses
+    #[arg(long, default_value_t = 24)]
+    sampler_cpu: usize,
 }
 
 #[derive(clap::Args)]
@@ -215,6 +222,12 @@ fn run(args: &RunArgs) {
         .collect();
     let size = args.size.max(HEADER);
     let (cap, mode) = (args.capacity, args.mode);
+    // the bench's own buffers exist before the baseline of `--resources`, so its memory is the contender's alone
+    let mut msg: Vec<u8> = (0..size).map(|at| (at * 31 + 7) as u8).collect();
+    let mut producer = Hist::new();
+    let mut resources = args
+        .resources
+        .then(|| res::Resources::new(pin(args.sampler_cpu)));
     let mut budget = 0;
     let mut sink: Box<dyn Sink> = match args.contender {
         Contender::CbChannel => Box::new(channel::Channel::new(&cpus, mode, cap, &stall)),
@@ -253,7 +266,6 @@ fn run(args: &RunArgs) {
     };
 
     hydrant::pin::current_thread(pin(args.producer_cpu));
-    let mut msg: Vec<u8> = (0..size).map(|at| (at * 31 + 7) as u8).collect();
     let lossless = args.lossless || args.rate == 0;
     let footprint = sink.footprint();
     let warm_messages = (footprint * 3 / 2).div_ceil(size) as u64;
@@ -262,7 +274,7 @@ fn run(args: &RunArgs) {
         0 => 0.0,
         rate => 1e9 / (rate as f64).max((WARM_BYTES_PER_SECOND / size as f64).min(WARM_RATE)),
     };
-    let mut producer = Hist::new();
+    let mut pace_ns = 0u64;
     let mut dropped = 0u64;
     let (mut first, mut last) = (0u64, 0u64);
     let mut seq = 0u64;
@@ -277,14 +289,21 @@ fn run(args: &RunArgs) {
             while now_ns() < drained {
                 spin_loop();
             }
+            if let Some(resources) = &mut resources {
+                resources.start(Duration::from_nanos(measured_ns));
+            }
             now = now_ns();
             due = now as f64;
         }
         let pace = if measuring { period } else { warm_period };
         if pace > 0.0 {
+            let waited = now;
             while (now as f64) < due {
                 spin_loop();
                 now = now_ns();
+            }
+            if measuring {
+                pace_ns += now - waited;
             }
             due += pace;
         }
@@ -310,6 +329,10 @@ fn run(args: &RunArgs) {
         }
         seq += 1;
     }
+    let usage = resources
+        .as_mut()
+        .map(|resources| format!(",{}", resources.end(producer.count, pace_ns)))
+        .unwrap_or_default();
     let drops = sink.drops();
     Header {
         sent: now_ns(),
@@ -337,7 +360,7 @@ fn run(args: &RunArgs) {
         })
         .collect();
     println!(
-        "{{\"contender\":\"{}\",\"mode\":\"{}\",\"readers\":{},\"size\":{},\"rate\":{},\"round\":{},\"lossless\":{},\"capacity\":{},\"budget\":{},\"cells\":{},\"footprint\":{},\"warm_messages\":{},\"clock_ns\":{},\"sent\":{},\"window_s\":{:.4},\"achieved\":{:.1},\"dropped\":{},\"producer\":{},\"lat\":{},\"per_reader\":[{}]}}",
+        "{{\"contender\":\"{}\",\"mode\":\"{}\",\"readers\":{},\"size\":{},\"rate\":{},\"round\":{},\"lossless\":{},\"capacity\":{},\"budget\":{},\"cells\":{},\"footprint\":{},\"warm_messages\":{},\"clock_ns\":{},\"sent\":{},\"window_s\":{:.4},\"achieved\":{:.1},\"dropped\":{},\"producer\":{},\"lat\":{},\"per_reader\":[{}]{}}}",
         args.contender.name(),
         mode.name(),
         args.readers,
@@ -357,6 +380,7 @@ fn run(args: &RunArgs) {
         dropped,
         producer.json(),
         latency.json(),
-        readers.join(",")
+        readers.join(","),
+        usage
     );
 }
