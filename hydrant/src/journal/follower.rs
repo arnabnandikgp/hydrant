@@ -290,7 +290,15 @@ pub struct Follower<M: Plain, T: Transport = SameBox> {
     held: Option<Held>,
     gone: bool,
     checked: Instant,
+    guess: Guess,
     record: PhantomData<fn() -> M>,
+}
+
+/// The file offsets at which the payload of the record after the last one read most likely lies: it ends where the last one starts, since the writer fills a segment's arena downwards. As for a port, a follower that finds the head moved asks for those lines before it copies the record, and what it copies is still located through the record and validated after the copy.
+#[derive(Clone, Copy)]
+struct Guess {
+    end: u64,
+    len: u64,
 }
 
 impl<M: Plain> Follower<M> {
@@ -336,6 +344,7 @@ impl<M: Plain, T: Transport> Follower<M, T> {
             held: None,
             gone: false,
             checked: Instant::now(),
+            guess: Guess { end: 0, len: 0 },
             record: PhantomData,
         })
     }
@@ -553,6 +562,10 @@ impl<M: Plain, T: Transport> Follower<M, T> {
                 _ => Located::Ended(self.ended()),
             };
         }
+        if self.guess.len > 0 {
+            let Guess { end, len } = self.guess;
+            self.transport.prefetch(end.wrapping_sub(len), len as usize);
+        }
         let shift = self.geometry.shift;
         let number = self.cursor >> shift;
         let Some(slot) = self.slot_of(number) else {
@@ -604,6 +617,13 @@ impl<M: Plain, T: Transport> Follower<M, T> {
         match &record.kind {
             Kind::Event(meta) => {
                 let len = record.payload.len as usize;
+                if len > 0 && !record.payload.is_large() {
+                    self.guess = Guess {
+                        end: self.geometry.segment_at(place.slot)
+                            + u64::from(record.payload.offset),
+                        len: len as u64,
+                    };
+                }
                 self.held = Some(Held {
                     seq,
                     number: place.number,

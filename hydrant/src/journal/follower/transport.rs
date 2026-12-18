@@ -93,6 +93,9 @@ pub trait Transport {
     /// Publishes the wish to be woken past `seen` before it rechecks the head and sleeps.
     fn park(&self, seen: u64) -> Parked;
 
+    /// Asks the processor for the bytes at `at..at + len`, which a copy is about to read. It is a hint: any range is harmless, and a transport without memory to ask for does nothing.
+    fn prefetch(&self, _at: u64, _len: usize) {}
+
     /// It answers true only when the daemon behind the journal has certainly exited.
     fn gone(&self) -> bool {
         false

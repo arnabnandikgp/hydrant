@@ -33,6 +33,36 @@ fn expect_write(line: *const u8) {
 #[inline(always)]
 fn expect_write(_line: *const u8) {}
 
+/// Asks the processor for the cache line at `line`, which is about to be read.
+/// It is a hint: nothing is read or written, and no address faults.
+#[cfg(all(target_arch = "x86_64", not(miri)))]
+#[inline(always)]
+fn expect_read(line: *const u8) {
+    // SAFETY: a prefetch faults on no address and changes no memory
+    unsafe { std::arch::x86_64::_mm_prefetch::<{ std::arch::x86_64::_MM_HINT_T0 }>(line.cast()) };
+}
+
+/// Only x86_64 has the hint written for it: elsewhere, and under Miri, the lines are fetched when they are read.
+#[cfg(not(all(target_arch = "x86_64", not(miri))))]
+#[inline(always)]
+fn expect_read(_line: *const u8) {}
+
+/// The most of a payload a reader asks for ahead of the record that names it: 64 lines.
+pub(super) const GUESS_BYTES: usize = 4096;
+
+/// Asks the processor for the cache lines of `len` bytes from `start`, at most [`GUESS_BYTES`] of them.
+/// The addresses are formed without a claim that they lie in any mapping, so any range is harmless.
+#[inline(always)]
+pub(super) fn expect_reads(start: *const u8, len: usize) {
+    let first = start.addr() & !(CACHE_LINE - 1);
+    let end = start.addr().wrapping_add(len.min(GUESS_BYTES));
+    let mut line = first;
+    while line < end {
+        expect_read(start.wrapping_add(line.wrapping_sub(start.addr())));
+        line += CACHE_LINE;
+    }
+}
+
 pub(super) const EVICTED: u64 = u64::MAX;
 pub(super) const OPEN: u32 = u32::MAX;
 

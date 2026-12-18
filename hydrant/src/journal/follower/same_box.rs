@@ -19,6 +19,7 @@ mod linux {
                 },
                 futex::{Kernel, Waited},
                 region::CONTROL_BYTES,
+                segment::expect_reads,
                 share::LINK,
             },
             racy::atomic_copy_relaxed,
@@ -341,6 +342,13 @@ mod linux {
 
         fn gone(&self) -> bool {
             pidfd::exited(&self.daemon)
+        }
+
+        #[inline]
+        fn prefetch(&self, at: u64, len: usize) {
+            if self.mapped.covers(at, len) {
+                expect_reads(self.mapped.base.as_ptr().wrapping_add(at as usize), len);
+            }
         }
 
         fn park(&self, seen: u64) -> Parked {
