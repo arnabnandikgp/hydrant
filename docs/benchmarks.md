@@ -24,3 +24,5 @@ Light load: a 60 s recording of a local 3-node cluster driven by `bench-tps`, re
 | 1,000 | 7.3 ms / 93 ms | 5.9 ms / 48 ms | **1.7 µs / 40 µs** | 2.3 ms / 38 ms |
 
 Hardware, versions and method: [How it was measured](../README.md#how-it-was-measured).
+
+The journal against crossbeam, tokio broadcast, disruptor, bus, iceoryx2 and Unix sockets, one producer to N readers: [hydrant vs crossbeam](study/hydrant-vs-crossbeam.html), from `hydrant/benches/xbeam`.

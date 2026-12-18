@@ -25,10 +25,16 @@ fuzzing = []
 tokio = ["dep:tokio"]
 
 [dev-dependencies]
+bus = "2"
 clap = { version = "4", features = ["derive"] }
+crossbeam-channel = "0.5"
+crossbeam-queue = "0.3"
+disruptor = "4"
 hydrant-grpc = { path = "../hydrant-grpc" }
 hydrant-rdma = { path = "../hydrant-rdma" }
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "test-util"] }
+iceoryx2 = "0.10"
+shaq = "5.1.1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "test-util"] }
 
 [[test]]
 name = "dormant"
@@ -58,6 +64,12 @@ bench = false
 name = "journal_wake"
 path = "benches/journal/wake.rs"
 harness = false
+
+[[bench]]
+name = "xbeam"
+path = "benches/xbeam/main.rs"
+harness = false
+bench = false
 
 [[bench]]
 name = "shard_delivery"
