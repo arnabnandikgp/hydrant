@@ -628,12 +628,24 @@ impl<M: Meta> Writer<M> {
         }
     }
 
-    // between the seal of one segment and the opening of the next the newest segment is the last sealed one
+    #[inline(always)]
     fn next_seq(&self) -> u64 {
-        let newest = self.open.as_ref().or(self.older.back());
-        newest.map_or(0, |newest| {
-            (newest.number << self.journal.layout.shift) | u64::from(newest.records)
-        })
+        match &self.open {
+            Some(open) => self.seq_after(open),
+            None => self.seq_after_sealed(),
+        }
+    }
+
+    #[inline(always)]
+    fn seq_after(&self, newest: &LiveSegment) -> u64 {
+        (newest.number << self.journal.layout.shift) | u64::from(newest.records)
+    }
+
+    // between the seal of one segment and the opening of the next the newest segment is the last sealed one
+    #[cold]
+    #[inline(never)]
+    fn seq_after_sealed(&self) -> u64 {
+        self.older.back().map_or(0, |newest| self.seq_after(newest))
     }
 
     // a reader that loads a tail above the head it loaded takes the head for one loaded before the eviction and loads both again, so the head is never left below the tail: it is stored first, at the tail itself when the newest segment is the one evicted
@@ -643,7 +655,7 @@ impl<M: Meta> Writer<M> {
         }
     }
 
-    #[inline(never)]
+    #[inline]
     fn publish(&mut self) {
         self.store_head(self.next_seq());
     }
