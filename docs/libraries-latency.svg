@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 528" width="900" height="528" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
+<style>
+ svg{--bg:#fff;--fg:#1c2540;--mu:#5a6178;--grid:#e8eaef;--base:#c9ccd6;--blue:#3b6fc4;--orange:#d9772b;--teal:#1a9e8a;--purple:#8a5cc7;--pink:#d14f86;--gold:#c99a1c;--gray:#8f949f;--sky:#7fa3df}
+ @media (prefers-color-scheme:dark){svg{--bg:#15151a;--fg:#e8e6e1;--mu:#9a978f;--grid:#2a2a31;--base:#3a3a42;--blue:#5b8fe0;--orange:#e8894a;--teal:#2bb39d;--purple:#a07ae0;--pink:#e46a9c;--gold:#dcb03a;--gray:#9a9ea8;--sky:#9dbbef}}
+ .bg{fill:var(--bg)} .t{font-size:26px;font-weight:700;fill:var(--fg)} .st{font-size:15px;fill:var(--mu)} .pt{font-size:16px;font-weight:700;fill:var(--fg)}
+ .rl{font-size:15px;fill:var(--fg)} .b{font-weight:700} .v{font-size:14px;fill:var(--fg)} .tk{font-size:12px;fill:var(--mu)} .ft{font-size:13px;fill:var(--mu)}
+ .g{stroke:var(--grid);stroke-width:1} .base{stroke:var(--base);stroke-width:1.5}
+ .ln{fill:none;stroke-width:2.4;stroke-linejoin:round;stroke-linecap:round} .ln.blue,.ln.sky{stroke-width:4}
+ .el{font-size:13px;fill:var(--fg)}
+ .f-blue{fill:var(--blue)} .s-blue{stroke:var(--blue)} .f-orange{fill:var(--orange)} .s-orange{stroke:var(--orange)} .f-teal{fill:var(--teal)} .s-teal{stroke:var(--teal)} .f-purple{fill:var(--purple)} .s-purple{stroke:var(--purple)} .f-pink{fill:var(--pink)} .s-pink{stroke:var(--pink)} .f-gold{fill:var(--gold)} .s-gold{stroke:var(--gold)} .f-gray{fill:var(--gray)} .s-gray{stroke:var(--gray)} .f-sky{fill:var(--sky)} .s-sky{stroke:var(--sky)}
+</style>
+<rect class="bg" width="900" height="528"/>
+<text x="40" y="50" class="t">Latency: hydrant matches the fastest</text>
+<text x="40" y="80" class="st">time until each of 8 readers has a 1,100-byte update, 8,300 updates/s as on mainnet</text>
+<text x="256" y="137.0" text-anchor="end" class="rl b">hydrant, threads</text>
+<rect class="f-blue" x="270" y="119" width="31.3" height="26" rx="4"><title>hydrant, threads: 161 ns</title></rect>
+<text x="311.3" y="137.0" class="v b">161 ns</text>
+<text x="256" y="177.0" text-anchor="end" class="rl">disruptor</text>
+<rect class="f-gray" x="270" y="159" width="31.3" height="26" rx="4"><title>disruptor: 161 ns</title></rect>
+<text x="311.3" y="177.0" class="v">161 ns</text>
+<text x="256" y="217.0" text-anchor="end" class="rl b">hydrant, processes</text>
+<rect class="f-sky" x="270" y="199" width="37.2" height="26" rx="4"><title>hydrant, processes: 191 ns</title></rect>
+<text x="317.2" y="217.0" class="v b">191 ns</text>
+<text x="256" y="257.0" text-anchor="end" class="rl">crossbeam</text>
+<rect class="f-orange" x="270" y="239" width="78.2" height="26" rx="4"><title>crossbeam: 402 ns</title></rect>
+<text x="358.2" y="257.0" class="v">402 ns</text>
+<text x="256" y="297.0" text-anchor="end" class="rl">bus</text>
+<rect class="f-teal" x="270" y="279" width="87.6" height="26" rx="4"><title>bus: 450 ns</title></rect>
+<text x="367.6" y="297.0" class="v">450 ns</text>
+<text x="256" y="337.0" text-anchor="end" class="rl">iceoryx2</text>
+<rect class="f-purple" x="270" y="319" width="117.5" height="26" rx="4"><title>iceoryx2: 604 ns</title></rect>
+<text x="397.5" y="337.0" class="v">604 ns</text>
+<text x="256" y="377.0" text-anchor="end" class="rl">Unix sockets</text>
+<rect class="f-pink" x="270" y="359" width="328.5" height="26" rx="4"><title>Unix sockets: 1.7 µs</title></rect>
+<text x="608.5" y="377.0" class="v">1.7 µs</text>
+<text x="256" y="417.0" text-anchor="end" class="rl">tokio broadcast (sleeping)</text>
+<rect class="f-gold" x="270" y="399" width="520.0" height="26" rx="4"><title>tokio broadcast (sleeping): 2.7 µs</title></rect>
+<text x="800.0" y="417.0" class="v">2.7 µs</text>
+<line class="base" x1="270" y1="112" x2="270" y2="432"/>
+<text x="40" y="472" class="ft">p50 · shorter is better · median of 5 rounds · each library in its fastest reader mode · AMD Ryzen 9 9950X · 71b917f</text>
+<text x="40" y="492" class="ft">hydrant, threads: readers inside hydrant's process · hydrant, processes: readers in other processes, through shared memory</text>
+<text x="40" y="512" class="ft">both read hydrant's journal; the validator → journal hop is not included</text>
+</svg>
