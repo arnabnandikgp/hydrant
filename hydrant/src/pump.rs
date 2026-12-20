@@ -235,6 +235,8 @@ impl<S: Source> Pump<S> {
         };
         let report = PumpReport::from(self.writer.stats());
         self.writer.close(ended);
+        #[cfg(feature = "hop-timing")]
+        crate::hop::dump();
         drop(self.source);
         report
     }

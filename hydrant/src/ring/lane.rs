@@ -30,6 +30,8 @@ impl<E: Publishable> Stream<E> {
             nonce: RandomState::new().hash_one(()) as u32,
             seq: 0,
             horizon: 0,
+            #[cfg(feature = "hop-timing")]
+            sent: crate::hop::Hist::default(),
         })
     }
 }
@@ -45,6 +47,15 @@ pub struct Lane<E: Publishable> {
     nonce: u32,
     seq: u64,
     horizon: u64,
+    #[cfg(feature = "hop-timing")]
+    sent: crate::hop::Hist,
+}
+
+#[cfg(feature = "hop-timing")]
+impl<E: Publishable> Drop for Lane<E> {
+    fn drop(&mut self) {
+        eprintln!("{}", self.sent.line("stamp->publish returned"));
+    }
 }
 
 impl<E: Publishable> Lane<E> {
@@ -76,13 +87,11 @@ impl<E: Publishable> Lane<E> {
             return Err(oversized::<E>(data.len()));
         }
         let mut views = mem::take(&mut self.views);
-        views.extend(ChunkView::split(
-            header,
-            data,
-            origin,
-            monotonic_timestamp_ns(),
-        ));
+        let stamp = monotonic_timestamp_ns();
+        views.extend(ChunkView::split(header, data, origin, stamp));
         let sent = send(&mut self.publisher, &views);
+        #[cfg(feature = "hop-timing")]
+        self.sent.record(crate::hop::now().saturating_sub(stamp));
         views.clear();
         self.views = views;
         sent

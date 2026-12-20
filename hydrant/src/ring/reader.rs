@@ -71,6 +71,8 @@ impl<E: Assembled> Reader<E> {
             read => read,
         };
         if !matches!(read, Step::Empty) {
+            #[cfg(feature = "hop-timing")]
+            crate::hop::busy();
             self.idle_since = None;
         }
         read
@@ -128,6 +130,8 @@ impl<E: Assembled> Reader<E> {
         let idle_for = now.saturating_duration_since(*self.idle_since.get_or_insert(now));
         let read = match IdleStep::after(idle_for) {
             IdleStep::Spin => {
+                #[cfg(feature = "hop-timing")]
+                crate::hop::idle_poll(true);
                 std::hint::spin_loop();
                 Step::Empty
             }
@@ -146,6 +150,8 @@ impl<E: Assembled> Reader<E> {
 
     fn accept_parked(&mut self, writer: &mut Writer<E::Meta>) -> Option<()> {
         let message = self.subscriber.recv_timeout(PARK).ok()?;
+        #[cfg(feature = "hop-timing")]
+        crate::hop::woke();
         writer.wake_parked();
         accept(&mut self.lanes, &message, writer);
         Some(())
@@ -201,7 +207,11 @@ impl<M: Meta> Step<Sealed<M>> {
     /// Writes the step to the journal and says what the pump is to do next.
     pub fn commit(self, writer: &mut Writer<M>) -> Polled {
         match self {
-            Self::Event(output) => writer.commit(output),
+            Self::Event(output) => {
+                writer.commit(output);
+                #[cfg(feature = "hop-timing")]
+                crate::hop::committed();
+            }
             Self::Gap(cause, lost) => writer.gap(cause, lost),
             Self::Empty => return Polled::Empty,
             Self::End => return Polled::End,
@@ -252,12 +262,18 @@ fn accept<E: Assembled>(
     message: &StreamMessage<'_, Typed<E>>,
     writer: &mut Writer<E::Meta>,
 ) {
+    #[cfg(feature = "hop-timing")]
+    let received_at = crate::hop::now();
     let mut copy = CellCopy::new();
-    lanes.accept(
-        message.lane_metadata().lane(),
-        Cell::from_message(message, &mut copy),
-        writer,
-    );
+    let cell = Cell::from_message(message, &mut copy);
+    #[cfg(feature = "hop-timing")]
+    let last = cell.as_ref().is_ok_and(|cell| {
+        crate::hop::received(received_at, cell.stamp(), cell.index(), cell.count());
+        cell.index() + 1 == cell.count()
+    });
+    lanes.accept(message.lane_metadata().lane(), cell, writer);
+    #[cfg(feature = "hop-timing")]
+    crate::hop::accepted(last);
 }
 
 fn lane_count<E: Assembled>(subscriber: &Subscriber<Typed<E>>) -> usize {

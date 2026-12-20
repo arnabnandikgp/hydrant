@@ -671,6 +671,8 @@ impl<M: Meta> Writer<M> {
     #[inline(always)]
     fn store_head(&mut self, word: u64) {
         self.control.head.store(word, Release);
+        #[cfg(feature = "hop-timing")]
+        crate::hop::head_stored();
         self.unpublished = 0;
         self.head_store = HeadStore::Batched;
         if self.journal.is_armed() {
