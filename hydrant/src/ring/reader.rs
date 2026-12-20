@@ -82,7 +82,7 @@ impl<E: Assembled> Reader<E> {
         self.attacher.watch().generation
     }
 
-    /// Receives at most one cell and returns what became ready. With no cell it spins, and after 12 µs without one, or the spin given to [`spinning_for`](Self::spinning_for), it sleeps on the ring for at most 20 ms.
+    /// Receives at most two cells, the second only when the first completed an update that the other lanes still withhold, and returns what became ready. With no cell it spins, and after 12 µs without one, or the spin given to [`spinning_for`](Self::spinning_for), it sleeps on the ring for at most 20 ms.
     ///
     /// While idle it also looks for a queue the publisher created anew, attaches to it, and reports the change as a `Reconnected` gap.
     pub fn poll(&mut self, writer: &mut Writer<E::Meta>) -> Step<Sealed<E::Meta>> {
@@ -134,6 +134,17 @@ impl<E: Assembled> Reader<E> {
         if self.accept_next(writer).is_none() {
             self.lanes.drained();
             return self.lanes.pop().map_or(Step::Empty, Step::from);
+        }
+        if let Some(delivery) = self.lanes.pop() {
+            return delivery.into();
+        }
+        if !self.lanes.is_withholding() {
+            return Step::Partial;
+        }
+        // an update is whole and is held until no other lane can still hold an earlier one: one more look at the ring, which reads every lane, proves it of them all when it finds none, and costs less than asking the ring lane by lane
+        if self.accept_next(writer).is_none() {
+            self.lanes.drained();
+            return self.lanes.pop().map_or(Step::Partial, Step::from);
         }
         self.settled()
     }

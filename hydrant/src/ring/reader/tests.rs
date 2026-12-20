@@ -382,6 +382,9 @@ mod linux {
             return;
         };
         let versions = child.read();
+        // a poll may read a second cell behind an update it holds, so the child says how many cells it took from the ring
+        let cells = child.reader.stats().cells.to_string();
+        std::fs::write(child.report.with_extension("cells"), cells).unwrap();
         report_versions(&child.report, &versions);
         park_forever();
     }
@@ -484,6 +487,8 @@ mod linux {
         child.kill().unwrap();
         child.wait().unwrap();
         let delivered_by_the_dead = versions_in(&std::fs::read_to_string(&report).unwrap());
+        let consumed = std::fs::read_to_string(report.with_extension("cells")).unwrap();
+        let consumed: u32 = consumed.parse().unwrap();
 
         let mut successor = Reader::<Toy>::connect(&scratch.path).unwrap();
         let mut delivered = Vec::new();
@@ -496,13 +501,14 @@ mod linux {
                 Step::Partial => {}
             }
         }
-        assert!(delivered_by_the_dead.len() <= CONSUMED as usize);
+        assert!((CONSUMED..=CONSUMED + 1).contains(&consumed), "{consumed}");
+        assert!(delivered_by_the_dead.len() <= consumed as usize);
         assert!(
             delivered_by_the_dead
                 .iter()
-                .all(|version| *version < CONSUMED)
+                .all(|version| *version < consumed)
         );
-        assert_eq!(delivered, (CONSUMED..PUBLISHED).collect::<Vec<_>>());
+        assert_eq!(delivered, (consumed..PUBLISHED).collect::<Vec<_>>());
         assert!(gaps.is_empty(), "{gaps:?}");
     }
 
@@ -748,6 +754,48 @@ mod linux {
         };
         assert_eq!(followed.gaps, [missed]);
         assert_eq!(followed.versions, [UPDATES]);
+    }
+
+    #[test]
+    fn an_update_alone_in_the_ring_is_delivered_by_the_poll_that_reads_it() {
+        let scratch = ScratchDir::new("alone");
+        let (_system, stream) = toy_stream(&scratch.path);
+        let mut lane = stream.try_lane().unwrap();
+        let _idle = stream.try_lane().unwrap();
+        let mut reader = Reader::<Toy>::connect(&scratch.path).unwrap();
+        lane.publish(&ToyHeader { key: 0, version: 7 }, b"x")
+            .unwrap();
+
+        let read = poll(&mut reader);
+
+        assert!(matches!(read, Step::Event(meta) if meta.version == 7));
+        assert_eq!(reader.stats().cells, 1);
+        assert_eq!(poll(&mut reader), Step::Empty);
+    }
+
+    #[test]
+    fn the_poll_that_reads_an_update_looks_at_the_ring_once_more_and_keeps_what_it_finds() {
+        let scratch = ScratchDir::new("second-look");
+        let (_system, stream) = toy_stream(&scratch.path);
+        let mut lane = stream.try_lane().unwrap();
+        let _idle = stream.try_lane().unwrap();
+        let mut reader = Reader::<Toy>::connect(&scratch.path).unwrap();
+        for version in 1..=3 {
+            lane.publish(&ToyHeader { key: 0, version }, b"x").unwrap();
+        }
+
+        let first = poll(&mut reader);
+        let cells_after_first = reader.stats().cells;
+        let second = poll(&mut reader);
+        let cells_after_second = reader.stats().cells;
+        let third = poll(&mut reader);
+
+        assert!(matches!(first, Step::Event(meta) if meta.version == 1));
+        assert!(matches!(second, Step::Event(meta) if meta.version == 2));
+        assert!(matches!(third, Step::Event(meta) if meta.version == 3));
+        // the second update was read behind the first and came out of what the lanes held, without another look at the ring
+        assert_eq!((cells_after_first, cells_after_second), (2, 2));
+        assert_eq!(poll(&mut reader), Step::Empty);
     }
 
     #[test]
