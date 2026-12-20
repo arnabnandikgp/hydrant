@@ -12,13 +12,25 @@ fn an_unpublished_stream_is_reported() {
 
 #[test]
 fn an_empty_ring_is_spun_on_for_one_park_and_wake_cycle_then_parked_on() {
-    assert_eq!(IdleStep::after(Duration::ZERO), IdleStep::Spin);
+    let after = |idle_for| IdleStep::after(idle_for, SPIN_BEFORE_PARK);
+    assert_eq!(after(Duration::ZERO), IdleStep::Spin);
     assert_eq!(
-        IdleStep::after(SPIN_BEFORE_PARK - Duration::from_nanos(1)),
+        after(SPIN_BEFORE_PARK - Duration::from_nanos(1)),
         IdleStep::Spin
     );
-    assert_eq!(IdleStep::after(SPIN_BEFORE_PARK), IdleStep::Park);
-    assert_eq!(IdleStep::after(Duration::from_secs(5)), IdleStep::Park);
+    assert_eq!(after(SPIN_BEFORE_PARK), IdleStep::Park);
+    assert_eq!(after(Duration::from_secs(5)), IdleStep::Park);
+}
+
+#[test]
+fn a_longer_spin_keeps_the_reader_awake_for_as_long_and_the_longest_never_parks() {
+    let spin = Duration::from_millis(1);
+    assert_eq!(IdleStep::after(SPIN_BEFORE_PARK, spin), IdleStep::Spin);
+    assert_eq!(IdleStep::after(spin, spin), IdleStep::Park);
+    assert_eq!(
+        IdleStep::after(Duration::from_secs(3600), Duration::MAX),
+        IdleStep::Spin
+    );
 }
 
 #[cfg(target_os = "linux")]
@@ -736,6 +748,28 @@ mod linux {
         };
         assert_eq!(followed.gaps, [missed]);
         assert_eq!(followed.versions, [UPDATES]);
+    }
+
+    #[test]
+    fn cells_the_ring_refused_are_counted_once_the_reader_finishes() {
+        let scratch = ScratchDir::new("refused-counted");
+        let (_system, stream) = toy_stream(&scratch.path);
+        let mut lane = stream.try_lane().unwrap();
+        let mut reader = Reader::<Toy>::connect(&scratch.path).unwrap();
+        let refused = (0..2 * TOY_CONFIG.capacity as u32)
+            .filter(|version| {
+                let header = ToyHeader {
+                    key: 0,
+                    version: *version,
+                };
+                lane.publish(&header, b"x").is_err()
+            })
+            .count();
+        assert!(refused > 0);
+
+        finished(&mut reader);
+
+        assert_eq!(reader.stats().rejected_cells, refused as u64);
     }
 
     #[test]

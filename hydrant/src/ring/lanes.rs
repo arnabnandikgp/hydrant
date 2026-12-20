@@ -203,9 +203,18 @@ impl<E: Assembled> Lanes<E> {
 
     /// Notes that the ring was found empty: every lane is drained. The clock is sampled again.
     pub fn idle(&mut self) {
-        self.clock = (self.sampler)();
+        self.sample_clock();
+        self.drained();
+    }
+
+    /// As [`idle`](Self::idle), with the clock left as it was sampled last.
+    pub(super) fn drained(&mut self) {
         self.frontier.empty();
         self.release();
+    }
+
+    pub(super) fn sample_clock(&mut self) {
+        self.clock = (self.sampler)();
     }
 
     /// The next update or loss that is ready, in order.

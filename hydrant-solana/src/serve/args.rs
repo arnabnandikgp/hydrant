@@ -19,6 +19,7 @@ use {
         net::SocketAddr,
         num::{NonZeroU32, NonZeroUsize},
         path::{Path, PathBuf},
+        time::Duration,
     },
     tonic::metadata::AsciiMetadataValue,
 };
@@ -70,6 +71,9 @@ pub struct Args {
     /// pin the pump thread to a cpu
     #[arg(long, value_name = "cpu")]
     pin_pump: Option<usize>,
+    /// microseconds the pump polls the live ring after the last update before it sleeps, default 12
+    #[arg(long, value_name = "us", conflicts_with = "capture")]
+    pump_spin_us: Option<u64>,
     /// refuse requests naming these owners, and from a live ring drop their updates
     #[arg(long, value_name = "key,..", value_delimiter = ',')]
     reject_owners: Option<Vec<Pubkey>>,
@@ -310,6 +314,7 @@ impl Args {
                 Origin::Ring {
                     dirs: RingDirs::from(events_dir),
                     serving,
+                    spin: self.pump_spin_us.map(Duration::from_micros),
                 }
             }
         };
@@ -577,11 +582,27 @@ mod tests {
     }
 
     #[test]
+    fn the_pump_spins_for_its_own_time_unless_one_is_given_and_a_capture_takes_none() {
+        let spin_of = |args: &[&str]| match parsed(args).origin {
+            Origin::Ring { spin, .. } => spin,
+            Origin::Capture { .. } => panic!("an events directory serves the live ring"),
+        };
+
+        assert_eq!(spin_of(&["--events-dir", "e"]), None);
+        assert_eq!(
+            spin_of(&["--events-dir", "e", "--pump-spin-us", "200"]),
+            Some(Duration::from_micros(200))
+        );
+        let refused = refusal_text(&["--capture", "c", "--pump-spin-us", "200"]);
+        assert!(refused.contains("--pump-spin-us"), "{refused}");
+    }
+
+    #[test]
     fn the_ledger_names_the_event_ring_agave_writes_in_its_events_directory() {
         let ledger = parsed(&["--ledger", "/mnt/ledger"]);
 
         match ledger.origin {
-            Origin::Ring { dirs, serving } => {
+            Origin::Ring { dirs, serving, .. } => {
                 assert_eq!(dirs.events(), Path::new("/mnt/ledger/events"));
                 assert_eq!(serving, Serving::Grpc);
             }
@@ -612,7 +633,7 @@ mod tests {
         let help = Args::command().render_help().to_string();
 
         match default.origin {
-            Origin::Ring { dirs, serving } => {
+            Origin::Ring { dirs, serving, .. } => {
                 assert_eq!(dirs.events(), Path::new("ledger/events"));
                 assert_eq!(serving, Serving::Grpc);
             }
@@ -858,7 +879,7 @@ mod tests {
         use {
             crate::{testing::TempPath, tests::support::capture},
             hydrant::shutdown::ShutdownSignal,
-            std::{sync::mpsc, thread, time::Duration},
+            std::{sync::mpsc, thread},
         };
         let share = TempPath::new("capture-ring-only");
         let capture = capture();

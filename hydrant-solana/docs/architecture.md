@@ -28,7 +28,7 @@ validator thread -> ring::Lane::publish -> shared-memory ring (one lane per publ
 - It never waits for a reader to read: a client, a follower in another process and a shard that stalls or dies hold nothing it needs. A shard pins at most two journal segments, the journal keeps two for each shard outside its budget, and the pump takes another segment.
 - A full ring, a torn update, a replaced ring or a dead publisher becomes a gap record in the journal.
 - While it keeps up with the ring the pump publishes each update to readers as it writes it. Once a sweep of 64 polls finds the ring still not empty it publishes every 16 updates and at the end of the sweep, until the ring runs dry.
-- On an empty ring the pump spins briefly, then parks on the ring's futex until a publish wakes it or 20 ms pass, and it holds no core while parked.
+- On an empty ring the pump spins for 12 µs, or for `--pump-spin-us`, then parks on the ring's futex until a publish wakes it or 20 ms pass, and it holds no core while parked.
 - The first publish after the pump parks pays one wake syscall, and other publishes only read the parked flag.
 
 ## Journal

@@ -56,6 +56,7 @@ The two bench programs run in `hydrant-solana/`, so a relative capture path star
 | `--x-token <token>` | none | Require this `x-token` header. |
 | `--metrics <addr>` | off | Serve `GET /metrics`. See [Metrics](#metrics). |
 | `--pin-pump <cpu>`, `--pin-shards <cpu,...>` | none | CPU affinity on Linux, one CPU per shard in order. A warning elsewhere. |
+| `--pump-spin-us <us>` | 12 | Microseconds the pump polls the validator's ring after the last update before it sleeps. Above the gap between updates the pump never sleeps: it keeps its core busy, the validator pays no wake syscall and readers see each update about a microsecond sooner. Not with `--capture`. |
 | `--shared-ring DIR` | off | Share the journal locally. See [Sharing the journal](#sharing-the-journal). |
 | `--rdma <addr>` | off | Export the shared journal over RDMA. Needs `--shared-ring` and Linux. See [Exporting over RDMA](#exporting-over-rdma). |
 | `--rdma-pace spin\|park` | `park` | `spin` keeps the exporter's core busy for the lowest latency. `park` spins 12 µs after the last update, then sleeps until the journal moves. It spins on while a reader's ring is full, until the reader makes room. |
