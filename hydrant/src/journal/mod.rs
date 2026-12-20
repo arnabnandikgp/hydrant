@@ -11,7 +11,7 @@
 //! # Terms
 //!
 //! - The sequence of a record is its index in the journal. Sequences only grow, and a segment closed before it is full leaves the rest of its sequences unused.
-//! - The head is one past the sequence of the last record published to readers, and the tail is the sequence of the oldest record kept. The writer publishes the head once every 16 records, at the end of every sweep, and with every record while a port is parked. A publish is one store of the head while no reader sleeps: a reader that is about to sleep for the first time arms the writer, which from then on follows each store with a memory barrier and a look for sleepers, until a long run of publishes has woken nobody.
+//! - The head is one past the sequence of the last record published to readers, and the tail is the sequence of the oldest record kept. The writer publishes the head with every record while its pump keeps up with the source or a port is parked, and once every 16 records and at the end of every sweep while the pump is behind. A publish is one store of the head while no reader sleeps: a reader that is about to sleep for the first time arms the writer, which from then on follows each store with a memory barrier and a look for sleepers, until a long run of publishes has woken nobody.
 //! - The position of an event is its place in replay order, given by its publisher. The horizon of a record is the highest position appended up to it.
 //! - The replay floor, `complete_from`, is the lowest position a replay can start from without missing an event the journal no longer holds or never received. It rises with every eviction and every loss, and at [`NO_COMPLETE_REPLAY`] no replay is complete.
 

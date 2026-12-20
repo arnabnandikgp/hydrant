@@ -208,6 +208,8 @@ impl<M: Meta> Step<Sealed<M>> {
     pub fn commit(self, writer: &mut Writer<M>) -> Polled {
         match self {
             Self::Event(output) => {
+                #[cfg(feature = "hop-timing")]
+                crate::hop::committing();
                 writer.commit(output);
                 #[cfg(feature = "hop-timing")]
                 crate::hop::committed();

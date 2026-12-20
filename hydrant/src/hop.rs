@@ -124,6 +124,8 @@ struct State {
     woken: bool,
     parks: u64,
     head_stores: u64,
+    stores_before_commit: u64,
+    last_store: u64,
     last_idle: u64,
     idle_probe: Option<bool>,
 }
@@ -187,6 +189,12 @@ pub fn accepted(last: bool) {
     });
 }
 
+/// An event is about to be committed to the journal.
+#[inline]
+pub fn committing() {
+    STATE.with_borrow_mut(|state| state.stores_before_commit = state.head_stores);
+}
+
 /// An event was committed to the journal.
 #[inline]
 pub fn committed() {
@@ -195,10 +203,16 @@ pub fn committed() {
         let Some(mut pending) = state.assembled_at.pop_front() else {
             return;
         };
+        // a head stored inside the commit covers the record: its time was read at the store
+        let stored = (state.head_stores != state.stores_before_commit).then_some(state.last_store);
+        let at = stored.unwrap_or(at);
         state.committed.record(at.saturating_sub(pending.stamp));
         state.d_commit.record(at.saturating_sub(pending.last));
         pending.last = at;
-        state.unpublished.push(pending);
+        match stored {
+            Some(_) => state.publish(at, pending),
+            None => state.unpublished.push(pending),
+        }
     });
 }
 
@@ -207,20 +221,24 @@ pub fn committed() {
 pub fn head_stored() {
     STATE.with_borrow_mut(|state| {
         state.head_stores += 1;
-        if state.unpublished.is_empty() {
-            return;
-        }
         let at = now();
+        state.last_store = at;
         for pending in std::mem::take(&mut state.unpublished) {
-            let since = at.saturating_sub(pending.stamp);
-            state.published.record(since);
-            state.d_publish.record(at.saturating_sub(pending.last));
-            match pending.cells {
-                1 => state.single_published.record(since),
-                _ => state.multi_published.record(since),
-            }
+            state.publish(at, pending);
         }
     });
+}
+
+impl State {
+    fn publish(&mut self, at: u64, pending: Pending) {
+        let since = at.saturating_sub(pending.stamp);
+        self.published.record(since);
+        self.d_publish.record(at.saturating_sub(pending.last));
+        match pending.cells {
+            1 => self.single_published.record(since),
+            _ => self.multi_published.record(since),
+        }
+    }
 }
 
 /// The pump found the ring empty. With `HOP_IDLE=1` in the environment the time between two such findings in a row is recorded, which costs a clock read in each.

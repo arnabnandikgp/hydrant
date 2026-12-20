@@ -1,6 +1,6 @@
 //! The thread that moves events from a [`Source`] into a journal.
 //!
-//! A [`Pump`] polls its source in sweeps of at most 64 polls. After each sweep it publishes what the source wrote and the counters, and looks at the shutdown signal. It is the only writer of its journal.
+//! A [`Pump`] polls its source in sweeps of at most 64 polls. After each sweep it publishes what the source wrote and the counters, and looks at the shutdown signal. While its sweeps end on an empty poll it keeps up with the source, and each record is published to the readers as it is written; after a sweep of 64 polls that never found the source empty it is behind, and the records of the next sweep are published 16 at a time. It is the only writer of its journal.
 
 use {
     crate::{
@@ -197,8 +197,11 @@ impl<S: Source> Pump<S> {
     ///
     /// Before it returns it calls [`Source::finish`] and closes the journal, so every reader reads on to `Ended`.
     pub fn run(mut self) -> PumpReport {
+        self.writer.publish_each_record(true);
         loop {
             let sweep = self.sweep();
+            self.writer
+                .publish_each_record(!matches!(sweep, Sweep::Swept));
             self.follow_publisher();
             let stats = self.source.stats();
             self.writer.end_sweep(SweepStats {
