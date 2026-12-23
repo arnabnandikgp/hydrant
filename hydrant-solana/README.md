@@ -34,8 +34,8 @@ At 16 clients on the mainnet-sized load, gRPC's p99 is 3.4x lower than the plugi
 
 What publishing costs the validator per update, on a local cluster at about 840 updates a second:
 
-- hydrant: 356 ns with one gRPC client, 346 ns with one shared-ring reader.
-- plugin: 358 ns with one client, 282 ns with 16.
+- hydrant: 340 ns with one gRPC client, 335 ns with one shared-ring reader.
+- plugin: 346 ns with one client, 277 ns with 16.
 
 hydrant serves its clients outside the validator. The plugin serves them inside it.
 

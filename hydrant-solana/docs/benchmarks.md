@@ -4,10 +4,10 @@ Four ways to receive a validator's account updates, on two loads, at each client
 
 ## Setup
 
-- Code: hydrant at commit 6289f25, measured 2026-12-23. The figures it replaces, measured at c4582e2 on 2026-12-18, are compared in [against the measurement at c4582e2](#against-the-measurement-at-c4582e2).
+- Code: hydrant at commit 6289f25, measured 2026-12-23. The figures it replaces, measured at c4582e2 on 2026-12-18, are compared in [against the measurement at c4582e2](#against-the-measurement-at-c4582e2). The [validator cost](#validator-cost) is measured at 96bb0af, the merge that contains 6289f25, on the same day.
 - Host: AMD Ryzen 9 9950X, 16 cores and 32 threads, Linux 6.8.0-147-generic. The server and every client run on this one machine.
 - Pinning: every process of a cell runs on one half of the processor, 8 cores and their siblings, which share one L3 cache: the mainnet-sized load on cores 8 to 15 and their siblings 24 to 31, the light load on cores 0 to 7 and their siblings 16 to 23, in the same layout. With the cpus of the light load, which are 8 higher for the mainnet-sized one: the publisher is on cpu 0, the daemon's pump on 1, its gRPC shards on 2 and 3 and its other threads on 18. The two measuring clients are on 5 and 6. The other gRPC clients run on 4 to 7 and 20 to 23, the other shared-ring readers on 4, 7, 20 and 23, the RDMA exporter on 4, and the other RDMA readers on 7 and 23, or 7 and 20 to 23 from 256 readers. The plugin's host runs on 1 to 3 and 18. The plugin and hydrant cells of a load ran in turn in one session on the same cores.
-- Other work on the machine was confined to the other cores: the two loads ran side by side, one on each half, and the validator-cost cluster ran on the mainnet-sized load's half after it. A run that saw load on the siblings of the publisher's, the pump's or the second shard's core (cpus 16, 17 and 19, or 24, 25 and 27), which no cell uses, or another program using the RDMA NIC during an RDMA cell, was set aside and run again.
+- Other work on the machine was confined to the other cores: the two loads ran side by side, one on each half. The validator-cost cluster ran later, on the light load's half. A run that saw load on the siblings of the publisher's, the pump's or the second shard's core (cpus 16, 17 and 19, or 24, 25 and 27), which no cell uses, or another program using the RDMA NIC during an RDMA cell, was set aside and run again.
 - Latency: client receive time minus the update's creation stamp, read by two measuring clients beside the others. The tables give the first one, over the whole run.
 - Runs: 3 runs per cell, 5 for the light load at 2 clients. A table gives the median of the runs. Each run starts with an empty journal, so the journal's first fill is included. The publisher creates the stream before the daemon starts and publishes its first update once every reader is attached, since a daemon joins the stream at its newest message.
 - Every client is subscribed to every account.
@@ -119,21 +119,23 @@ The least and the most of the runs, in µs:
 
 ## Validator cost
 
-- Load: a local 3-node cluster driven by `bench-tps` (2,000 transactions a batch, 2 threads), 797 to 855 account updates a second, published by the observing validator itself.
-- Runs: same host, 2026-12-23, a 60 s window per run, the observing validator restarted for each run and pinned to cores 11 to 13 and 27 to 29. The cluster's other validators, the faucet and `bench-tps` ran on the rest of cores 8 to 15 and 24 to 31.
+- Load: a local 3-node cluster driven by `bench-tps` (2,000 transactions a batch, 2 threads), 784 to 860 account updates a second, published by the observing validator itself. Three of the 38 windows were below 800: 784, 784 and 795.
+- Runs: same host, 2026-12-23, a 60 s window per run, the observing validator restarted for each run and pinned to cores 3 to 5 and 19 to 21. The cluster's other validators, the faucet, `bench-tps`, the daemon and the clients ran on the rest of cores 0 to 7 and 16 to 23. The other half of the processor ran other benchmarks meanwhile.
 - Cost: the time the validator's committing threads spend in the accounts notifier, per update.
-- Validator: the branch `loocapro/hydrant-account-publisher` of the Agave fork named in the [README](../README.md), which builds hydrant at commit 54c74fbf: the same validator build as the measurements of 2026-12-12 and 2026-12-18. Its publish path is the code of 696359f. Since c4582e2 the lane, not the caller, stamps an update's publish time, so `published_at_ns` left the header the validator fills; these runs measure that validator with the daemon and readers of 6289f25.
+- Validator: the source of the branch `loocapro/hydrant-account-publisher` of the Agave fork named in the [README](../README.md), built with hydrant at commit 96bb0af and with the shaq (6124844a) and agave-event-system (5923da36) that hydrant's workspace names. The branch itself pins an older hydrant, so this build is a local one: its two hydrant crates are taken from 96bb0af, and the notifier no longer fills `published_at_ns`, which left the header at c4582e2. The daemon, the reader and the gRPC client are those of 96bb0af.
+- The build before it: the figures published until now came from a validator built on 2026-12-12 with hydrant at 54c74fbf and shaq at b0191ecb, 400 commits behind. It ran here in the same session, each run next to the new build's run of the same row, the order of the two swapped every round.
+- Runs per row: 3 rounds of every row with both builds. hydrant gRPC has a fourth, since the new build's first window had 784 updates a second, and the pump-awake row has six, since its first three were 285, 352 and 343 ns for the new build against 305, 293 and 294 for the old.
 - Clients: the gRPC clients run on one core, and all of them were connected during every window. The daemon joins each of the validator's lanes at its newest message and reports what came before as a gap, which ends a gRPC session, so hydrant's gRPC client connects 15 s after the load starts, 30 s before the window.
 
-| | clients | validator cost per update, median (range) | runs |
-|---|---|---|---|
-| geyser plugin | 1 | 358 ns (322 to 373) | 3 |
-| geyser plugin | 16 | 282 ns (271 to 294) | 3 |
-| hydrant gRPC | 1 | 356 ns (348 to 398) | 3 |
-| hydrant shared ring, spinning reader | 1 | 346 ns (344 to 358) | 3 |
-| hydrant shared ring, spinning reader, pump awake (`--pump-spin-us 100000000`) | 1 | 331 ns (294 to 342) | 3 |
+| | clients | validator cost per update at 96bb0af, median (range) | runs | the build at 54c74fbf, same session | runs |
+|---|---|---|---|---|---|
+| geyser plugin | 1 | 346 ns (330 to 360) | 3 | 322 ns (319 to 358) | 3 |
+| geyser plugin | 16 | 277 ns (269 to 316) | 3 | 301 ns (267 to 305) | 3 |
+| hydrant gRPC | 1 | 340 ns (331 to 361) | 4 | 332 ns (323 to 339) | 4 |
+| hydrant shared ring, spinning reader | 1 | 335 ns (322 to 337) | 3 | 311 ns (311 to 370) | 3 |
+| hydrant shared ring, spinning reader, pump awake (`--pump-spin-us 100000000`) | 1 | 292 ns (285 to 352) | 6 | 298 ns (280 to 311) | 6 |
 
-On this load the four costs with the daemon's defaults are within 1.3x of each other. On 2026-12-18 they were 329, 280, 324 and 320 ns, each within 32 ns of its median here: the plugin with one client, which no commit touches, rose by 29 ns, hydrant by 26 and 32 ns. The figures published before 2026-12-12, from 2026-12-09 (826 ns for the plugin with one client, 216 ns for hydrant gRPC), were not reproduced.
+On this load the four costs with the daemon's defaults are within 1.3x of each other. The two builds are not told apart: in every row their ranges overlap, the medians differ by 6 to 24 ns, in both directions, and the plugin's rows, where the two builds run the same plugin and no hydrant code, differ by 24 ns too. Earlier on 2026-12-23 the build at 54c74fbf, on the other half of the processor with the daemon of 6289f25, gave 358, 282, 356, 346 and 331 ns for the five rows, and on 2026-12-18 329, 280, 324 and 320 ns for the first four: each within 36 ns of that build's median here. The figures published before 2026-12-12, from 2026-12-09 (826 ns for the plugin with one client, 216 ns for hydrant gRPC), were not reproduced.
 
 ## Limits found while measuring
 
