@@ -10,34 +10,34 @@
  .f-blue{fill:var(--blue)} .s-blue{stroke:var(--blue)} .f-orange{fill:var(--orange)} .s-orange{stroke:var(--orange)} .f-teal{fill:var(--teal)} .s-teal{stroke:var(--teal)} .f-purple{fill:var(--purple)} .s-purple{stroke:var(--purple)} .f-pink{fill:var(--pink)} .s-pink{stroke:var(--pink)} .f-gold{fill:var(--gold)} .s-gold{stroke:var(--gold)} .f-gray{fill:var(--gray)} .s-gray{stroke:var(--gray)} .f-sky{fill:var(--sky)} .s-sky{stroke:var(--sky)}
 </style>
 <rect class="bg" width="900" height="528"/>
-<text x="40" y="50" class="t">Latency: hydrant matches the fastest</text>
+<text x="40" y="50" class="t">Latency: hydrant is within 10 ns of the fastest</text>
 <text x="40" y="80" class="st">time until each of 8 readers has a 1,100-byte update, 8,300 updates/s as on mainnet</text>
-<text x="256" y="137.0" text-anchor="end" class="rl b">hydrant, threads</text>
-<rect class="f-blue" x="270" y="119" width="31.3" height="26" rx="4"><title>hydrant, threads: 161 ns</title></rect>
-<text x="311.3" y="137.0" class="v b">161 ns</text>
-<text x="256" y="177.0" text-anchor="end" class="rl">disruptor</text>
-<rect class="f-gray" x="270" y="159" width="31.3" height="26" rx="4"><title>disruptor: 161 ns</title></rect>
-<text x="311.3" y="177.0" class="v">161 ns</text>
+<text x="256" y="137.0" text-anchor="end" class="rl">disruptor</text>
+<rect class="f-gray" x="270" y="119" width="29.7" height="26" rx="4"><title>disruptor: 151 ns</title></rect>
+<text x="309.7" y="137.0" class="v">151 ns</text>
+<text x="256" y="177.0" text-anchor="end" class="rl b">hydrant, threads</text>
+<rect class="f-blue" x="270" y="159" width="31.7" height="26" rx="4"><title>hydrant, threads: 161 ns</title></rect>
+<text x="311.7" y="177.0" class="v b">161 ns</text>
 <text x="256" y="217.0" text-anchor="end" class="rl b">hydrant, processes</text>
-<rect class="f-sky" x="270" y="199" width="37.2" height="26" rx="4"><title>hydrant, processes: 191 ns</title></rect>
-<text x="317.2" y="217.0" class="v b">191 ns</text>
+<rect class="f-sky" x="270" y="199" width="39.6" height="26" rx="4"><title>hydrant, processes: 201 ns</title></rect>
+<text x="319.6" y="217.0" class="v b">201 ns</text>
 <text x="256" y="257.0" text-anchor="end" class="rl">crossbeam</text>
-<rect class="f-orange" x="270" y="239" width="78.2" height="26" rx="4"><title>crossbeam: 402 ns</title></rect>
-<text x="358.2" y="257.0" class="v">402 ns</text>
+<rect class="f-orange" x="270" y="239" width="79.2" height="26" rx="4"><title>crossbeam: 402 ns</title></rect>
+<text x="359.2" y="257.0" class="v">402 ns</text>
 <text x="256" y="297.0" text-anchor="end" class="rl">bus</text>
-<rect class="f-teal" x="270" y="279" width="87.6" height="26" rx="4"><title>bus: 450 ns</title></rect>
-<text x="367.6" y="297.0" class="v">450 ns</text>
+<rect class="f-teal" x="270" y="279" width="87.1" height="26" rx="4"><title>bus: 442 ns</title></rect>
+<text x="367.1" y="297.0" class="v">442 ns</text>
 <text x="256" y="337.0" text-anchor="end" class="rl">iceoryx2</text>
-<rect class="f-purple" x="270" y="319" width="117.5" height="26" rx="4"><title>iceoryx2: 604 ns</title></rect>
-<text x="397.5" y="337.0" class="v">604 ns</text>
+<rect class="f-purple" x="270" y="319" width="115.8" height="26" rx="4"><title>iceoryx2: 588 ns</title></rect>
+<text x="395.8" y="337.0" class="v">588 ns</text>
 <text x="256" y="377.0" text-anchor="end" class="rl">Unix sockets</text>
-<rect class="f-pink" x="270" y="359" width="328.5" height="26" rx="4"><title>Unix sockets: 1.7 µs</title></rect>
-<text x="608.5" y="377.0" class="v">1.7 µs</text>
+<rect class="f-pink" x="270" y="359" width="335.6" height="26" rx="4"><title>Unix sockets: 1.7 µs</title></rect>
+<text x="615.6" y="377.0" class="v">1.7 µs</text>
 <text x="256" y="417.0" text-anchor="end" class="rl">tokio broadcast (sleeping)</text>
-<rect class="f-gold" x="270" y="399" width="520.0" height="26" rx="4"><title>tokio broadcast (sleeping): 2.7 µs</title></rect>
-<text x="800.0" y="417.0" class="v">2.7 µs</text>
+<rect class="f-gold" x="270" y="399" width="520.0" height="26" rx="4"><title>tokio broadcast (sleeping): 2.6 µs</title></rect>
+<text x="800.0" y="417.0" class="v">2.6 µs</text>
 <line class="base" x1="270" y1="112" x2="270" y2="432"/>
-<text x="40" y="472" class="ft">p50 · shorter is better · median of 5 rounds · each library in its fastest reader mode · AMD Ryzen 9 9950X · 71b917f</text>
+<text x="40" y="472" class="ft">p50 · shorter is better · median of 5 rounds · each library in its fastest reader mode · AMD Ryzen 9 9950X · 96bb0af</text>
 <text x="40" y="492" class="ft">hydrant, threads: readers inside hydrant's process · hydrant, processes: readers in other processes, through shared memory</text>
 <text x="40" y="512" class="ft">both read hydrant's journal; the validator → journal hop is not included</text>
 </svg>

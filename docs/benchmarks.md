@@ -28,7 +28,7 @@ Hardware, versions and method: [How it was measured](../README.md#how-it-was-mea
 
 ## Against other libraries
 
-The journal alone, without the validator → journal hop: one producer, 1,100-byte updates at 8,300 a second, readers polling, each library in its fastest mode. Median of 5 rounds, hydrant 71b917f, 2026-12-18, the same machine on cores 8 to 15 and their siblings.
+The journal alone, without the validator → journal hop: one producer, 1,100-byte updates at 8,300 a second, readers polling, each library in its fastest mode. Median of 5 rounds, hydrant 96bb0af, 2026-12-23, the same machine on cores 8 to 15 and their siblings.
 
 ![Median latency with 8 readers, per library](libraries-latency.svg)
 
@@ -36,10 +36,10 @@ The journal alone, without the validator → journal hop: one producer, 1,100-by
 
 | Readers | hydrant, threads | hydrant, processes | disruptor | crossbeam | bus | iceoryx2 | Unix sockets |
 |---|---|---|---|---|---|---|---|
-| 1 | **90 ns** / 35 ns | 131 ns / 37 ns | 90 ns / 26 ns | 211 ns / 144 ns | 191 ns / 125 ns | 290 ns / 193 ns | 612 ns / 311 ns |
-| 8 | **161 ns** / 36 ns | 191 ns / 37 ns | 161 ns / 26 ns | 402 ns / 560 ns | 450 ns / 215 ns | 604 ns / 573 ns | 1.7 µs / 2.4 µs |
-| 14 | **181 ns** / 37 ns | 211 ns / 38 ns | 171 ns / 26 ns | 588 ns / 917 ns | 532 ns / 231 ns | 900 ns / 966 ns | 2.8 µs / 4.3 µs |
+| 1 | **90 ns** / 35 ns | 131 ns / 36 ns | 90 ns / 26 ns | 201 ns / 142 ns | 191 ns / 125 ns | 290 ns / 195 ns | 612 ns / 308 ns |
+| 8 | **161 ns** / 36 ns | 201 ns / 38 ns | 151 ns / 27 ns | 402 ns / 560 ns | 442 ns / 211 ns | 588 ns / 575 ns | 1.7 µs / 2.4 µs |
+| 14 | **181 ns** / 37 ns | 211 ns / 38 ns | 171 ns / 27 ns | 588 ns / 922 ns | 524 ns / 223 ns | 900 ns / 952 ns | 2.8 µs / 4.3 µs |
 
-Reader p50 / producer cost per update. tokio's broadcast is left out of the table: polling it makes readers contend with the sender for a lock; with sleeping readers it reads 2.7 µs at 8 readers.
+Reader p50 / producer cost per update. tokio's broadcast is left out of the table: polling it makes readers contend with the sender for a lock; with sleeping readers it reads 2.6 µs at 8 readers.
 
 With 128 KiB updates crossbeam, tokio, bus and iceoryx2 are faster: about 4 µs to one reader, against 7.3 µs for hydrant. Every mode, size and rate, with CPU, memory and a stalled reader: [the full study](study/hydrant-vs-crossbeam.html), from `hydrant/benches/xbeam`; raw results in [study/data](study/data).
