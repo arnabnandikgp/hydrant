@@ -1,7 +1,6 @@
 use {
     super::{Body, HeadStore, Held, LiveSegment, Placed, Slot, Writer},
     crate::journal::{
-        HEAD_BATCH,
         draft::{Arena, Draft},
         large::{LargeBuf, LargePool},
         record::{Kind, Meta, Payload, Record},
@@ -170,7 +169,7 @@ impl<M: Meta> Writer<M> {
             self.seal_open();
         }
         self.unpublished += 1;
-        if self.unpublished >= HEAD_BATCH
+        if self.unpublished >= self.head_batch
             || self.head_store == HeadStore::Due
             || self.journal.any_parked()
         {

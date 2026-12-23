@@ -177,15 +177,21 @@ impl<E: Assembled> Lanes<E> {
 
     pub(super) fn settle(&mut self, ring: &impl Drained) {
         while let Some(Waiting { reading, lane }) = self.waiting {
-            if ring.is_lane_drained(lane) != Some(true) {
+            let is_drained = |lane| ring.is_lane_drained(lane) == Some(true);
+            let blocker = self.frontier.settle(reading, lane, is_drained);
+            // with no blocker left the release looks at no lane again for this reading
+            let lane = blocker.unwrap_or(usize::MAX);
+            self.waiting = Some(Waiting { reading, lane });
+            if blocker.is_some() {
                 return;
             }
-            self.frontier.drained(lane);
-            match self.frontier.blocker(reading, lane) {
-                Some(lane) => self.waiting = Some(Waiting { reading, lane }),
-                None => self.release(),
-            }
+            self.release();
         }
+    }
+
+    /// Whether an update is whole and withheld until another lane is known to hold nothing that goes before it.
+    pub(super) fn is_withholding(&self) -> bool {
+        self.waiting.is_some()
     }
 
     /// Notes that these lanes hold no unread cell, which lets go the updates that were held in case an earlier one was still to come from them.
@@ -203,9 +209,18 @@ impl<E: Assembled> Lanes<E> {
 
     /// Notes that the ring was found empty: every lane is drained. The clock is sampled again.
     pub fn idle(&mut self) {
-        self.clock = (self.sampler)();
+        self.sample_clock();
+        self.drained();
+    }
+
+    /// As [`idle`](Self::idle), with the clock left as it was sampled last.
+    pub(super) fn drained(&mut self) {
         self.frontier.empty();
         self.release();
+    }
+
+    pub(super) fn sample_clock(&mut self) {
+        self.clock = (self.sampler)();
     }
 
     /// The next update or loss that is ready, in order.

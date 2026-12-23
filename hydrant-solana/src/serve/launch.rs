@@ -6,7 +6,6 @@ use {
     },
     crate::{
         account::AccountMeta,
-        account_event::AccountUpdate,
         capture_source::CaptureSource,
         rejecting::{self, Rejection},
     },
@@ -18,6 +17,7 @@ use {
     std::{
         fmt, io,
         path::{Path, PathBuf},
+        time::Duration,
     },
 };
 
@@ -90,6 +90,8 @@ pub enum Origin {
     Ring {
         dirs: RingDirs,
         serving: Serving,
+        /// For how long the pump polls the ring after the last update before it sleeps on it, when the reader's own 12 µs are not wanted.
+        spin: Option<Duration>,
     },
 }
 
@@ -113,8 +115,12 @@ impl Origin {
                     Pace::Realtime => serving.serve(Realtime::new(source), shutdown, config),
                 }
             }
-            Self::Ring { dirs, serving } => {
-                let report = serve_ring(dirs, serving, shutdown.clone(), config)?;
+            Self::Ring {
+                dirs,
+                serving,
+                spin,
+            } => {
+                let report = serve_ring(dirs, serving, spin, shutdown.clone(), config)?;
                 stopped(report, &shutdown)
             }
         }
@@ -138,6 +144,7 @@ impl Serving {
 fn serve_ring(
     dirs: RingDirs,
     serving: Serving,
+    spin: Option<Duration>,
     shutdown: ShutdownSignal,
     config: ServeConfig,
 ) -> io::Result<ServeReport> {
@@ -147,13 +154,14 @@ fn serve_ring(
     let events = dirs.events().to_owned();
     match config.limits.rejected_owners.listed() {
         None => {
-            let source = hydrant::ring::live::<AccountUpdate>(dirs).map_err(io::Error::other)?;
+            let source = rejecting::live(dirs, spin).map_err(io::Error::other)?;
             serving.serve(announced(source, &events), shutdown, config)
         }
         Some(owners) => {
             let rejected = config.discarded.clone();
             let rejection = Rejection { owners, rejected };
-            let source = rejecting::live_rejecting(dirs, rejection).map_err(io::Error::other)?;
+            let source =
+                rejecting::live_rejecting(dirs, rejection, spin).map_err(io::Error::other)?;
             serving.serve(announced(source, &events), shutdown, config)
         }
     }

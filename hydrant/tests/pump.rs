@@ -480,3 +480,68 @@ fn the_pump_drops_its_source_when_it_returns_and_only_after_closing_the_journal(
 
     assert_eq!(released.try_recv(), Ok(true));
 }
+
+/// Runs a script and notes, before each poll, how many records the readers could see.
+struct HeadWatch {
+    script: Script,
+    observer: hydrant::journal::Observer<Item>,
+    visible: mpsc::Sender<u64>,
+}
+
+impl Source for HeadWatch {
+    type Meta = Item;
+    const LARGEST_DRAFT: usize = INLINE_DRAFTS;
+
+    fn poll(&mut self, writer: &mut Writer<Item>) -> Polled {
+        self.visible.send(self.observer.head()).unwrap();
+        self.script.poll(writer)
+    }
+
+    fn idle(&mut self) {}
+}
+
+fn heads_seen_by_each_poll(script: impl IntoIterator<Item = Step>) -> Vec<u64> {
+    let Opened {
+        writer, observer, ..
+    } = opened();
+    let (visible, seen) = mpsc::channel();
+    let source = HeadWatch {
+        script: Script(script.into_iter().collect()),
+        observer,
+        visible,
+    };
+    Pump::new(source, writer, ShutdownSignal::manual().0)
+        .unwrap()
+        .run();
+    seen.try_iter().collect()
+}
+
+fn items(ids: std::ops::Range<u64>) -> impl Iterator<Item = Step> {
+    ids.map(|id| item(id, id, 8))
+}
+
+#[test]
+fn a_pump_that_keeps_up_publishes_each_record_as_it_is_written() {
+    let heads = heads_seen_by_each_poll(items(0..40));
+
+    assert_eq!(heads, (0..=40).collect::<Vec<u64>>());
+}
+
+#[test]
+fn a_pump_that_is_behind_publishes_in_batches_until_its_source_runs_dry() {
+    const SWEEP: u64 = 64;
+    const BATCH: u64 = 16;
+    let script = items(0..SWEEP + 21)
+        .chain([Step::Empty])
+        .chain(items(SWEEP + 21..SWEEP + 40));
+
+    let heads = heads_seen_by_each_poll(script);
+
+    let (first_sweep, rest) = heads.split_at(SWEEP as usize);
+    assert_eq!(first_sweep, (0..SWEEP).collect::<Vec<u64>>());
+    let (behind, caught_up) = rest.split_at(22);
+    let batched: Vec<u64> = (0..22).map(|poll| SWEEP + poll / BATCH * BATCH).collect();
+    assert_eq!(behind, batched);
+    // the empty poll ended the sweep, which published the records before it, and from there each record is published as it is written
+    assert_eq!(caught_up, (SWEEP + 21..=SWEEP + 40).collect::<Vec<u64>>());
+}

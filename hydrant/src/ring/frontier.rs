@@ -72,6 +72,27 @@ impl Frontier {
         (from..self.marks.len()).find(|lane| self.blocks(reading, *lane))
     }
 
+    /// Marks as drained each lane from `from` on that blocks `reading` and that `is_drained` finds drained now, and returns the first that it does not, which still blocks the reading.
+    #[inline]
+    pub(super) fn settle(
+        &mut self,
+        reading: Reading,
+        from: usize,
+        mut is_drained: impl FnMut(usize) -> bool,
+    ) -> Option<usize> {
+        let step = self.step;
+        for lane in from..self.marks.len() {
+            if !self.blocks(reading, lane) {
+                continue;
+            }
+            if !is_drained(lane) {
+                return Some(lane);
+            }
+            self.marks[lane].drained_at = step;
+        }
+        None
+    }
+
     #[inline]
     fn mark(&mut self, lane: usize) -> &mut Mark {
         if self.marks.len() <= lane {
@@ -112,6 +133,28 @@ mod tests {
         drain(&mut frontier, &[1]);
         assert!(!frontier.is_clear_of(held));
         drain(&mut frontier, &[2]);
+        assert!(frontier.is_clear_of(held));
+    }
+
+    #[test]
+    fn settling_marks_the_drained_lanes_up_to_the_first_that_is_not_and_goes_on_from_it() {
+        let mut frontier = Frontier::new(5);
+        let held = frontier.receive(1, Some(10));
+        let asked = std::cell::RefCell::new(Vec::new());
+        let drained_but = |busy: usize| {
+            let asked = &asked;
+            move |lane: usize| {
+                asked.borrow_mut().push(lane);
+                lane != busy
+            }
+        };
+
+        assert_eq!(frontier.settle(held, 0, drained_but(3)), Some(3));
+        assert_eq!(asked.take(), [0, 2, 3]);
+        assert_eq!(frontier.blocker(held, 0), Some(3));
+
+        assert_eq!(frontier.settle(held, 3, drained_but(usize::MAX)), None);
+        assert_eq!(asked.take(), [3, 4]);
         assert!(frontier.is_clear_of(held));
     }
 

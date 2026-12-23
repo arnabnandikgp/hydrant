@@ -18,7 +18,7 @@ A client reads the validator's account updates in one of three ways:
 
 ### Latency
 
-![Median latency, publish to client, on a replayed cluster load at 812 updates a second: the shared ring stays at 1.6 to 1.7 µs from 2 to 1,000 clients, while the geyser plugin rises from 9.9 µs to 7.6 ms](../docs/latency.svg)
+![Median latency, publish to client, on a replayed cluster load at 812 updates a second: the shared ring stays at 0.7 to 0.8 µs from 2 to 1,000 clients, while the geyser plugin rises from 9.9 µs to 7.1 ms](../docs/latency.svg)
 
 A 60 s cluster recording replayed at 812 updates a second; every client receives every update. Full results, p99 and a mainnet-sized load: [benchmarks](../docs/benchmarks.md).
 
@@ -26,30 +26,31 @@ A 60 s cluster recording replayed at 812 updates a second; every client receives
 
 | | Median latency | |
 |---|---|---|
-| shared ring | 3.7x faster at 2 clients and 7.7x at 16 on the mainnet-sized load, 6.2x and 27x on the light load | for the readers on the validator's machine |
-| gRPC | level at 2 clients on the mainnet-sized load, 1.1x slower at 16; on the light load 1.3x faster at 2 clients, 1.3x slower at 16, 1.1x faster at 256 and 1.3x at 1,000 | |
-| RDMA | 1.9x faster at 2 clients and 2.8x at 16 on the mainnet-sized load, 2.4x to 6.4x on the light load | one thread serves every reader |
+| shared ring | 4.5x faster at 2 clients and 8.7x at 16 on the mainnet-sized load, 14x and 62x on the light load | for the readers on the validator's machine |
+| gRPC | level at 2 clients on the mainnet-sized load, 1.1x slower at 16; on the light load 1.2x faster at 2 clients, 1.3x slower at 16, 1.3x faster at 256 and 1.3x faster at 1,000 | |
+| RDMA | 2.2x faster at 2 clients and 3.0x at 16 on the mainnet-sized load, 2.7x to 6.9x on the light load | one thread serves every reader |
 
-At 16 clients on the mainnet-sized load, gRPC's p99 is 3.3x lower than the plugin's. RDMA's p99 matches the plugin's.
+At 16 clients on the mainnet-sized load, gRPC's p99 is 3.4x lower than the plugin's. RDMA's p99 is 1.1x lower than the plugin's.
 
-What publishing costs the validator per update, on a local cluster at about 830 updates a second:
+What publishing costs the validator per update, on a local cluster at about 840 updates a second:
 
-- hydrant: 324 ns with one gRPC client, 320 ns with one shared-ring reader.
-- plugin: 329 ns with one client, 280 ns with 16.
+- hydrant: 356 ns with one gRPC client, 346 ns with one shared-ring reader.
+- plugin: 358 ns with one client, 282 ns with 16.
 
 hydrant serves its clients outside the validator. The plugin serves them inside it.
 
 ### How it was measured
 
-- One machine: AMD Ryzen 9 9950X (16 cores), Linux 6.8, hydrant c4582e2, 2026-12-18. Every process runs on cores 0 to 7 and their siblings. Runs disturbed by other load were redone.
+- One machine: AMD Ryzen 9 9950X (16 cores), Linux 6.8, hydrant 6289f25, 2026-12-23. Every process of the mainnet-sized load runs on cores 8 to 15 and their siblings, and of the light load on cores 0 to 7 and theirs, in the same layout. Runs disturbed by other load were redone.
 - Each run lasts 100 s (mainnet-sized) or 60 s (light) and starts from an empty journal. The tables show the median run.
 - RDMA goes through one NIC in loopback. gRPC never touches a NIC.
 - gRPC was measured with h2 writing up to 32 DATA frames at once ([hyperium/h2 #903](https://github.com/hyperium/h2/pull/903)); stock h2 makes one write per frame.
 - The mainnet-sized load stops at 16 clients: 256 would be 16 GB/s.
-- The shared ring column is a spinning reader, which uses a whole core. A sleeping reader uses none and reads 3.4 µs / 174 µs (mainnet-sized, 2 clients) and 4.0 µs / 410 µs (light, 1,000 clients).
-- gRPC rotates which client gets each update first, so no client is favoured. At 1,000 clients each client's median is 5.0 to 6.1 ms, against 6.4 to 8.5 ms with the plugin.
-- Tails vary between runs. Light load, 2 clients, p99: gRPC 42 to 72 µs, shared ring 17 to 37 µs, RDMA 46 to 66 µs.
-- Against the previous measurement, at 696359f on 2026-12-12: every hydrant p50 up to 16 clients within 0.8 µs.
+- The shared ring column is a spinning reader, which uses a whole core. A sleeping reader uses none and reads 3.3 µs / 201 µs (mainnet-sized, 2 clients) and 3.2 µs / 410 µs (light, 1,000 clients).
+- The daemon's pump sleeps once its ring has been empty for 12 µs, so on the evenly spaced mainnet-sized load nearly every update wakes it. With `--pump-spin-us` above the gap between updates the pump stays awake on one core, and the shared ring reads 0.6 µs / 172 µs at 2 clients and 0.7 µs / 192 µs at 16.
+- gRPC rotates which client gets each update first, so no client is favoured. At 1,000 clients each client's median is 5.2 to 5.4 ms, against 6.2 to 8.3 ms with the plugin.
+- Tails vary between runs. Light load, 2 clients, p99: gRPC 64 to 75 µs, shared ring 18 to 48 µs, RDMA 47 to 106 µs.
+- Against the previous measurement, at c4582e2 on 2026-12-18: the shared ring's p50 at 2 clients went from 2.3 µs to 2.0 µs on the mainnet-sized load and from 1.6 µs to 0.7 µs on the light load; the plugin's went from 8.4 µs to 9.0 µs and from 9.9 µs to 9.9 µs.
 - All figures: [measurements](docs/benchmarks.md).
 
 ## Features

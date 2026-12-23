@@ -47,6 +47,7 @@ zstd = "0.14"
 
 [features]
 default = ["server"]
+hop-timing = ["hydrant/hop-timing"]
 server = [
     "dep:base64",
     "dep:bs58",

@@ -72,6 +72,8 @@
 #[cfg(feature = "tokio")]
 pub mod acceptor;
 mod event;
+#[cfg(feature = "hop-timing")]
+pub mod hop;
 pub mod journal;
 pub mod pin;
 pub mod pump;

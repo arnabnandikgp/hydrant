@@ -9,6 +9,7 @@ use {
         ring::{ConnectError, Ring, RingDirs, Step, live_with},
     },
     hydrant_grpc::metrics::Discarded,
+    std::time::Duration,
 };
 
 pub type RejectedUpdates = Discarded;
@@ -64,12 +65,29 @@ impl Ring for RejectingReader {
     }
 }
 
+/// The reader of the account ring, with the spin asked for or its own when none was.
+fn connect(dirs: &RingDirs, spin: Option<Duration>) -> Result<AccountReader, ConnectError> {
+    let reader = AccountReader::connect(dirs.clone())?;
+    Ok(match spin {
+        Some(spin) => reader.spinning_for(spin),
+        None => reader,
+    })
+}
+
+pub fn live(
+    dirs: RingDirs,
+    spin: Option<Duration>,
+) -> Result<impl Source<Meta = AccountMeta>, ConnectError> {
+    live_with(dirs, ACCOUNT_UPDATE_STREAM, move |dirs| connect(dirs, spin))
+}
+
 pub fn live_rejecting(
     dirs: RingDirs,
     rejection: Rejection,
+    spin: Option<Duration>,
 ) -> Result<impl Source<Meta = AccountMeta>, ConnectError> {
     live_with(dirs, ACCOUNT_UPDATE_STREAM, move |dirs| {
-        AccountReader::connect(dirs.clone()).map(|reader| RejectingReader {
+        connect(dirs, spin).map(|reader| RejectingReader {
             reader,
             rejection: rejection.clone(),
         })

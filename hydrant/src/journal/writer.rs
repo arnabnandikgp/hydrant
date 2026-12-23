@@ -3,7 +3,7 @@ mod place;
 
 use {
     super::{
-        CLOSED, ConfigError, INLINE_RESERVATION_MAX, Journal, SEQ_MASK,
+        CLOSED, ConfigError, HEAD_BATCH, INLINE_RESERVATION_MAX, Journal, SEQ_MASK,
         arm::DISARM_AFTER,
         draft::{Arena, Draft, FrameMut, LARGEST_ROOM, Marks, Room, Sealed},
         header::Control,
@@ -158,6 +158,8 @@ pub struct Writer<M: Meta> {
     large_live: usize,
     large_draining: usize,
     unpublished: usize,
+    /// How many unpublished records make the writer store the head: 16, or 1 while the pump keeps up with its source.
+    head_batch: usize,
     head_store: HeadStore,
     /// Publishes in a row that ran the barrier and found no reader to wake.
     quiet: u32,
@@ -200,6 +202,7 @@ impl<M: Meta> Writer<M> {
             large_live: 0,
             large_draining: 0,
             unpublished: 0,
+            head_batch: HEAD_BATCH,
             head_store: HeadStore::Batched,
             quiet: 0,
             horizon: 0,
@@ -423,7 +426,7 @@ impl<M: Meta> Writer<M> {
 
     /// Appends the sealed update as an event record and raises the horizon to its position.
     ///
-    /// Readers see the record once the head is published: after 16 records at most, at the end of the sweep, or at once while a reader is parked. To make room the writer evicts the oldest segment, without waiting for whoever reads it.
+    /// Readers see the record once the head is published: with the record itself while the writer [publishes each record](Self::publish_each_record) or a reader is parked, and otherwise after 16 records at most or at the end of the sweep. To make room the writer evicts the oldest segment, without waiting for whoever reads it.
     ///
     /// An update whose draft lay in a segment the journal evicted meanwhile is lost, and a gap of cause [`Cause::Abandoned`] is appended in its place.
     ///
@@ -554,6 +557,13 @@ impl<M: Meta> Writer<M> {
         self.publish_stats();
     }
 
+    /// Has the head published with every record from now on, or with `false` once every 16 records and at the end of a sweep, which is how a writer starts.
+    ///
+    /// A pump asks for every record while its source runs dry within a sweep: the record just written is then the newest there is, and a reader that polls the head would otherwise wait for the sweep to end, or for the records behind it in a burst. It asks for batches after a sweep that never found the source empty, when it is behind and a store of the head for each record would take from the rate it catches up at.
+    pub fn publish_each_record(&mut self, each: bool) {
+        self.head_batch = if each { 1 } else { HEAD_BATCH };
+    }
+
     /// Wakes the parked ports now and has the next record publish the head at once. A source calls it when it wakes from a sleep with something to write.
     pub fn wake_parked(&mut self) {
         if self.journal.any_parked() {
@@ -671,6 +681,8 @@ impl<M: Meta> Writer<M> {
     #[inline(always)]
     fn store_head(&mut self, word: u64) {
         self.control.head.store(word, Release);
+        #[cfg(feature = "hop-timing")]
+        crate::hop::head_stored();
         self.unpublished = 0;
         self.head_store = HeadStore::Batched;
         if self.journal.is_armed() {
