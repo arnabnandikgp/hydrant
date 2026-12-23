@@ -11,17 +11,18 @@ Mainnet-sized load: synthetic, 8,300 updates a second, evenly spaced. Sizes come
 
 | Clients | geyser plugin | hydrant gRPC | hydrant shared ring | hydrant RDMA |
 |---|---|---|---|---|
-| 2 | 8.4 µs / 258 µs | 8.3 µs / 158 µs | **2.3 µs / 164 µs** | 4.4 µs / 541 µs |
-| 16 | 18 µs / 9.0 ms | 20 µs / 2.8 ms | **2.4 µs / 170 µs** | 6.6 µs / 8.9 ms |
+| 2 | 9.0 µs / 315 µs | 9.0 µs / 160 µs | **2.0 µs / 182 µs** | 4.1 µs / 549 µs |
+| 16 | 19 µs / 9.8 ms | 21 µs / 2.9 ms | **2.2 µs / 197 µs** | 6.3 µs / 8.9 ms |
+With `--pump-spin-us` above the gap between updates the daemon's pump never sleeps, at one core's cost, and the shared ring reads **0.6 µs / 172 µs** at 2 clients and **0.7 µs / 192 µs** at 16.
 
 Light load: a 60 s recording of a local 3-node cluster driven by `bench-tps`, replayed at its recorded times: 812 updates a second, 1.1 KB on average, in bursts of about 41.
 
 | Clients | geyser plugin | hydrant gRPC | hydrant shared ring | hydrant RDMA |
 |---|---|---|---|---|
-| 2 | 9.9 µs / 44 µs | 7.9 µs / 62 µs | **1.6 µs / 24 µs** | 4.2 µs / 49 µs |
-| 16 | 46 µs / 180 µs | 61 µs / 143 µs | **1.7 µs / 27 µs** | 7.2 µs / 352 µs |
-| 256 | 1.4 ms / 15 ms | 1.3 ms / 6.3 ms | **1.6 µs / 44 µs** | 512 µs / 6.2 ms |
-| 1,000 | 7.6 ms / 86 ms | 5.8 ms / 50 ms | **1.6 µs / 40 µs** | 2.4 ms / 38 ms |
+| 2 | 9.9 µs / 41 µs | 8.3 µs / 67 µs | **0.7 µs / 20 µs** | 3.3 µs / 55 µs |
+| 16 | 49 µs / 186 µs | 62 µs / 135 µs | **0.8 µs / 32 µs** | 7.1 µs / 348 µs |
+| 256 | 1.4 ms / 11 ms | 1.1 ms / 5.3 ms | **0.8 µs / 28 µs** | 532 µs / 6.2 ms |
+| 1,000 | 7.1 ms / 85 ms | 5.2 ms / 50 ms | **0.8 µs / 29 µs** | 2.4 ms / 38 ms |
 
 Hardware, versions and method: [How it was measured](../README.md#how-it-was-measured).
 

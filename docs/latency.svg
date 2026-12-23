@@ -13,50 +13,52 @@
 <text x="487.6" y="64.5" class="l">hydrant RDMA</text>
 <text x="24" y="90" class="a">median (p50), log scale · shorter is better</text>
 <line x1="84" y1="440.0" x2="1092" y2="440.0" stroke="#e3e5ea" stroke-width="1"/>
-<text x="74" y="444.0" text-anchor="end" class="a">1 µs</text>
-<line x1="84" y1="358.0" x2="1092" y2="358.0" stroke="#e3e5ea" stroke-width="1"/>
-<text x="74" y="362.0" text-anchor="end" class="a">10 µs</text>
-<line x1="84" y1="276.0" x2="1092" y2="276.0" stroke="#e3e5ea" stroke-width="1"/>
-<text x="74" y="280.0" text-anchor="end" class="a">100 µs</text>
-<line x1="84" y1="194.0" x2="1092" y2="194.0" stroke="#e3e5ea" stroke-width="1"/>
-<text x="74" y="198.0" text-anchor="end" class="a">1 ms</text>
+<text x="74" y="444.0" text-anchor="end" class="a">0.1 µs</text>
+<line x1="84" y1="374.4" x2="1092" y2="374.4" stroke="#e3e5ea" stroke-width="1"/>
+<text x="74" y="378.4" text-anchor="end" class="a">1 µs</text>
+<line x1="84" y1="308.8" x2="1092" y2="308.8" stroke="#e3e5ea" stroke-width="1"/>
+<text x="74" y="312.8" text-anchor="end" class="a">10 µs</text>
+<line x1="84" y1="243.2" x2="1092" y2="243.2" stroke="#e3e5ea" stroke-width="1"/>
+<text x="74" y="247.2" text-anchor="end" class="a">100 µs</text>
+<line x1="84" y1="177.6" x2="1092" y2="177.6" stroke="#e3e5ea" stroke-width="1"/>
+<text x="74" y="181.6" text-anchor="end" class="a">1 ms</text>
 <line x1="84" y1="112.0" x2="1092" y2="112.0" stroke="#e3e5ea" stroke-width="1"/>
 <text x="74" y="116.0" text-anchor="end" class="a">10 ms</text>
-<path d="M112.0,440 V362.4 Q112.0,358.4 116.0,358.4 H154.0 Q158.0,358.4 158.0,362.4 V440 Z" fill="#f47230"/>
-<text x="135.0" y="352.4" text-anchor="middle" class="v">9.9 µs</text>
-<path d="M162.0,440 V370.4 Q162.0,366.4 166.0,366.4 H204.0 Q208.0,366.4 208.0,370.4 V440 Z" fill="#257de0"/>
-<text x="185.0" y="360.4" text-anchor="middle" class="v">7.9 µs</text>
-<path d="M212.0,440 V427.3 Q212.0,423.3 216.0,423.3 H254.0 Q258.0,423.3 258.0,427.3 V440 Z" fill="#00b894"/>
-<text x="235.0" y="417.3" text-anchor="middle" class="v">1.6 µs</text>
-<path d="M262.0,440 V392.9 Q262.0,388.9 266.0,388.9 H304.0 Q308.0,388.9 308.0,392.9 V440 Z" fill="#6a4ce2"/>
-<text x="285.0" y="382.9" text-anchor="middle" class="v">4.2 µs</text>
+<path d="M112.0,440 V313.1 Q112.0,309.1 116.0,309.1 H154.0 Q158.0,309.1 158.0,313.1 V440 Z" fill="#f47230"/>
+<text x="135.0" y="303.1" text-anchor="middle" class="v">9.9 µs</text>
+<path d="M162.0,440 V318.1 Q162.0,314.1 166.0,314.1 H204.0 Q208.0,314.1 208.0,318.1 V440 Z" fill="#257de0"/>
+<text x="185.0" y="308.1" text-anchor="middle" class="v">8.3 µs</text>
+<path d="M212.0,440 V388.6 Q212.0,384.6 216.0,384.6 H254.0 Q258.0,384.6 258.0,388.6 V440 Z" fill="#00b894"/>
+<text x="235.0" y="378.6" text-anchor="middle" class="v">0.7 µs</text>
+<path d="M262.0,440 V344.4 Q262.0,340.4 266.0,340.4 H304.0 Q308.0,340.4 308.0,344.4 V440 Z" fill="#6a4ce2"/>
+<text x="285.0" y="334.4" text-anchor="middle" class="v">3.3 µs</text>
 <text x="210.0" y="464" text-anchor="middle" class="x">2 clients</text>
-<path d="M364.0,440 V307.7 Q364.0,303.7 368.0,303.7 H406.0 Q410.0,303.7 410.0,307.7 V440 Z" fill="#f47230"/>
-<text x="387.0" y="297.7" text-anchor="middle" class="v">46 µs</text>
-<path d="M414.0,440 V297.6 Q414.0,293.6 418.0,293.6 H456.0 Q460.0,293.6 460.0,297.6 V440 Z" fill="#257de0"/>
-<text x="437.0" y="287.6" text-anchor="middle" class="v">61 µs</text>
-<path d="M464.0,440 V425.1 Q464.0,421.1 468.0,421.1 H506.0 Q510.0,421.1 510.0,425.1 V440 Z" fill="#00b894"/>
-<text x="487.0" y="415.1" text-anchor="middle" class="v">1.7 µs</text>
-<path d="M514.0,440 V373.7 Q514.0,369.7 518.0,369.7 H556.0 Q560.0,369.7 560.0,373.7 V440 Z" fill="#6a4ce2"/>
-<text x="537.0" y="363.7" text-anchor="middle" class="v">7.2 µs</text>
+<path d="M364.0,440 V267.4 Q364.0,263.4 368.0,263.4 H406.0 Q410.0,263.4 410.0,267.4 V440 Z" fill="#f47230"/>
+<text x="387.0" y="257.4" text-anchor="middle" class="v">49 µs</text>
+<path d="M414.0,440 V260.6 Q414.0,256.6 418.0,256.6 H456.0 Q460.0,256.6 460.0,260.6 V440 Z" fill="#257de0"/>
+<text x="437.0" y="250.6" text-anchor="middle" class="v">62 µs</text>
+<path d="M464.0,440 V384.8 Q464.0,380.8 468.0,380.8 H506.0 Q510.0,380.8 510.0,384.8 V440 Z" fill="#00b894"/>
+<text x="487.0" y="374.8" text-anchor="middle" class="v">0.8 µs</text>
+<path d="M514.0,440 V322.6 Q514.0,318.6 518.0,318.6 H556.0 Q560.0,318.6 560.0,322.6 V440 Z" fill="#6a4ce2"/>
+<text x="537.0" y="312.6" text-anchor="middle" class="v">7.1 µs</text>
 <text x="462.0" y="464" text-anchor="middle" class="x">16 clients</text>
-<path d="M616.0,440 V186.0 Q616.0,182.0 620.0,182.0 H658.0 Q662.0,182.0 662.0,186.0 V440 Z" fill="#f47230"/>
-<text x="639.0" y="176.0" text-anchor="middle" class="v">1.4 ms</text>
-<path d="M666.0,440 V188.7 Q666.0,184.7 670.0,184.7 H708.0 Q712.0,184.7 712.0,188.7 V440 Z" fill="#257de0"/>
-<text x="689.0" y="178.7" text-anchor="middle" class="v">1.3 ms</text>
-<path d="M716.0,440 V427.3 Q716.0,423.3 720.0,423.3 H758.0 Q762.0,423.3 762.0,427.3 V440 Z" fill="#00b894"/>
-<text x="739.0" y="417.3" text-anchor="middle" class="v">1.6 µs</text>
-<path d="M766.0,440 V221.8 Q766.0,217.8 770.0,217.8 H808.0 Q812.0,217.8 812.0,221.8 V440 Z" fill="#6a4ce2"/>
-<text x="789.0" y="211.8" text-anchor="middle" class="v">512 µs</text>
+<path d="M616.0,440 V171.5 Q616.0,167.5 620.0,167.5 H658.0 Q662.0,167.5 662.0,171.5 V440 Z" fill="#f47230"/>
+<text x="639.0" y="161.5" text-anchor="middle" class="v">1.4 ms</text>
+<path d="M666.0,440 V178.9 Q666.0,174.9 670.0,174.9 H708.0 Q712.0,174.9 712.0,178.9 V440 Z" fill="#257de0"/>
+<text x="689.0" y="168.9" text-anchor="middle" class="v">1.1 ms</text>
+<path d="M716.0,440 V384.8 Q716.0,380.8 720.0,380.8 H758.0 Q762.0,380.8 762.0,384.8 V440 Z" fill="#00b894"/>
+<text x="739.0" y="374.8" text-anchor="middle" class="v">0.8 µs</text>
+<path d="M766.0,440 V199.6 Q766.0,195.6 770.0,195.6 H808.0 Q812.0,195.6 812.0,199.6 V440 Z" fill="#6a4ce2"/>
+<text x="789.0" y="189.6" text-anchor="middle" class="v">532 µs</text>
 <text x="714.0" y="464" text-anchor="middle" class="x">256 clients</text>
 <path d="M868.0,440 V125.8 Q868.0,121.8 872.0,121.8 H910.0 Q914.0,121.8 914.0,125.8 V440 Z" fill="#f47230"/>
-<text x="891.0" y="115.8" text-anchor="middle" class="v">7.6 ms</text>
-<path d="M918.0,440 V135.4 Q918.0,131.4 922.0,131.4 H960.0 Q964.0,131.4 964.0,135.4 V440 Z" fill="#257de0"/>
-<text x="941.0" y="125.4" text-anchor="middle" class="v">5.8 ms</text>
-<path d="M968.0,440 V427.3 Q968.0,423.3 972.0,423.3 H1010.0 Q1014.0,423.3 1014.0,427.3 V440 Z" fill="#00b894"/>
-<text x="991.0" y="417.3" text-anchor="middle" class="v">1.6 µs</text>
-<path d="M1018.0,440 V166.8 Q1018.0,162.8 1022.0,162.8 H1060.0 Q1064.0,162.8 1064.0,166.8 V440 Z" fill="#6a4ce2"/>
-<text x="1041.0" y="156.8" text-anchor="middle" class="v">2.4 ms</text>
+<text x="891.0" y="115.8" text-anchor="middle" class="v">7.1 ms</text>
+<path d="M918.0,440 V134.4 Q918.0,130.4 922.0,130.4 H960.0 Q964.0,130.4 964.0,134.4 V440 Z" fill="#257de0"/>
+<text x="941.0" y="124.4" text-anchor="middle" class="v">5.2 ms</text>
+<path d="M968.0,440 V384.8 Q968.0,380.8 972.0,380.8 H1010.0 Q1014.0,380.8 1014.0,384.8 V440 Z" fill="#00b894"/>
+<text x="991.0" y="374.8" text-anchor="middle" class="v">0.8 µs</text>
+<path d="M1018.0,440 V156.8 Q1018.0,152.8 1022.0,152.8 H1060.0 Q1064.0,152.8 1064.0,156.8 V440 Z" fill="#6a4ce2"/>
+<text x="1041.0" y="146.8" text-anchor="middle" class="v">2.4 ms</text>
 <text x="966.0" y="464" text-anchor="middle" class="x">1,000 clients</text>
 <line x1="84" y1="440" x2="1092" y2="440" stroke="#5a6275" stroke-width="1"/>
 </svg>
