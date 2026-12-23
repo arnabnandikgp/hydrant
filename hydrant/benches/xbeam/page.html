@@ -137,7 +137,7 @@ summary{cursor:pointer;font:600 14px -apple-system,system-ui,sans-serif;color:va
 <main>
 <h1>hydrant vs crossbeam: fanning updates out of the validator</h1>
 <p class="lede">A Geyser plugin hands each update to its consumer threads through in-process queues, usually crossbeam channels. hydrant writes each update once into a journal in shared memory that every reader follows at its own pace, from the daemon's threads or from other processes. This page measures what each costs the producer, how fast a reader sees an update, how much a reader can take, and what happens when one reader stops.</p>
-<p class="meta">hydrant at 71b917f, bench <code>hydrant/benches/xbeam</code>, measured 2026-12-18. One Linux server: AMD Ryzen 9 9950X (Zen 5, 16 cores), Linux 6.8, rustc 1.99.1, release build. {{rounds}} interleaved rounds, {{runs}} runs in all; every figure is the median over the rounds.</p>
+<p class="meta">hydrant at 96bb0af, bench <code>hydrant/benches/xbeam</code>, measured 2026-12-23. One Linux server: AMD Ryzen 9 9950X (Zen 5, 16 cores), Linux 6.8, rustc 1.99.1, release build. {{rounds}} interleaved rounds, {{runs}} runs in all; every figure is the median over the rounds.</p>
 
 <nav class="toc"><a href="#answer">1 short answer</a><a href="#approaches">2 the two approaches</a><a href="#method">3 method</a><a href="#overview">4 every contender</a><a href="#producer">5 producer cost</a><a href="#latency">6 latency</a><a href="#throughput">7 throughput</a><a href="#stall">8 a stalled reader</a><a href="#others">9 other libraries</a><a href="#shaq">10 the shaq hop</a><a href="#reading">11 reading</a><a href="#caveats">12 caveats</a><a href="#tables">13 full tables</a></nav>
 
@@ -286,7 +286,7 @@ summary{cursor:pointer;font:600 14px -apple-system,system-ui,sans-serif;color:va
 <h2 id="shaq"><span class="n">10</span>The shaq hop: validator to daemon</h2>
 <p>In hydrant the validator does not write the journal: its plugin publishes into a ring of agave-event-system, which is a shaq broadcast queue in shared memory, and hydrant's daemon reads it. The ring is a fixed array of 512-byte cells; an update is cut into consecutive cells and published as one batch, and each reader holds a cursor the producer may not overrun. The bench writes the cells as hydrant's lane does (a 16-byte header per cell here) and reads them back with the reader as a thread and as a process. hydrant uses it with one reader, the pump; 8 readers are shown to see how the broadcast scales.</p>
 <!--@table-shaq-->
-<p>The producer pays about the same as the journal for small messages and a little more per cell for large ones (a 128 KiB update is 265 cells). A reader in another process is as fast as one in the same process, since it reads the cells in place. The end-to-end path a hydrant client sees, ring then journal, was measured separately in <a href="../benchmarks.md">the benchmarks</a>: 1.6–2.4 µs at the median.</p>
+<p>The producer pays about the same as the journal for small messages and a little more per cell for large ones (a 128 KiB update is 265 cells). A reader in another process is as fast as one in the same process, since it reads the cells in place. The end-to-end path a hydrant client sees, ring then journal, was measured separately in <a href="../benchmarks.md">the benchmarks</a>: 0.7–2.2 µs at the median.</p>
 
 <h2 id="reading"><span class="n">11</span>Reading the results</h2>
 <h3>Where crossbeam wins</h3>
@@ -313,7 +313,7 @@ summary{cursor:pointer;font:600 14px -apple-system,system-ui,sans-serif;color:va
 <li><b>Waking processes</b>: followers sleep on a futex in shared memory. The writer wakes four and the ringer the rest, one at a time, so with 32 sleeping followers the last one sees a message later than with any other contender but disruptor ({{hydrant-follower.block.32.1100.8300.p50}} at the median).</li>
 <li><b>Memory</b>: the journal holds a fixed budget whatever the load, where crossbeam's queues hold only what is waiting. The budget does not grow with readers: iceoryx2 maps a queue per subscriber.</li>
 <li><b>Reader processes slower than the writer are lapped</b> (section 7): past about 80,000 128 KiB messages a second, a follower reads far fewer messages than iceoryx2's readers, which slow the producer down instead.</li>
-<li><b>The extra hop</b> from the validator to the daemon (section 10), measured end to end in the benchmarks at 1.6–2.4 µs at the median.</li>
+<li><b>The extra hop</b> from the validator to the daemon (section 10), measured end to end in the benchmarks at 0.7–2.2 µs at the median.</li>
 </ul>
 
 <h2 id="caveats"><span class="n">12</span>Caveats</h2>

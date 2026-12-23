@@ -42,4 +42,4 @@ The journal alone, without the validator → journal hop: one producer, 1,100-by
 
 Reader p50 / producer cost per update. tokio's broadcast is left out of the table: polling it makes readers contend with the sender for a lock; with sleeping readers it reads 2.6 µs at 8 readers.
 
-With 128 KiB updates crossbeam, tokio, bus and iceoryx2 are faster: about 4 µs to one reader, against 7.3 µs for hydrant. Every mode, size and rate, with CPU, memory and a stalled reader: [the full study](study/hydrant-vs-crossbeam.html), from `hydrant/benches/xbeam`; raw results in [study/data](study/data).
+With 128 KiB updates crossbeam, tokio, bus and iceoryx2 are faster: 4.2 to 4.3 µs to one reader, against 7.3 µs for hydrant. Every mode, size and rate, with CPU, memory and a stalled reader: [the full study](study/hydrant-vs-crossbeam.html), from `hydrant/benches/xbeam`; raw results in [study/data](study/data).

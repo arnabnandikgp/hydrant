@@ -73,7 +73,7 @@ One producer sends 1,100-byte updates at 8,300 a second, mainnet's rate, to read
 
 - hydrant's writer pays 35 to 38 ns an update for 1 to 14 readers. crossbeam pays one send per reader: 142 ns for one, 922 ns for 14.
 - disruptor's producer pays less, 26 to 27 ns, and its readers have the update 10 ns sooner at 8 and 14 readers, but its readers cannot sleep, a stalled reader stops its producer, and it cannot reach another process.
-- With 128 KiB updates, crossbeam, tokio, bus and iceoryx2 deliver in about 4 µs, hydrant in 7.3 µs.
+- With 128 KiB updates, crossbeam, tokio, bus and iceoryx2 deliver in 4.2 to 4.3 µs, hydrant in 7.3 µs.
 - Every mode, size and rate, with CPU, memory and a stalled reader: [the full study](docs/study/hydrant-vs-crossbeam.html).
 
 ## Features
