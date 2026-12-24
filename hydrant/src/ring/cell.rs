@@ -1,14 +1,11 @@
 use {
     super::publishable::Assembled,
     crate::racy::atomic_copy_relaxed,
-    agave_event_system::{
-        subscriber::{StreamMessage, Typed},
-        wincode::{
-            self, ReadError, ReadResult, SchemaRead, SchemaWrite,
-            config::DefaultConfig,
-            io::{Reader, read_size_limit},
-            len::SeqLen,
-        },
+    agave_event_system::wincode::{
+        self, ReadError, ReadResult, SchemaRead, SchemaWrite,
+        config::DefaultConfig,
+        io::{Reader, read_size_limit},
+        len::SeqLen,
     },
     std::{mem::MaybeUninit, ops::Range, slice},
 };
@@ -113,12 +110,8 @@ impl<'m, E: Assembled> Cell<'m, E> {
     }
 
     /// The cell decoded borrows `copy`, never the ring.
-    pub(super) fn from_message(
-        message: &StreamMessage<'_, Typed<E>>,
-        copy: &'m mut CellCopy<E>,
-    ) -> ReadResult<Self> {
-        let shared = message.payload();
-        // SAFETY: the message lends `shared.len()` readable bytes of the ring for as long as it lives, and only the publisher, another process, may write them
+    pub(super) fn from_payload(shared: &[u8], copy: &'m mut CellCopy<E>) -> ReadResult<Self> {
+        // SAFETY: the message or batch lends `shared.len()` readable bytes of the ring for as long as it lives, and only the publisher, another process, may write them
         unsafe { Self::copied(shared.as_ptr(), shared.len(), copy) }
     }
 

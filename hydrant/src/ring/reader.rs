@@ -11,9 +11,10 @@ use {
         journal::{Cause, Lost, Meta, Sealed, Writer},
         pump::{Polled, SourceState, SourceStats},
     },
-    agave_event_system::subscriber::{StreamMessage, Subscriber, Typed},
+    agave_event_system::subscriber::{StreamBatch, Subscriber, Typed},
     std::{
         mem::ManuallyDrop,
+        num::NonZeroUsize,
         time::{Duration, Instant},
     },
 };
@@ -38,6 +39,7 @@ pub struct Reader<E: Assembled> {
     idle_since: Option<Instant>,
     idle_polls: u32,
     spin: Duration,
+    batch: Option<NonZeroUsize>,
     rejected: u64,
     attacher: Attacher,
     refused: Option<ConnectError>,
@@ -54,6 +56,7 @@ impl<E: Assembled> Reader<E> {
         let (subscriber, joined) = attacher.attach::<E>()?;
         Ok(Self {
             lanes: Lanes::joined(lane_count(&subscriber), joined),
+            batch: None,
             rejected: rejected_cells(&subscriber),
             subscriber: ManuallyDrop::new(subscriber),
             idle_since: None,
@@ -72,6 +75,24 @@ impl<E: Assembled> Reader<E> {
         self
     }
 
+    /// Largest supported single-lane read reservation in cells.
+    pub const MAX_BATCH_CELLS: usize = 32;
+
+    /// Opts into bounded, single-lane reservations, capped at 32 cells.
+    /// A limit of one exercises the batch API. The default is scalar receive.
+    /// Every reservation is consumed in full before polling another lane,
+    /// settling the frontier or returning a step. Call [Self::flush] before
+    /// stopping to commit any additional ready updates and gaps.
+    pub fn with_batch_limit(mut self, max: NonZeroUsize) -> Self {
+        self.batch = Some(max.min(NonZeroUsize::new(Self::MAX_BATCH_CELLS).unwrap()));
+        self
+    }
+
+    /// The effective reservation limit, or `None` for scalar receive.
+    pub fn batch_limit(&self) -> Option<NonZeroUsize> {
+        self.batch
+    }
+
     /// What the reader last saw of the publisher.
     pub fn state(&self) -> SourceState {
         self.attacher.watch().state
@@ -82,7 +103,7 @@ impl<E: Assembled> Reader<E> {
         self.attacher.watch().generation
     }
 
-    /// Receives at most two cells, the second only when the first completed an update that the other lanes still withhold, and returns what became ready. With no cell it spins, and after 12 µs without one, or the spin given to [`spinning_for`](Self::spinning_for), it sleeps on the ring for at most 20 ms.
+    /// Returns one ready step before taking more input. Otherwise receives at most two reservations, the second only while withholding a complete update. Each takes one cell by default or at most the configured batch limit. With no cell it spins, and after 12 µs without one, or the spin given to [`spinning_for`](Self::spinning_for), it sleeps on the ring for at most 20 ms.
     ///
     /// While idle it also looks for a queue the publisher created anew, attaches to it, and reports the change as a `Reconnected` gap.
     pub fn poll(&mut self, writer: &mut Writer<E::Meta>) -> Step<Sealed<E::Meta>> {
@@ -116,7 +137,7 @@ impl<E: Assembled> Reader<E> {
         });
     }
 
-    /// The cells read and the cells the ring refused, in total. The refused cells are as counted last: when the reader was made, on one empty poll in 64 and before every sleep, every 64 cells while the ring is never empty, and by [`flush`](Self::flush).
+    /// The cells read and the cells the ring refused, in total. The refused cells are as counted last: when the reader was made, on one empty poll in 64 and before every sleep, after crossing each 64-cell boundary while the ring is never empty, and by [`flush`](Self::flush).
     pub fn stats(&self) -> SourceStats {
         SourceStats {
             cells: self.lanes.cells(),
@@ -155,11 +176,21 @@ impl<E: Assembled> Reader<E> {
     }
 
     fn accept_next(&mut self, writer: &mut Writer<E::Meta>) -> Option<()> {
-        receive(&mut self.subscriber, &mut self.lanes, writer)?;
-        if self.lanes.cells().is_multiple_of(CELLS_PER_REJECTED_COUNT) {
+        let before = self.lanes.cells();
+        if let Some(limit) = self.batch {
+            let batch = self.subscriber.try_recv_batch(limit).ok()?;
+            accept_batch(&mut self.lanes, batch, writer);
+        } else {
+            receive(&mut self.subscriber, &mut self.lanes, writer)?;
+        }
+        self.sample_rejections(before);
+        Some(())
+    }
+
+    fn sample_rejections(&mut self, before: u64) {
+        if before / CELLS_PER_REJECTED_COUNT != self.lanes.cells() / CELLS_PER_REJECTED_COUNT {
             self.rejected = rejected_cells(&self.subscriber);
         }
-        Some(())
     }
 
     fn idle(&mut self, writer: &mut Writer<E::Meta>) -> Step<Sealed<E::Meta>> {
@@ -206,11 +237,22 @@ impl<E: Assembled> Reader<E> {
     }
 
     fn accept_parked(&mut self, writer: &mut Writer<E::Meta>) -> Option<()> {
-        let message = self.subscriber.recv_timeout(PARK).ok()?;
-        #[cfg(feature = "hop-timing")]
-        crate::hop::woke();
-        writer.wake_parked();
-        accept(&mut self.lanes, &message, writer);
+        let before = self.lanes.cells();
+        if let Some(limit) = self.batch {
+            let batch = self.subscriber.recv_batch_timeout(limit, PARK).ok()?;
+            woke(writer);
+            accept_batch(&mut self.lanes, batch, writer);
+        } else {
+            let message = self.subscriber.recv_timeout(PARK).ok()?;
+            woke(writer);
+            accept(
+                &mut self.lanes,
+                message.lane_metadata().lane(),
+                message.payload(),
+                writer,
+            );
+        }
+        self.sample_rejections(before);
         Some(())
     }
 
@@ -308,7 +350,12 @@ fn receive<E: Assembled>(
     writer: &mut Writer<E::Meta>,
 ) -> Option<()> {
     let message = subscriber.try_recv().ok()?;
-    accept(lanes, &message, writer);
+    accept(
+        lanes,
+        message.lane_metadata().lane(),
+        message.payload(),
+        writer,
+    );
     Some(())
 }
 
@@ -316,21 +363,41 @@ fn finish_bound<E: Assembled>(subscriber: &Subscriber<Typed<E>>) -> usize {
     lane_count(subscriber).saturating_mul(E::MAX_CHUNKS as usize)
 }
 
+fn woke<M: Meta>(writer: &mut Writer<M>) {
+    #[cfg(feature = "hop-timing")]
+    crate::hop::woke();
+    writer.wake_parked();
+}
+
+fn accept_batch<E: Assembled>(
+    lanes: &mut Lanes<E>,
+    batch: StreamBatch<'_, Typed<E>>,
+    writer: &mut Writer<E::Meta>,
+) {
+    // Dropping acknowledges even unread cells. Queue every result, including
+    // decode failures, before releasing the reservation to the subscriber.
+    let lane = batch.lane_metadata().lane();
+    for item in batch.iter() {
+        accept(lanes, lane, item.payload(), writer);
+    }
+}
+
 fn accept<E: Assembled>(
     lanes: &mut Lanes<E>,
-    message: &StreamMessage<'_, Typed<E>>,
+    lane: usize,
+    payload: &[u8],
     writer: &mut Writer<E::Meta>,
 ) {
     #[cfg(feature = "hop-timing")]
     let received_at = crate::hop::now();
     let mut copy = CellCopy::new();
-    let cell = Cell::from_message(message, &mut copy);
+    let cell = Cell::from_payload(payload, &mut copy);
     #[cfg(feature = "hop-timing")]
     let last = cell.as_ref().is_ok_and(|cell| {
         crate::hop::received(received_at, cell.stamp(), cell.index(), cell.count());
         cell.index() + 1 == cell.count()
     });
-    lanes.accept(message.lane_metadata().lane(), cell, writer);
+    lanes.accept(lane, cell, writer);
     #[cfg(feature = "hop-timing")]
     crate::hop::accepted(last);
 }

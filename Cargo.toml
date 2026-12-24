@@ -10,7 +10,7 @@ license = "Apache-2.0"
 repository = "https://github.com/loocapro/hydrant"
 
 [patch.crates-io]
-agave-event-system = { git = "https://github.com/loocapro/agave-sdk", rev = "5923da365ade56781d5b2081b423b2efaae0b945" }
+agave-event-system = { git = "https://github.com/arnabnandikgp/agave-sdk", rev = "d70a9bc43f39898c23a7f34cb8ab13e5a131f480" }
 shaq = { git = "https://github.com/loocapro/shaq", rev = "6124844a6946c65b939ff1ff7ffde494435dbe89" }
 
 [profile.release]

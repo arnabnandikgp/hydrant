@@ -9,7 +9,7 @@ use {
         ring::{ConnectError, Ring, RingDirs, Step, live_with},
     },
     hydrant_grpc::metrics::Discarded,
-    std::time::Duration,
+    std::{num::NonZeroUsize, time::Duration},
 };
 
 pub type RejectedUpdates = Discarded;
@@ -65,9 +65,19 @@ impl Ring for RejectingReader {
     }
 }
 
-/// The reader of the account ring, with the spin asked for or its own when none was.
-fn connect(dirs: &RingDirs, spin: Option<Duration>) -> Result<AccountReader, ConnectError> {
-    let reader = AccountReader::connect(dirs.clone())?;
+/// Apply live reader options on every attachment, including a delayed start.
+fn connect(
+    dirs: &RingDirs,
+    spin: Option<Duration>,
+    batch: Option<NonZeroUsize>,
+) -> Result<AccountReader, ConnectError> {
+    let mut reader = AccountReader::connect(dirs.clone())?;
+    if let Some(max) = batch {
+        reader = reader.with_batch_limit(max);
+        if let Some(actual) = reader.batch_limit() {
+            eprintln!("live-reader-batch-cap={actual}");
+        }
+    }
     Ok(match spin {
         Some(spin) => reader.spinning_for(spin),
         None => reader,
@@ -77,17 +87,21 @@ fn connect(dirs: &RingDirs, spin: Option<Duration>) -> Result<AccountReader, Con
 pub fn live(
     dirs: RingDirs,
     spin: Option<Duration>,
+    batch: Option<NonZeroUsize>,
 ) -> Result<impl Source<Meta = AccountMeta>, ConnectError> {
-    live_with(dirs, ACCOUNT_UPDATE_STREAM, move |dirs| connect(dirs, spin))
+    live_with(dirs, ACCOUNT_UPDATE_STREAM, move |dirs| {
+        connect(dirs, spin, batch)
+    })
 }
 
 pub fn live_rejecting(
     dirs: RingDirs,
     rejection: Rejection,
     spin: Option<Duration>,
+    batch: Option<NonZeroUsize>,
 ) -> Result<impl Source<Meta = AccountMeta>, ConnectError> {
     live_with(dirs, ACCOUNT_UPDATE_STREAM, move |dirs| {
-        connect(dirs, spin).map(|reader| RejectingReader {
+        connect(dirs, spin, batch).map(|reader| RejectingReader {
             reader,
             rejection: rejection.clone(),
         })

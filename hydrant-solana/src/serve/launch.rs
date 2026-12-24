@@ -16,6 +16,7 @@ use {
     },
     std::{
         fmt, io,
+        num::NonZeroUsize,
         path::{Path, PathBuf},
         time::Duration,
     },
@@ -92,6 +93,8 @@ pub enum Origin {
         serving: Serving,
         /// For how long the pump polls the ring after the last update before it sleeps on it, when the reader's own 12 µs are not wanted.
         spin: Option<Duration>,
+        /// Maximum live cells per reservation, or the original scalar reader.
+        batch: Option<NonZeroUsize>,
     },
 }
 
@@ -119,8 +122,9 @@ impl Origin {
                 dirs,
                 serving,
                 spin,
+                batch,
             } => {
-                let report = serve_ring(dirs, serving, spin, shutdown.clone(), config)?;
+                let report = serve_ring(dirs, serving, spin, batch, shutdown.clone(), config)?;
                 stopped(report, &shutdown)
             }
         }
@@ -145,6 +149,7 @@ fn serve_ring(
     dirs: RingDirs,
     serving: Serving,
     spin: Option<Duration>,
+    batch: Option<NonZeroUsize>,
     shutdown: ShutdownSignal,
     config: ServeConfig,
 ) -> io::Result<ServeReport> {
@@ -154,14 +159,14 @@ fn serve_ring(
     let events = dirs.events().to_owned();
     match config.limits.rejected_owners.listed() {
         None => {
-            let source = rejecting::live(dirs, spin).map_err(io::Error::other)?;
+            let source = rejecting::live(dirs, spin, batch).map_err(io::Error::other)?;
             serving.serve(announced(source, &events), shutdown, config)
         }
         Some(owners) => {
             let rejected = config.discarded.clone();
             let rejection = Rejection { owners, rejected };
-            let source =
-                rejecting::live_rejecting(dirs, rejection, spin).map_err(io::Error::other)?;
+            let source = rejecting::live_rejecting(dirs, rejection, spin, batch)
+                .map_err(io::Error::other)?;
             serving.serve(announced(source, &events), shutdown, config)
         }
     }

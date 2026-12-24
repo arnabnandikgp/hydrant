@@ -5,13 +5,15 @@ hydrant builds against two patched crates. Each patch is pinned by commit in
 
 | Crate | Fork | Branch | Commit | Based on |
 |---|---|---|---|---|
-| `agave-event-system` | [loocapro/agave-sdk](https://github.com/loocapro/agave-sdk) | `hydrant-upstream` | `5923da365ade56781d5b2081b423b2efaae0b945` | `master` at `a8fa21e`, 0.3.1 |
+| `agave-event-system` | [arnabnandikgp/agave-sdk](https://github.com/arnabnandikgp/agave-sdk) | `hydrant-batched-reads` | `d70a9bc43f39898c23a7f34cb8ab13e5a131f480` | `master` at `a8fa21e`, 0.3.1 |
 | `shaq` | [loocapro/shaq](https://github.com/loocapro/shaq) | `hydrant-upstream` | `6124844a6946c65b939ff1ff7ffde494435dbe89` | `main` at `66cfe5b`, 5.1.1 |
 
-The pin is the commit, not the branch. Each `hydrant-upstream` branch is the
-upstream default branch with the patches below that are proposed upstream, and
-nothing else. The agave-sdk branch does not patch shaq: hydrant's own
-`[patch.crates-io]` supplies it.
+This demonstration pins one additional SDK commit on top of
+[loocapro/agave-sdk at `5923da3`](https://github.com/loocapro/agave-sdk/commit/5923da365ade56781d5b2081b423b2efaae0b945).
+It adds the two bounded batch receive methods. The scalar default also
+requires those methods at build time. Replace this temporary pin with a
+maintainer-approved SDK containing both the compatibility work below and
+batch reads before merging. The workspace still supplies the same SHaQ pin.
 
 hydrant's ring is the event system of
 [anza-xyz/agave-sdk](https://github.com/anza-xyz/agave-sdk), which is built on
