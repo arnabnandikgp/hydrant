@@ -74,6 +74,9 @@ pub struct Args {
     /// microseconds the pump polls the live ring after the last update before it sleeps, default 12
     #[arg(long, value_name = "us", conflicts_with = "capture")]
     pump_spin_us: Option<u64>,
+    /// read up to 1–32 available cells from one live lane at once, default single-message reads
+    #[arg(long, value_name = "cells", value_parser = parse_batch_limit, allow_negative_numbers = true, conflicts_with = "capture")]
+    pump_batch_size: Option<NonZeroUsize>,
     /// refuse requests naming these owners, and from a live ring drop their updates
     #[arg(long, value_name = "key,..", value_delimiter = ',')]
     reject_owners: Option<Vec<Pubkey>>,
@@ -236,6 +239,13 @@ fn set<T>(slot: &mut T, value: Option<T>) {
     }
 }
 
+fn parse_batch_limit(text: &str) -> Result<NonZeroUsize, &'static str> {
+    text.parse::<NonZeroUsize>()
+        .ok()
+        .filter(|n| n.get() <= crate::account_assembly::AccountReader::MAX_BATCH_CELLS)
+        .ok_or("expected a cell count from 1 through 32")
+}
+
 fn endpoint(text: &str) -> Result<Endpoint, &'static str> {
     text.parse()
         .map_err(|()| "expected host:port or unix:///path")
@@ -315,6 +325,7 @@ impl Args {
                     dirs: RingDirs::from(events_dir),
                     serving,
                     spin: self.pump_spin_us.map(Duration::from_micros),
+                    batch: self.pump_batch_size,
                 }
             }
         };
@@ -595,6 +606,33 @@ mod tests {
         );
         let refused = refusal_text(&["--capture", "c", "--pump-spin-us", "200"]);
         assert!(refused.contains("--pump-spin-us"), "{refused}");
+    }
+
+    #[test]
+    fn pump_batch_size_is_bounded_and_only_for_live_input() {
+        let cap = |args: &[&str]| match parsed(args).origin {
+            Origin::Ring { batch, .. } => batch.map(NonZeroUsize::get),
+            Origin::Capture { .. } => panic!("expected a live ring"),
+        };
+        assert_eq!(cap(&[]), None);
+        assert_eq!(
+            cap(&["--events-dir", "e", "--pump-batch-size", "1"]),
+            Some(1)
+        );
+        assert_eq!(cap(&["--ledger", "l", "--pump-batch-size", "32"]), Some(32));
+        assert_eq!(
+            cap(&["--pump-spin-us", "0", "--pump-batch-size", "16"]),
+            Some(16)
+        );
+        assert_eq!(
+            cap(&["--shared-ring", "s", "--pump-batch-size", "8"]),
+            Some(8)
+        );
+        for bad in ["0", "33", "-1", "4096", "x"] {
+            assert!(Args::from_argv(argv(&["--pump-batch-size", bad])).is_err());
+        }
+        let error = refusal_text(&["--capture", "c", "--pump-batch-size", "8"]);
+        assert!(error.contains("--pump-batch-size"), "{error}");
     }
 
     #[test]

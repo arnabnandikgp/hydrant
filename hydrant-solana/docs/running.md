@@ -39,7 +39,7 @@ It also prints latency percentiles, per client and over all clients. The latency
 |---|---|
 | `hydrant-solana [--ledger <dir>] [flags]` | Serve the live ring of the validator whose ledger is `<dir>`, by default `ledger`, as `agave-validator`. |
 | `hydrant-solana --events-dir <dir> [flags]` | Serve the live ring in `<dir>`, for a ring outside a ledger. |
-| `hydrant-solana --capture <file> [--pace max\|realtime] [--wait-for N] [flags]` | Serve a capture, for development. Takes every flag except `--ledger` and `--events-dir`. `--wait-for` counts gRPC subscribers only. |
+| `hydrant-solana --capture <file> [--pace max\|realtime] [--wait-for N] [flags]` | Serve a capture, for development. Excludes `--ledger`, `--events-dir`, `--pump-spin-us` and `--pump-batch-size`. `--wait-for` counts gRPC subscribers only. |
 | `cargo bench -p hydrant-solana --bench capture_inspect -- <capture>` | Print ordering, burst and lag measurements. |
 | `cargo bench -p hydrant-solana --bench capture_replay -- <capture> [--shards N]` | Run the in-process pipeline at full speed and print its report. |
 
@@ -57,6 +57,7 @@ The two bench programs run in `hydrant-solana/`, so a relative capture path star
 | `--metrics <addr>` | off | Serve `GET /metrics`. See [Metrics](#metrics). |
 | `--pin-pump <cpu>`, `--pin-shards <cpu,...>` | none | CPU affinity on Linux, one CPU per shard in order. A warning elsewhere. |
 | `--pump-spin-us <us>` | 12 | Microseconds the pump polls the validator's ring after the last update before it sleeps. Above the gap between updates the pump never sleeps: it keeps its core busy, the validator pays no wake syscall and readers see each update about a microsecond sooner. Not with `--capture`. |
+| `--pump-batch-size <cells>` | unset, scalar reads | Opt into live input batches of 1 through 32 cells. Each reservation takes available cells from one lane without waiting to fill. A large account can span many reservations. A value of 1 uses the batch API. Omit the flag for the original reader. Larger values can delay other lanes. Incompatible with `--capture`. |
 | `--shared-ring DIR` | off | Share the journal locally. See [Sharing the journal](#sharing-the-journal). |
 | `--rdma <addr>` | off | Export the shared journal over RDMA. Needs `--shared-ring` and Linux. See [Exporting over RDMA](#exporting-over-rdma). |
 | `--rdma-pace spin\|park` | `park` | `spin` keeps the exporter's core busy for the lowest latency. `park` spins 12 µs after the last update, then sleeps until the journal moves. It spins on while a reader's ring is full, until the reader makes room. |

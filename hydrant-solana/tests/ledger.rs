@@ -205,3 +205,147 @@ mod waiting {
         assert_eq!(code, Some(0), "{stderr:?}");
     }
 }
+
+#[test]
+fn invalid_batch_options_are_refused_before_startup() {
+    let dir = Scratch::new("batch-refused");
+    let flag = "--pump-batch-size";
+    for args in [
+        &[flag][..],
+        &[flag, "0"],
+        &[flag, "-1"],
+        &[flag, "33"],
+        &[flag, "abc"],
+        &[flag, "8", flag, "8"],
+        &["--capture", "unused", flag, "1"],
+    ] {
+        let (output, took) = refused_in(&dir, args);
+        assert_refused(&output, took, flag);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn live_batch_options_reach_both_readers() {
+    use {
+        hydrant_solana::{AccountHeader, AccountPublisher, Received, Receiver},
+        solana_pubkey::Pubkey,
+        std::thread,
+    };
+
+    struct Daemon(process::Child);
+    impl Drop for Daemon {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    // Connect immediately to a ledger, then start the publisher late on
+    // an explicit events directory. Compare each path to scalar delivery.
+    for (cap, reject) in [
+        (None, false),
+        (Some(1), false),
+        (Some(32), false),
+        (None, true),
+        (Some(8), true),
+        (Some(16), true),
+    ] {
+        let ledger = Scratch::new("batch-published");
+        let events = ledger.join("events");
+        let share = ledger.join("shared");
+        let log = ledger.join("stderr");
+        let stderr = || fs::read_to_string(&log).unwrap();
+        let delayed = reject && cap.is_some();
+        let mut publisher = (!delayed).then(|| AccountPublisher::create(&events).unwrap());
+        let mut cmd = Command::new(DAEMON);
+        cmd.arg("--shared-ring")
+            .arg(&share)
+            .args(["--journal-bytes", "1073741824"])
+            .stderr(fs::File::create(&log).unwrap());
+        if reject {
+            cmd.arg("--events-dir")
+                .arg(&events)
+                .args(["--reject-owners", "11111111111111111111111111111111"]);
+        } else {
+            cmd.arg("--ledger").arg(&*ledger);
+        }
+        if let Some(n) = cap {
+            cmd.arg("--pump-batch-size").arg(n.to_string());
+        }
+        let mut daemon = Daemon(cmd.spawn().unwrap());
+        let start = Instant::now();
+        let pause = || {
+            assert!(
+                start.elapsed() < Duration::from_secs(15),
+                "cap={cap:?} reject={reject}: {}",
+                stderr()
+            );
+            thread::sleep(Duration::from_millis(5));
+        };
+        if delayed {
+            while !stderr().contains("waiting for the validator") {
+                pause();
+            }
+            publisher = Some(AccountPublisher::create(&events).unwrap());
+        }
+        let mut publisher = publisher.unwrap();
+        let mut receiver = loop {
+            if let Ok(r) = Receiver::attach(&share) {
+                break r;
+            }
+            pause();
+        };
+        if let Some(n) = cap {
+            while !stderr()
+                .lines()
+                .any(|line| line == format!("live-reader-batch-cap={n}"))
+            {
+                pause();
+            }
+        }
+        let payload = |slot| vec![slot as u8; if slot == 2 { 1 << 20 } else { 165 }];
+        for slot in 1..=3 {
+            let header = AccountHeader {
+                slot,
+                bank_id: 0,
+                write_version: slot,
+                pubkey: Pubkey::new_from_array([slot as u8; 32]),
+                owner: Pubkey::new_from_array([u8::from(slot != 2); 32]),
+                lamports: slot,
+                executable: false,
+                rent_epoch: 0,
+                txn_signature: None,
+            };
+            publisher.publish(&header, &payload(slot)).unwrap();
+        }
+        let mut got = Vec::new();
+        while got.last() != Some(&3) {
+            match receiver.next() {
+                Received::Account(a) => {
+                    assert_eq!(a.data, payload(a.slot));
+                    got.push(a.slot);
+                }
+                Received::Idle => pause(),
+                other => panic!("{other:?}: {}", stderr()),
+            }
+        }
+        assert_eq!(got, if reject { vec![1, 3] } else { vec![1, 2, 3] });
+        assert!(
+            Command::new("kill")
+                .arg("-TERM")
+                .arg(daemon.0.id().to_string())
+                .status()
+                .unwrap()
+                .success()
+        );
+        while daemon.0.try_wait().unwrap().is_none() {
+            pause();
+        }
+        assert!(daemon.0.wait().unwrap().success(), "{}", stderr());
+        assert_eq!(
+            stderr().matches("live-reader-batch-cap=").count(),
+            usize::from(cap.is_some())
+        );
+    }
+}
