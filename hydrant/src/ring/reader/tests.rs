@@ -1,3 +1,53 @@
+#[test]
+fn malformed_middle_cell_tears_only_its_update() {
+    use crate::ring::{
+        Origin, encode_chunks,
+        toy::{ToyHeader, with_writer},
+    };
+    let chunks = |seq, data: &[u8]| {
+        encode_chunks::<Toy>(
+            &ToyHeader {
+                key: 0,
+                version: seq as u32,
+            },
+            data,
+            Origin {
+                nonce: 1,
+                seq,
+                horizon: seq,
+            },
+            seq + 1,
+        )
+    };
+    let mut lanes = Lanes::<Toy>::new(1);
+    with_writer(|w| {
+        let big = chunks(
+            1,
+            &[0; 2 * <Toy as crate::ring::Publishable>::CHUNK_CAPACITY],
+        );
+        for payload in [
+            &chunks(0, b"x")[0],
+            &big[0],
+            &Vec::new(),
+            &chunks(2, b"z")[0],
+        ] {
+            accept(&mut lanes, 0, payload, w);
+        }
+        lanes.finish(w);
+        let mut got = Vec::new();
+        for delivery in lanes.drain() {
+            got.push(match &delivery {
+                Delivery::Update { output, .. } => Some(output.meta().version),
+                Delivery::Gap(Cause::Torn { lane: 0 }, _) => None,
+                Delivery::Gap(cause, _) => panic!("unexpected {cause:?}"),
+            });
+            delivery.commit(w);
+        }
+        assert_eq!(got, [Some(0), None, Some(2)]);
+        assert_eq!(lanes.cells(), 4);
+    });
+}
+
 use {
     super::*,
     crate::ring::toy::{ScratchDir, Toy},
@@ -85,6 +135,149 @@ mod linux {
             Step::Empty => Step::Empty,
             Step::End => Step::End,
         })
+    }
+
+    fn batched(path: &Path, limit: usize) -> Reader<Toy> {
+        Reader::<Toy>::connect(path)
+            .unwrap()
+            .with_batch_limit(NonZeroUsize::new(limit).unwrap())
+    }
+
+    #[test]
+    fn batch_wrap_refusal_and_crossed_sample_boundary() {
+        let scratch = ScratchDir::new("batch-wrap");
+        let (_system, stream) = toy_stream(&scratch.path);
+        let mut lane = stream.try_lane().unwrap();
+        let mut reader = batched(&scratch.path, 9);
+        let header = |version| ToyHeader { key: 0, version };
+        for v in 0..61 {
+            lane.publish(&header(v), b"x").unwrap();
+        }
+        assert_eq!(drain(&mut reader).versions, (0..61).collect::<Vec<_>>());
+        for v in 61..125 {
+            lane.publish(&header(v), b"x").unwrap();
+        }
+        assert!(lane.publish(&header(125), b"x").is_err());
+        assert_eq!(reader.stats().rejected_cells, 0);
+        with_writer(|w| reader.accept_next(w).unwrap());
+        assert_eq!(reader.stats().cells, 70);
+        assert_eq!(reader.stats().rejected_cells, 1);
+        lane.publish(&header(126), b"x").unwrap();
+        let result = drain(&mut reader);
+        assert_eq!(result.versions, (61..125).chain([126]).collect::<Vec<_>>());
+        assert_eq!(result.lost, 1);
+        drop(lane);
+        stream
+            .try_lane()
+            .unwrap()
+            .publish(&header(127), b"x")
+            .unwrap();
+        assert_eq!(drain(&mut reader).versions, [127]);
+    }
+
+    #[test]
+    fn batch_finish_drains_queued_and_held_before_recovery() {
+        for limit in [1, 4, 8, 16, 32] {
+            let scratch = ScratchDir::new("batch-finish");
+            let (_system, stream) = toy_stream(&scratch.path);
+            let mut lane = stream.try_lane().unwrap();
+            let header = |version| ToyHeader { key: 0, version };
+            without_forks(|| {
+                let mut reader = batched(&scratch.path, limit);
+                let small = limit.saturating_sub(2) as u32;
+                for v in 0..small {
+                    lane.publish(&header(v), b"x").unwrap();
+                }
+                lane.publish(&header(small), &[1; 3 * Toy::CHUNK_CAPACITY])
+                    .unwrap();
+                lane.publish(&header(small + 1), b"x").unwrap();
+                with_writer(|w| reader.accept_next(w).unwrap());
+                assert_eq!(reader.stats().cells, limit as u64);
+                assert_eq!(finished(&mut reader), (0..=small).collect::<Vec<_>>());
+                assert_eq!(reader.stats().cells, u64::from(small) + 3);
+                assert!(finished(&mut reader).is_empty());
+                drop(reader);
+                let mut resumed = batched(&scratch.path, limit);
+                let got = drain(&mut resumed);
+                assert_eq!((got.versions, got.lost), (vec![small + 1], 0));
+            });
+        }
+    }
+
+    #[test]
+    fn batch_ready_first_and_parked_wake() {
+        let scratch = ScratchDir::new("batch-outbox");
+        let (_system, stream) = toy_stream(&scratch.path);
+        let mut lane = stream.try_lane().unwrap();
+        let mut reader = batched(&scratch.path, usize::MAX);
+        assert_eq!(reader.batch_limit().unwrap().get(), 32);
+        let header = |version| ToyHeader { key: 0, version };
+        for v in 0..5 {
+            lane.publish(&header(v), b"x").unwrap();
+        }
+        with_writer(|w| reader.accept_parked(w).unwrap());
+        assert_eq!(reader.stats().cells, 5);
+        reader.lanes.settle(&*reader.subscriber);
+        lane.publish(&header(5), b"x").unwrap();
+        assert_eq!(finished(&mut reader), [0, 1, 2, 3, 4]);
+        assert_eq!(drain(&mut reader).versions, [5]);
+        for v in 6..11 {
+            lane.publish(&header(v), b"x").unwrap();
+        }
+        assert!(matches!(
+            poll(&mut reader),
+            Step::Event(ToyMeta { version: 6, .. })
+        ));
+        lane.publish(&header(11), b"x").unwrap();
+        for v in 7..11 {
+            assert!(matches!(poll(&mut reader),Step::Event(m) if m.version==v));
+            assert_eq!(reader.stats().cells, 11);
+        }
+        assert_eq!(drain(&mut reader).versions, [11]);
+    }
+
+    #[test]
+    fn batch_keeps_cross_lane_precedence_and_follows_recreation() {
+        let scratch = ScratchDir::new("batch-order");
+        let (system, stream) = toy_stream(&scratch.path);
+        let mut slow = stream.try_lane().unwrap();
+        let mut fast = stream.try_lane().unwrap();
+        let mut reader = batched(&scratch.path, 4);
+        for key in [0, 1] {
+            let v = 10 + u32::from(key) * 2;
+            slow.publish(
+                &ToyHeader { key: 0, version: v },
+                &[1; 11 * Toy::CHUNK_CAPACITY],
+            )
+            .unwrap();
+            fast.publish(
+                &ToyHeader {
+                    key,
+                    version: v + 1,
+                },
+                b"x",
+            )
+            .unwrap();
+            assert!(matches!(poll(&mut reader), Step::Partial));
+            assert!(reader.stats().cells <= u64::from(key) * 12 + 8);
+            assert_eq!(drain(&mut reader).versions, [v, v + 1]);
+        }
+        system.set_stream_policy("off".parse().unwrap());
+        system.set_stream_policy("on".parse().unwrap());
+        let mut f = Followed::default();
+        f.until_reconnected(&mut reader);
+        assert_eq!(f.gaps, [Cause::Reconnected]);
+        assert_eq!(reader.generation(), 2);
+        assert_eq!(reader.batch_limit().unwrap().get(), 4);
+        slow.publish(
+            &ToyHeader {
+                key: 0,
+                version: 14,
+            },
+            b"x",
+        )
+        .unwrap();
+        assert_eq!(drain(&mut reader).versions, [14]);
     }
 
     fn spawn_child(test: &str, envs: &[(&str, &OsStr)]) -> Spawned {
