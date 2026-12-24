@@ -11,7 +11,7 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 [[package]]
 name = "agave-event-system"
 version = "0.3.1"
-source = "git+https://github.com/loocapro/agave-sdk?rev=5923da365ade56781d5b2081b423b2efaae0b945#5923da365ade56781d5b2081b423b2efaae0b945"
+source = "git+https://github.com/arnabnandikgp/agave-sdk?rev=d70a9bc43f39898c23a7f34cb8ab13e5a131f480#d70a9bc43f39898c23a7f34cb8ab13e5a131f480"
 dependencies = [
  "agave-event-system-derive",
  "getrandom 0.4.3",
@@ -26,7 +26,7 @@ dependencies = [
 [[package]]
 name = "agave-event-system-derive"
 version = "0.3.0"
-source = "git+https://github.com/loocapro/agave-sdk?rev=5923da365ade56781d5b2081b423b2efaae0b945#5923da365ade56781d5b2081b423b2efaae0b945"
+source = "git+https://github.com/arnabnandikgp/agave-sdk?rev=d70a9bc43f39898c23a7f34cb8ab13e5a131f480#d70a9bc43f39898c23a7f34cb8ab13e5a131f480"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
